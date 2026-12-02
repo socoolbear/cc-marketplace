@@ -18,6 +18,12 @@
 #   - 봇이 Slack 쓰레드에 연결해 띄운 태스크 세션 (CLAUDE_DEPLOY_APPROVED_SESSION 에 값이 있음) 도 운영을 다시 실행하면 통과한다
 #     (2026-11-20 사용자 결정 — Slack 에서 대상을 짚어 요청한 뒤 터미널 확인창까지 눌러야 해 확인이 두 번이었다).
 #     그 세션의 입력은 허용 사용자 본인의 Slack 답글과 터미널 입력뿐이다. repo 미확인과 prod-command 는 이 세션도 확인창을 띄운다
+#   - 터미널 세션도 사용자가 그 PR 번호를 짚어 미리 승인한 운영 머지 (gh pr merge · MCP 머지) 는 다시 실행하면 확인창 없이 통과한다
+#     (2026-12-02 사용자 결정 — 머지 확인창 때문에 "작업이 자꾸 중단돼서 일하는데 너무 불편해". 운영 push · workflow 실행 · prod-command · repo 미확인은 그대로 확인창).
+#     대화 기록 (transcript_path) 에서 사용자가 직접 친 글만 본다 — 그 PR 번호를 말한 가장 최근 글에 승인 표현이 있고 부정 표현·물음표가 없어야 한다.
+#     빼는 글: 도구 결과 · 메타 · 서브에이전트 · 다른 세션·팀메이트 메시지 · 붙여 넣은 글 · Herdr 알림 · compact 요약 · 자동 제안을 받은 글,
+#     claude 실행 인자로 넘긴 글 (기록에는 사용자가 친 글과 같은 꼴로 남는다 — 부모 claude 프로세스의 실행 인자와 맞춰 뺀다),
+#     기록의 첫 사용자 글, 지금 claude 프로세스가 뜨기 전의 글. 부모 claude 프로세스를 찾지 못하면 미리 승인을 보지 않는다
 #   - prod-command 에 걸린 명령은 점검 목록 없이 처음부터 ask (2026-11-18 사용자 결정) — 변경 내용 보고는 그 repo 의 배포 절차가 맡는다.
 #     봇 세션도 예외 없이 ask 라 자동 거부된다 — 자리에 사람이 없을 때 git 밖 운영 배포가 나가지 않게
 #
@@ -27,6 +33,7 @@
 #   커밋 메시지·heredoc 안의 같은 문자열은 잡힐 수 있다
 # - workflow 실행은 입력값이 production·prod 면 운영, 아니면 development · stage · 비공개 dev-workflow 단어가 명시된 것만 dev, 나머지는 운영으로 본다
 # - ArgoCD Sync 는 브라우저로 해서 잡히지 않는다
+# - 미리 승인: 다른 도구가 터미널에 글자를 쳐 넣은 입력 (tmux send-keys 등, 태그 없이) 은 사용자가 친 글과 구분하지 못한다
 set -euo pipefail
 
 STATE_DIR="${TMPDIR:-/tmp}/claude-deploy-check"
@@ -127,10 +134,12 @@ tool_name=$(jq -r '.tool_name // empty' <<<"${input}")
 session_id=$(jq -r '.session_id // empty' <<<"${input}")
 cwd=$(jq -r '.cwd // empty' <<<"${input}")
 command=$(jq -r '.tool_input.command // empty' <<<"${input}")
+transcript_path=$(jq -r '.transcript_path // empty' <<<"${input}")
 
 repo=""
 branch=""
 label=""
+pr_number=""   # PR 머지일 때만 채운다 — 미리 승인을 찾는 열쇠
 
 # owner/repo 를 git 원격 URL 이나 PR URL 에서 뽑는다. SSH 는 github 로 시작하는 호스트 (계정 분리용 별칭 git@github-side:… 포함) 의
 # owner/repo 두 단 경로만 받는다 — 다른 호스트나 하위 그룹 경로가 표의 대상과 같게 읽히면 안 된다 (그대로 두면 미분류)
@@ -239,6 +248,7 @@ lookup_pr() {
 
   repo=$(extract_repo "$(jq -r '.url' <<<"${pr_json}")")
   branch=$(jq -r '.baseRefName' <<<"${pr_json}")
+  pr_number=$(jq -r '.url' <<<"${pr_json}" | grep -oE '/pull/[0-9]+$' | grep -oE '[0-9]+' || true)
 }
 
 # gh pr merge 의 PR 위치 인자와 -R 값을 뽑아 조회한다. 따옴표 문자열은 Q 로 바꿔 옵션 값으로만 소비한다
@@ -362,6 +372,86 @@ find_target() {
   return 0
 }
 
+# 이 훅을 띄운 claude 프로세스 (실측: 훅의 부모. 셸을 거쳐 띄운 경우를 위해 한 단계 더 본다). 못 찾으면 빈 값
+find_claude_pid() {
+  local pid="${PPID}"
+  local i
+
+  for i in 1 2; do
+    if [[ -z "${pid}" || "${pid}" == "0" || "${pid}" == "1" ]]; then
+      return 0
+    fi
+
+    if [[ "$(basename "$(ps -o comm= -p "${pid}" 2>/dev/null | sed -E 's/[[:space:]]+$//')")" == "claude" ]]; then
+      echo "${pid}"
+      return 0
+    fi
+
+    pid=$(ps -o ppid= -p "${pid}" 2>/dev/null | tr -d ' ' || true)
+  done
+}
+
+# 대화 기록에서 이 PR 의 미리 승인을 찾는다 — 입력은 사용자 글 후보 줄, 출력은 승인한 글 (없으면 빈 값)
+# 사용자가 친 글: type user · origin.kind human · promptSource typed|queued (자동 제안 suggestion_accepted · 명령 · compact 요약 · 다른 세션 (peer) · 팀메이트는 여기서 빠진다)
+# 그 안의 붙여 넣은 글 · Herdr 알림 (<hc>) 등 태그로 감싼 부분은 지우고 본다. 실행 인자로 넘긴 글 · 기록의 첫 사용자 글 · 이 프로세스가 뜨기 전의 글은 뺀다
+# 승인 = 머지·병합·배포 바로 뒤에 실행 표현 (해·까지·진행 등) — "#7 리뷰 진행" · "#7 머지 충돌 고쳐" 는 승인이 아니다
+readonly PREAPPROVAL_JQ='
+def body: if (.message.content | type) == "string" then .message.content
+  else ([.message.content[]? | select(.type == "text") | .text] | join("\n")) end;
+def squash: gsub("[[:space:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
+def unwrapped: reduce ("pasted_content", "cross-session-message", "teammate-message", "task-notification", "system-reminder", "hc") as $tag (.;
+  gsub("<" + $tag + "([[:space:]][^>]*)?>(.|\n)*?</" + $tag + "[^>]*>"; " ")
+  | gsub("<" + $tag + "([[:space:]][^>]*)?>(.|\n)*$"; " "));
+def epoch: try (.timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch 0;
+($launch | squash) as $launched
+| [inputs | select(.type == "user" and .origin.kind == "human")]
+| .[1:]
+| map(select((.promptSource == "typed" or .promptSource == "queued") and (.isSidechain | not) and (.isMeta | not)))
+| map({at: epoch, raw: (body | squash), text: (body | unwrapped | squash)})
+| map(select(.at >= $start and .raw != "" and (.raw as $raw | $launched | contains($raw) | not)))
+| map(select(.text | test("(#|PR[[:space:]]*#?[[:space:]]*|/pull/)" + $pr + "([^0-9]|$)|(^|[^0-9])" + $pr + "[[:space:]]*번[[:space:]]*PR"; "i")))
+| last // empty
+| select(.text | test("(머지|병합|배포|merge|deploy)[[:space:]]*(해|하|까지|진행|부탁|승인|ㄱ|가자|고고|ok|오케이|it|now|please)"; "i"))
+| select(.text | test("하지[[:space:]]*마|하지[[:space:]]*말|말고|말지|않|보류|대기|기다려|멈춰|멈추|중단|취소|금지|안[[:space:]]*(돼|되|해)|잠깐|모르|고민|할지|여부|don.?t|do not|stop|hold|wait|[?？]"; "i") | not)
+| .text | if length > 200 then .[0:200] + "…" else . end
+'
+
+# 사용자가 이 PR 을 미리 승인했으면 확인창 없이 통과시키고 끝낸다. 아니면 그냥 돌아간다 (호출한 쪽이 확인창을 띄운다)
+pass_if_preapproved() {
+  local claude_pid started start_epoch launch_args approved message
+
+  if [[ -z "${pr_number}" || -n "${prod_command_hit}" || ! -r "${transcript_path}" ]]; then
+    return 0
+  fi
+
+  claude_pid=$(find_claude_pid || true)   # ps 가 실패해도 (프로세스가 사라짐 등) 훅이 오류로 끝나 명령이 그냥 통과하지 않게
+
+  if [[ -z "${claude_pid}" ]]; then
+    return 0
+  fi
+
+  started=$(LC_ALL=C ps -o lstart= -p "${claude_pid}" 2>/dev/null | sed -E 's/[[:space:]]+$//' || true)
+  start_epoch=$(LC_ALL=C date -j -f '%a %b %e %T %Y' "${started}" +%s 2>/dev/null || true)
+  # ps 는 줄바꿈·탭을 \ooo (8진수) 로 보여 준다 (C 로케일이면 한글도 M-x 꼴로 바꾼다) — UTF-8 로 읽고 원래 바이트로 되돌린다
+  launch_args=$(LC_ALL=en_US.UTF-8 ps -ww -o args= -p "${claude_pid}" 2>/dev/null | perl -pe 's/\\([0-7]{3})/chr(oct($1))/ge' || true)
+
+  if [[ ! "${start_epoch}" =~ ^[0-9]+$ || -z "${launch_args}" ]]; then
+    return 0
+  fi
+
+  approved=$(grep -F '"kind":"human"' "${transcript_path}" \
+    | jq -rn --arg pr "${pr_number}" --argjson start "${start_epoch}" --arg launch "${launch_args}" "${PREAPPROVAL_JQ}" 2>/dev/null || true)
+
+  if [[ -z "${approved}" ]]; then
+    return 0
+  fi
+
+  message="[운영 배포] ${repo:-?}#${pr_number} — 미리 승인된 PR 로 확인창 없이 통과 (2026-12-02 사용자 결정). 승인한 글: ${approved}"
+  echo "${message}" >&2
+  jq -n --arg message "${message}" '{systemMessage: $message}'
+  exit 0
+}
+
 # dev / prod / unknown / none
 classify() {
   if [[ -z "${label}" ]]; then
@@ -412,7 +502,9 @@ state_file="${STATE_DIR}/${state_key}"
 
 if [[ -f "${state_file}" ]]; then
   # 봇 세션 · Slack 연결 세션은 다시 실행하면 통과 — prod-command 가 함께 걸린 명령은 이 세션들도 확인창
+  # 터미널 세션은 사용자가 그 PR 번호를 짚어 미리 승인한 머지만 통과 (2026-12-02 사용자 결정)
   if [[ "${kind}" == "prod" ]] && { ! is_slack_approved_session || [[ -n "${prod_command_hit}" ]]; }; then
+    pass_if_preapproved
     emit_ask "[운영 배포] ${repo:-?}:${branch} — ${label}${prod_command_hit:+ + prod-command 에 걸린 명령}. 점검 결과를 확인했으면 Yes"
   fi
 
@@ -453,6 +545,7 @@ EOF
 - 범위 (함께 실리는 다른 커밋 목록) · CI·리뷰 · 선행 조건 · 호환성 · 검증 근거 · 독립 검증 · 되돌리기 (롤백 기준·관찰 시간)
 
 - 적은 뒤 대화로 따로 묻거나 턴을 끝내지 않고 같은 명령을 바로 다시 실행한다. 확인창이 뜨고, 사용자가 누르는 Yes 가 확인이다 (2026-11-19 사용자 결정 — 확인은 한 번)
+- PR 머지는 사용자가 이 세션에서 그 PR 번호를 짚어 미리 승인했으면 ("#N 머지까지 진행") 확인창 없이 통과한다. 조건부 승인이면 조건 충족을 직접 확인해 적은 뒤에만 다시 실행한다
 - 봇 세션 (AGENT_BOT=1) 과 Slack 쓰레드에 연결된 태스크 세션은 확인창 없이 통과한다. 사용자 본인이 Slack 에서 이 대상을 짚어 요청했을 때만 다시 실행하고, 아니면 먼저 승인을 받는다
 - 승인 뒤: 검토한 해시로 배포, 운영 QA, 롤백 기준에 걸리면 따로 묻지 않고 revert 하고 보고 (revert 도 이 확인창에서 Yes 가 필요하다)
 EOF
