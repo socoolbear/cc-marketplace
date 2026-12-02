@@ -18,30 +18,45 @@
 #   - 봇이 Slack 쓰레드에 연결해 띄운 태스크 세션 (CLAUDE_DEPLOY_APPROVED_SESSION 에 값이 있음) 도 운영을 다시 실행하면 통과한다
 #     (2026-11-20 사용자 결정 — Slack 에서 대상을 짚어 요청한 뒤 터미널 확인창까지 눌러야 해 확인이 두 번이었다).
 #     그 세션의 입력은 허용 사용자 본인의 Slack 답글과 터미널 입력뿐이다. repo 미확인과 prod-command 는 이 세션도 확인창을 띄운다
-#   - [1.4.1 에서 끔 — 아래 미리 승인은 재설계 중이라 호출하지 않는다] 터미널 세션도 사용자가 그 PR 번호를 짚어 미리 승인한 운영 머지 (gh pr merge · MCP 머지) 는 다시 실행하면 확인창 없이 통과한다
+#   - 터미널 세션도 사용자가 정해진 꼴로 미리 승인한 운영 PR 머지는 다시 실행하면 확인창 없이 통과한다
 #     (2026-12-02 사용자 결정 — 머지 확인창 때문에 "작업이 자꾸 중단돼서 일하는데 너무 불편해". 운영 push · workflow 실행 · prod-command · repo 미확인은 그대로 확인창).
-#     대화 기록 (transcript_path) 에서 사용자가 직접 친 글만 본다 — 그 PR 번호를 말한 가장 최근 글에 승인 표현이 있고 부정 표현·물음표가 없어야 한다.
-#     빼는 글: 도구 결과 · 메타 · 서브에이전트 · 다른 세션·팀메이트 메시지 · 붙여 넣은 글 · Herdr 알림 · compact 요약 · 자동 제안을 받은 글,
-#     claude 실행 인자로 넘긴 글 (기록에는 사용자가 친 글과 같은 꼴로 남는다 — 부모 claude 프로세스의 실행 인자와 맞춰 뺀다),
-#     기록의 첫 사용자 글, 지금 claude 프로세스가 뜨기 전의 글. 부모 claude 프로세스를 찾지 못하면 미리 승인을 보지 않는다
+#     승인 꼴: 사용자 글이 `머지 승인 <owner/repo>#<N>` 또는 `머지 승인 <repo>#<N>` 으로 시작하고 (뒤에 조건문 허용), 그 글에 다른 PR 참조가 없고,
+#     그 글과 그 뒤의 사용자 글에 중지 표현 (멈춰 · 중단 · 보류 · 취소 · 잠깐 · stop 등) 이 없어야 한다. repo 와 번호를 머지 대상과 맞춘다.
+#     머지 명령 하나만 단독으로 실행할 때만 본다 (맨 앞 cd 하나 허용) — 붙인 다른 머지 · push 가 함께 통과하지 않게 (2차 검토).
+#     느슨한 말 ("#7 머지 진행") 은 1.4.0 에서 승인 아닌 지시까지 승인으로 읽어 (독립 검토 결함 9건) 1.4.1 에서 껐다가 이 꼴로 다시 켰다.
+#     사용자 글: 대화 기록 (transcript_path) 의 type user · origin.kind human · promptSource typed|queued. 그 밖 (도구 결과 · 메타 · 서브에이전트 ·
+#     다른 세션 · 팀메이트 · compact 요약 · 자동 제안) 은 빠진다. 사용자 글 꼴로 남는 side agent 노트 · Slack 중계 글은 머리로 빼고,
+#     붙여 넣은 글 · Herdr 알림 (<hc>) 은 태그 부분을 지우고 본다. claude 실행 인자로 넘긴 글 (사용자 글과 같은 꼴로 남는다 — 부모 claude 프로세스의
+#     실행 인자와 맞춰 뺀다), 기록의 첫 사용자 글, 지금 claude 프로세스가 뜨기 전의 글도 뺀다. 부모 claude 프로세스를 찾지 못하면 미리 승인을 보지 않는다
 #   - prod-command 에 걸린 명령은 점검 목록 없이 처음부터 ask (2026-11-18 사용자 결정) — 변경 내용 보고는 그 repo 의 배포 절차가 맡는다.
 #     봇 세션도 예외 없이 ask 라 자동 거부된다 — 자리에 사람이 없을 때 git 밖 운영 배포가 나가지 않게
 #
 # 한계: 명령 문자열만 보므로 판단은 deploy 스킬의 원칙을 따른다.
 # - push 는 git 이 명령 자리 (아래 COMMAND_START, VAR=값 접두 허용) 에 올 때만 잡는다.
-#   브랜치가 명령에 없거나 HEAD 면 cwd 의 현재 브랜치로 정한다. --all · 셸 래퍼 (bash -c 등) 는 잡히지 않고,
+#   브랜치가 명령에 없거나 HEAD 면 cwd 의 현재 브랜치로 정한다. --all · eval · xargs · here-string · 변수에 담은 명령은 잡히지 않고,
 #   커밋 메시지·heredoc 안의 같은 문자열은 잡힐 수 있다
 # - workflow 실행은 입력값이 production·prod 면 운영, 아니면 development · stage · 비공개 dev-workflow 단어가 명시된 것만 dev, 나머지는 운영으로 본다
 # - ArgoCD Sync 는 브라우저로 해서 잡히지 않는다
-# - 미리 승인: 다른 도구가 터미널에 글자를 쳐 넣은 입력 (tmux send-keys 등, 태그 없이) 은 사용자가 친 글과 구분하지 못한다
+# - 셸 래퍼는 `bash|sh|zsh … -c '<명령>'` 한 겹만 펼쳐 본다
+# - 미리 승인: 다른 도구가 터미널에 글자를 쳐 넣은 입력 (tmux send-keys 등, 태그 없이) 과 다른 사람 글을 승인 꼴 그대로 붙여 넣은 것은
+#   사용자가 친 글과 구분하지 못한다. 대화 기록 파일을 고쳐 쓰는 것도 막지 못한다 (훅 · 대상 파일을 고치는 것과 같은 급)
 set -euo pipefail
 
 STATE_DIR="${TMPDIR:-/tmp}/claude-deploy-check"
 # 명령 자리 (줄 시작 또는 ; & | ( $( 뒤) 에 나온 경우만 잡는다 — 커밋 메시지·echo 안의 문자열을 빼려는 것 (완전하지 않다)
-COMMAND_START='(^|[;&|(]|\$\()[[:space:]]*(command[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*'
+# then · do · else 뒤와 command · env · time · nohup · exec · sudo · nice · timeout <초> 접두 (플래그 포함) 뒤도 명령 자리다 (if …; then gh pr merge …)
+COMMAND_START='(^|[;&|(]|\$\()[[:space:]]*((then|do|else|command|env|time|nohup|exec|sudo|nice)([[:space:]]+-[^[:space:]]+)*[[:space:]]+|timeout([[:space:]]+-[^[:space:]]+)*[[:space:]]+[0-9.]+[smhd]?[[:space:]]+)*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*'
 # 명령 안에서 작업 폴더를 옮기면 훅의 cwd 로 repo 를 정할 수 없다. 맨 앞의 `cd <경로> &&` 하나와 push 의 `git -C <경로>` 하나만 읽는다
 # (태스크 루트에서 여는 세션이 쓰는 꼴). 그 밖의 이동 (cd 여러 번 · 서브셸 안 · pushd/popd · 변수·공백이 든 경로) 은 읽지 않고 repo 미확인으로 둔다
 DIR_MOVE='(^|[;&|(])[[:space:]]*(cd|pushd|popd)([[:space:]]|$)'
+# gh 를 전체 경로로 불러도 (/opt/homebrew/bin/gh) 잡는다
+GH_NAME='([^[:space:];&|]*/)?gh'
+GH="${GH_NAME}[[:space:]]+"
+# gh pr merge — 사이에 플래그 토큰 (과 그 값) 이 와도 잡는다 (gh pr --repo X merge 7 을 gh 가 받는다). 플래그가 아닌 낱말이 끼면 머지가 아니다
+FLAGS='([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*'
+PR_MERGE="${GH_NAME}${FLAGS}[[:space:]]+pr${FLAGS}[[:space:]]+merge([[:space:]]|\$)"
+# gh api 로 PR 을 머지 (PUT repos/<owner>/<repo>/pulls/<N>/merge)
+API_MERGE="${GH}api[^;&|]*repos/[^/[:space:]]+/[^/[:space:]]+/pulls/[0-9]+/merge"
 LEADING_CD='^[[:space:]]*cd[[:space:]]+([^;&|[:space:]]+)[[:space:]]*&&'
 
 # repo:브랜치 → 그 브랜치에 들어가면 일어나는 배포. 회사 repo 이름은 사내 보안 정책상 공개 저장소에 두지 않고
@@ -134,12 +149,22 @@ tool_name=$(jq -r '.tool_name // empty' <<<"${input}")
 session_id=$(jq -r '.session_id // empty' <<<"${input}")
 cwd=$(jq -r '.cwd // empty' <<<"${input}")
 command=$(jq -r '.tool_input.command // empty' <<<"${input}")
+original_command="${command}"
+# 명령 자리의 bash|sh|zsh … -c '<명령>' 은 안쪽 명령을 새 줄로 덧붙여 함께 본다 (한 겹만). 커밋 메시지 · echo 안의 같은 글은 명령 자리가 아니라 펼치지 않는다
+wrapped=$(grep -oE "${COMMAND_START}([^[:space:];&|]*/)?(bash|sh|zsh)([[:space:]]+-[A-Za-z]+)*[[:space:]]+-[A-Za-z]*c[A-Za-z]*[[:space:]]+('[^']*'|\"[^\"]*\")" <<<"${command}" \
+  | sed -E "s/^.*[[:space:]]-[A-Za-z]*c[A-Za-z]*[[:space:]]+['\"]//; s/['\"]\$//" || true)
+
+if [[ -n "${wrapped}" ]]; then
+  command+=$'\n'"${wrapped}"
+fi
+
 transcript_path=$(jq -r '.transcript_path // empty' <<<"${input}")
 
 repo=""
 branch=""
 label=""
 pr_number=""   # PR 머지일 때만 채운다 — 미리 승인을 찾는 열쇠
+unusual_repo_flag=""   # gh pr merge 에 -R 을 붙여 썼다 (-Rx · -dR x) — 미리 승인을 보지 않는다
 
 # owner/repo 를 git 원격 URL 이나 PR URL 에서 뽑는다. SSH 는 github 로 시작하는 호스트 (계정 분리용 별칭 git@github-side:… 포함) 의
 # owner/repo 두 단 경로만 받는다 — 다른 호스트나 하위 그룹 경로가 표의 대상과 같게 읽히면 안 된다 (그대로 두면 미분류)
@@ -165,13 +190,20 @@ resolve_work_dir() {
   local move_count
 
   work_dir="${cwd:-.}"
-  move_count=$(grep -oE "${DIR_MOVE}" <<<"${command}" | grep -c . || true)
+  # 펼친 셸 래퍼 안에서 폴더를 옮기고 배포 명령을 부르면 도는 폴더를 알 수 없다
+  if [[ -n "${wrapped}" ]] && grep -qE "${DIR_MOVE}" <<<"${wrapped}" \
+    && grep -qE "${PR_MERGE}|${API_MERGE}|git[^;&|]*[[:space:]]push|${GH}(workflow|api)" <<<"${wrapped}"; then
+    work_dir=""
+    return 0
+  fi
+
+  move_count=$(grep -oE "${DIR_MOVE}" <<<"${original_command}" | grep -c . || true)
 
   if [[ "${move_count}" == "0" ]]; then
     return 0
   fi
 
-  if [[ "${move_count}" == "1" && "${command}" =~ ${LEADING_CD} ]]; then
+  if [[ "${move_count}" == "1" && "${original_command}" =~ ${LEADING_CD} ]]; then
     work_dir=$(resolve_dir "${BASH_REMATCH[1]}" "${work_dir}")
     return 0
   fi
@@ -251,17 +283,19 @@ lookup_pr() {
   pr_number=$(jq -r '.url' <<<"${pr_json}" | grep -oE '/pull/[0-9]+$' | grep -oE '[0-9]+' || true)
 }
 
-# gh pr merge 의 PR 위치 인자와 -R 값을 뽑아 조회한다. 따옴표 문자열은 Q 로 바꿔 옵션 값으로만 소비한다
+# gh pr merge 의 PR 위치 인자와 -R 값 (없으면 GH_REPO=) 을 뽑아 조회한다. 따옴표 문자열은 Q 로 바꿔 옵션 값으로만 소비한다
 inspect_pr_merge() {
   local masked segment token
   local expect_value=""
+  local stage=""   # "" → pr 을 지남 → merge 를 지남
   local pr_ref=""
   local repo_arg=""
   local -a tokens
 
-  masked=$(sed -E "s/\"[^\"]*\"/Q/g; s/'[^']*'/Q/g" <<<"${command}")
-  segment=$(grep -oE 'gh[[:space:]]+pr[[:space:]]+merge[^;&|]*' <<<"${masked}" | head -1 || true)
-  read -ra tokens <<<"${segment#*merge}"
+  # 공백 · 특수 글자가 없는 따옴표 값 (-R 'owner/repo') 은 따옴표만 벗긴다 — 셸도 같은 값으로 읽는다. 나머지 따옴표 문자열은 Q 로 가린다
+  masked=$(sed -E "s/\"([A-Za-z0-9_./=:,@+-]*)\"/\\1/g; s/'([A-Za-z0-9_./=:,@+-]*)'/\\1/g; s/\"[^\"]*\"/Q/g; s/'[^']*'/Q/g" <<<"${command}")
+  segment=$(grep -oE "${PR_MERGE}[^;&|]*" <<<"${masked}" | head -1 || true)
+  read -ra tokens <<<"${segment}"
 
   for token in ${tokens[@]+"${tokens[@]}"}; do
     if [[ -n "${expect_value}" ]]; then
@@ -277,14 +311,35 @@ inspect_pr_merge() {
       -R | --repo) expect_value="repo" ;;
       --repo=*) repo_arg="${token#--repo=}" ;;
       -t | --subject | -b | --body | -F | --body-file | -A | --author-email | --match-head-commit) expect_value="skip" ;;
+      --*) ;;
+      -*R*)
+        # 짧은 플래그를 붙여 쓴 꼴 — R 뒤가 비면 다음 토큰, 아니면 R 뒤 (= 를 뗌) 가 repo. 드문 꼴이라 미리 승인은 보지 않는다
+        unusual_repo_flag=1
+        token="${token#*R}"
+
+        if [[ -z "${token}" ]]; then
+          expect_value="repo"
+        else
+          repo_arg="${token#=}"
+        fi
+        ;;
       -*) ;;
       *)
-        if [[ -z "${pr_ref}" ]]; then
+        if [[ -z "${stage}" && "${token}" == "pr" ]]; then
+          stage="pr"
+        elif [[ "${stage}" == "pr" && "${token}" == "merge" ]]; then
+          stage="merge"
+        elif [[ "${stage}" == "merge" && -z "${pr_ref}" ]]; then
           pr_ref="${token}"
         fi
         ;;
     esac
   done
+
+  # gh 는 -R 이 없으면 GH_REPO 를 쓴다
+  if [[ -z "${repo_arg}" ]]; then
+    repo_arg=$(grep -oE "(^|[^[:alnum:]_])GH_REPO=[\"']?[^[:space:];&|\"']+" <<<"${command}" | tail -1 | sed -E "s/.*GH_REPO=[\"']?//" || true)
+  fi
 
   label="pr-merge ${cwd} ${repo_arg} ${pr_ref:-current-branch}"
 
@@ -295,6 +350,19 @@ inspect_pr_merge() {
   elif [[ -n "${work_dir}" ]]; then
     lookup_pr ${pr_ref:+"${pr_ref}"}
   fi
+}
+
+# gh api … -X PUT repos/<owner>/<repo>/pulls/<N>/merge — PUT 일 때만 머지다 (GET 은 머지 여부 조회)
+inspect_api_merge() {
+  local path
+
+  if ! grep -qiE "${API_MERGE}[^;&|]*" <<<"${command}" || ! grep -qiE "${GH}api[^;&|]*(-X|--method)[[:space:]=]*['\"]?PUT" <<<"${command}"; then
+    return 1
+  fi
+
+  path=$(grep -oE 'repos/[^/[:space:]]+/[^/[:space:]]+/pulls/[0-9]+/merge' <<<"${command}" | head -1)
+  label="pr-merge-api ${cwd} ${path}"
+  lookup_pr "$(cut -d/ -f5 <<<"${path}")" -R "$(cut -d/ -f2-3 <<<"${path}")"
 }
 
 # Bash 명령이 비공개 파일의 prod-command 정규식에 맞는가
@@ -325,12 +393,16 @@ find_target() {
 
   [[ "${tool_name}" == "Bash" ]] || return 0
 
-  if grep -qE "${COMMAND_START}gh[[:space:]]+pr[[:space:]]+merge" <<<"${command}"; then
+  if grep -qE "${COMMAND_START}${PR_MERGE}" <<<"${command}"; then
     inspect_pr_merge
     return 0
   fi
 
-  if grep -qE "${COMMAND_START}gh[[:space:]]+(workflow[[:space:]]+run|api[^;&|]*dispatches)" <<<"${command}"; then
+  if grep -qE "${COMMAND_START}${API_MERGE}" <<<"${command}" && inspect_api_merge; then
+    return 0
+  fi
+
+  if grep -qE "${COMMAND_START}${GH}(workflow[[:space:]]+run|api[^;&|]*dispatches)" <<<"${command}"; then
     label="workflow-run ${cwd} ${command}"
     repo="workflow"
 
@@ -393,8 +465,10 @@ find_claude_pid() {
 
 # 대화 기록에서 이 PR 의 미리 승인을 찾는다 — 입력은 사용자 글 후보 줄, 출력은 승인한 글 (없으면 빈 값)
 # 사용자가 친 글: type user · origin.kind human · promptSource typed|queued (자동 제안 suggestion_accepted · 명령 · compact 요약 · 다른 세션 (peer) · 팀메이트는 여기서 빠진다)
-# 그 안의 붙여 넣은 글 · Herdr 알림 (<hc>) 등 태그로 감싼 부분은 지우고 본다. 실행 인자로 넘긴 글 · 기록의 첫 사용자 글 · 이 프로세스가 뜨기 전의 글은 뺀다
-# 승인 = 머지·병합·배포 바로 뒤에 실행 표현 (해·까지·진행 등) — "#7 리뷰 진행" · "#7 머지 충돌 고쳐" 는 승인이 아니다
+# 승인 후보에서는 더 뺀다: 사용자 글 꼴로 남는 side agent 노트 · Slack 중계 글 (실제 기록 실측), 실행 인자로 넘긴 글, 기록의 첫 사용자 글, 이 프로세스가 뜨기 전의 글.
+# 붙여 넣은 글 · Herdr 알림 (<hc>) 등 태그로 감싼 부분은 지우고 본다.
+# 승인 = 글이 「머지 승인 <owner/repo>#<N>」 또는 「머지 승인 <repo>#<N>」 으로 시작 (repo · 번호가 머지 대상과 같음), 그 글의 나머지에 다른 PR 참조 · 중지 · 거절 · 물음이 없음.
+# 그 뒤에 중지 표현이 든 글이 있으면 번호가 없어도 승인이 풀린다 (「잠깐, 전부 멈춰」) — 이 검사는 후보에서 뺀 글까지 사용자 꼴 글 전부를 본다 (안전한 쪽)
 readonly PREAPPROVAL_JQ='
 def body: if (.message.content | type) == "string" then .message.content
   else ([.message.content[]? | select(.type == "text") | .text] | join("\n")) end;
@@ -403,24 +477,68 @@ def unwrapped: reduce ("pasted_content", "cross-session-message", "teammate-mess
   gsub("<" + $tag + "([[:space:]][^>]*)?>(.|\n)*?</" + $tag + "[^>]*>"; " ")
   | gsub("<" + $tag + "([[:space:]][^>]*)?>(.|\n)*$"; " "));
 def epoch: try (.timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch 0;
-($launch | squash) as $launched
-| [inputs | select(.type == "user" and .origin.kind == "human")]
-| .[1:]
-| map(select((.promptSource == "typed" or .promptSource == "queued") and (.isSidechain | not) and (.isMeta | not)))
-| map({at: epoch, raw: (body | squash), text: (body | unwrapped | squash)})
-| map(select(.at >= $start and .raw != "" and (.raw as $raw | $launched | contains($raw) | not)))
-| map(select(.text | test("(#|PR[[:space:]]*#?[[:space:]]*|/pull/)" + $pr + "([^0-9]|$)|(^|[^0-9])" + $pr + "[[:space:]]*번[[:space:]]*PR"; "i")))
+def relayed: test("^(Here is a note offered by a side agent|\\(Slack 쓰레드에서 온)");
+def halted: test("멈춰|멈추|멈춤|그만|중단|중지|보류|취소|철회|잠깐|잠시만|대기|기다려|나중에|아직|하지[[:space:]]*마|하지[[:space:]]*말|말아|안[[:space:]]*(돼|되|됨|함)|금지|불가|stop|hold|wait|cancel|abort|pause|revoke|don.?t|do not"; "i");
+def refused: halted or test("않|\\bno\\b|\\bnot\\b|\\bnever\\b|[?？]"; "i");
+def pr_ref: test("#[0-9]|/pull/[0-9]|PR[[:space:]]*#?[[:space:]]*[0-9]|[0-9][[:space:]]*번[[:space:]]*PR"; "i");
+def approval: capture("^머지 승인 (?<target>[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)?)#(?<number>[0-9]+)(?<rest>([^0-9A-Za-z_].*)?)$");
+($repo | ascii_downcase) as $full
+| ($full | split("/") | last) as $name
+| ($launch | squash) as $launched
+| [inputs | select(.type == "user" and .origin.kind == "human" and (.isSidechain | not))] as $lines
+| [range($lines | length) as $i | $lines[$i]
+   | {at: epoch, raw: (body | squash), text: (body | unwrapped | squash),
+      candidate: ($i > 0 and (.promptSource == "typed" or .promptSource == "queued") and (.isMeta | not))}]
+| map(.candidate = (.candidate and .at >= $start and .raw != "" and (.raw as $raw | $launched | contains($raw) | not) and (.raw | relayed | not)))
+| . as $prompts
+| [range(length) as $i | $prompts[$i] | select(.candidate)
+   | (.text | try approval catch null) as $match
+   | select($match != null and $match.number == $pr
+       and (($match.target | ascii_downcase) as $target | $target == $full or ($target | contains("/") | not) and $target == $name))
+   | {i: $i, rest: $match.rest}]
 | last // empty
-| select(.text | test("(머지|병합|배포|merge|deploy)[[:space:]]*(해|하|까지|진행|부탁|승인|ㄱ|가자|고고|ok|오케이|it|now|please)"; "i"))
-| select(.text | test("하지[[:space:]]*마|하지[[:space:]]*말|말고|말지|않|보류|대기|기다려|멈춰|멈추|중단|취소|금지|안[[:space:]]*(돼|되|해)|잠깐|모르|고민|할지|여부|don.?t|do not|stop|hold|wait|[?？]"; "i") | not)
-| .text | if length > 200 then .[0:200] + "…" else . end
+| select((.rest | pr_ref | not) and (.rest | refused | not))
+| select([$prompts[(.i + 1):][] | .raw | halted] | any | not)
+| $prompts[.i].text | if length > 200 then .[0:200] + "…" else . end
 '
+
+# 미리 승인을 볼 수 있는 명령인가 — 머지 명령 하나만 단독으로 실행할 때만 (맨 앞의 `cd <경로> &&` 하나는 허용).
+# 셸이 훅과 다르게 읽을 글자가 하나라도 있으면 보지 않는다 — 허용 목록 (3차 검토: \" 로 -R 숨기기 · {-R,x} 펼치기 · # 주석 · <( ) · 리디렉션 · 다른 명령 붙이기).
+# 따옴표 문자열을 뺀 나머지는 영문 · 숫자 · _ . / = : , @ + - 와 공백만, 큰따옴표 안에는 \ $ ` 가 없어야 한다.
+# -R 을 붙여 쓴 꼴 · repo 를 바꾸는 환경 변수 (GIT_DIR · GIT_WORK_TREE · GH_HOST) · 셸 래퍼가 있어도 보지 않는다
+is_lone_merge() {
+  local rest="${original_command}"
+  local unquoted cd_part cd_path
+
+  if [[ "${tool_name}" == "mcp__github__merge_pull_request" ]]; then
+    return 0
+  fi
+
+  if [[ -n "${wrapped}" || -n "${unusual_repo_flag}" ]]; then
+    return 1
+  fi
+
+  if [[ "${rest}" =~ ${LEADING_CD} ]]; then
+    cd_part="${BASH_REMATCH[0]}"
+    cd_path="${BASH_REMATCH[1]}"
+    rest="${rest#"${cd_part}"}"
+    [[ "${cd_path}" =~ ^[A-Za-z0-9_./~-]+$ ]] || return 1
+  fi
+
+  unquoted=$(sed -E "s/'[^']*'/ /g; s/\"[^\"\\\\\$\`]*\"/ /g" <<<"${rest}")
+
+  if [[ ! "${unquoted}" =~ ^[\ A-Za-z0-9_./=:,@+-]*$ ]]; then
+    return 1
+  fi
+
+  [[ ! "${rest}" =~ (GIT_DIR|GIT_WORK_TREE|GH_HOST)= ]]
+}
 
 # 사용자가 이 PR 을 미리 승인했으면 확인창 없이 통과시키고 끝낸다. 아니면 그냥 돌아간다 (호출한 쪽이 확인창을 띄운다)
 pass_if_preapproved() {
   local claude_pid started start_epoch launch_args approved message
 
-  if [[ -z "${pr_number}" || -n "${prod_command_hit}" || ! -r "${transcript_path}" ]]; then
+  if [[ -z "${pr_number}" || -z "${repo}" || -n "${prod_command_hit}" || ! -r "${transcript_path}" ]] || ! is_lone_merge; then
     return 0
   fi
 
@@ -440,7 +558,7 @@ pass_if_preapproved() {
   fi
 
   approved=$(grep -F '"kind":"human"' "${transcript_path}" \
-    | jq -rn --arg pr "${pr_number}" --argjson start "${start_epoch}" --arg launch "${launch_args}" "${PREAPPROVAL_JQ}" 2>/dev/null || true)
+    | jq -rn --arg repo "${repo}" --arg pr "${pr_number}" --argjson start "${start_epoch}" --arg launch "${launch_args}" "${PREAPPROVAL_JQ}" 2>/dev/null || true)
 
   if [[ -z "${approved}" ]]; then
     return 0
@@ -502,8 +620,9 @@ state_file="${STATE_DIR}/${state_key}"
 
 if [[ -f "${state_file}" ]]; then
   # 봇 세션 · Slack 연결 세션은 다시 실행하면 통과 — prod-command 가 함께 걸린 명령은 이 세션들도 확인창
-  # 미리 승인 (1.4.0) 은 1.4.1 에서 끔 — 독립 검토에서 승인 아닌 글이 승인으로 읽히는 결함 9건이 재현됐다 (2026-12-02). 재설계 뒤 다시 켠다
+  # 터미널 세션은 사용자가 정해진 꼴 (머지 승인 <repo>#<N>) 로 미리 승인한 머지만 통과 (2026-12-02 사용자 결정, 1.5.0)
   if [[ "${kind}" == "prod" ]] && { ! is_slack_approved_session || [[ -n "${prod_command_hit}" ]]; }; then
+    pass_if_preapproved
     emit_ask "[운영 배포] ${repo:-?}:${branch} — ${label}${prod_command_hit:+ + prod-command 에 걸린 명령}. 점검 결과를 확인했으면 Yes"
   fi
 
@@ -544,7 +663,7 @@ EOF
 - 범위 (함께 실리는 다른 커밋 목록) · CI·리뷰 · 선행 조건 · 호환성 · 검증 근거 · 독립 검증 · 되돌리기 (롤백 기준·관찰 시간)
 
 - 적은 뒤 대화로 따로 묻거나 턴을 끝내지 않고 같은 명령을 바로 다시 실행한다. 확인창이 뜨고, 사용자가 누르는 Yes 가 확인이다 (2026-11-19 사용자 결정 — 확인은 한 번)
-- PR 머지는 사용자가 이 세션에서 그 PR 번호를 짚어 미리 승인했으면 ("#N 머지까지 진행") 확인창 없이 통과한다. 조건부 승인이면 조건 충족을 직접 확인해 적은 뒤에만 다시 실행한다
+- PR 머지는 사용자가 이 세션에서 「머지 승인 <owner/repo>#<N>」 (또는 「머지 승인 <repo>#<N>」) 으로 시작하는 글로 미리 승인했으면 확인창 없이 통과한다 — 머지 명령 하나만 단독으로 실행할 때만 (맨 앞 cd 하나는 허용). 조건부 승인이면 조건 충족을 직접 확인해 적은 뒤에만 다시 실행한다
 - 봇 세션 (AGENT_BOT=1) 과 Slack 쓰레드에 연결된 태스크 세션은 확인창 없이 통과한다. 사용자 본인이 Slack 에서 이 대상을 짚어 요청했을 때만 다시 실행하고, 아니면 먼저 승인을 받는다
 - 승인 뒤: 검토한 해시로 배포, 운영 QA, 롤백 기준에 걸리면 따로 묻지 않고 revert 하고 보고 (revert 도 이 확인창에서 Yes 가 필요하다)
 EOF
