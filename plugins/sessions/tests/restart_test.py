@@ -2,6 +2,12 @@
 """restart-sessions restart.py 시험 — 다시 열 인자 만들기 · 넘길 환경 변수 · 실행 인자 읽기.
 
     python3 tests/restart_test.py
+
+살아 있는 세션으로 손 시험을 할 때 (시험용 세션을 띄워 닫고 다시 열기):
+- 시험 중 Herdr 정리 명령 (`hc kill` · `hc rm`) 금지. 2026-12-02 시험 터미널 하나에 `hc kill` · `hc rm` 을 쓴 직후
+  Herdr 의 terminals.json 이 비워져 사용자의 다른 Herdr 세션까지 모두 끝났다 (원인 미확정). 시험 터미널은
+  그 안의 claude pid 만 SIGTERM 하고 터미널은 사용자에게 닫게 한다
+- 시험 대상은 --only <시험 세션 이름> 으로 좁힌다. 사용자가 쓰는 세션은 닫지 않는다
 """
 import importlib.util
 import shutil

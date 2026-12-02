@@ -14,6 +14,7 @@
 | 반영 | 부른 세션은 맨 마지막, 다만 `shell` · `waiting` 인 세션은 기다리지 않음 | 오래 걸리는 세션 하나 때문에 부른 세션이 몇 시간 묶이지 않게 | — |
 | 반영 | tmux 는 `remain-on-exit` 를 걸고 SIGTERM → `respawn-pane -k` (같은 pane), Herdr 는 SIGTERM → 남은 셸에 `hc send` | claude 를 바로 실행한 pane 도 자리가 남는다. 시험: 셸 위 pane · claude 직접 pane · spawn.sh 자식 · Herdr 터미널 네 곳 모두 같은 자리·세션 ID·인자·`CLAUDE_*` 환경 변수로 다시 열리고 이전 대화를 기억, 각 2초 안팎 | — |
 | 반영 | child.md: 부모가 재시작돼 ref 가 바뀌면 `ListAgents` 로 새 ref 를 찾아 보냄 | 실측: 다시 열면 ref 가 바뀌고 옛 주소로는 `No agent named ... is reachable` | 공식 메시징이 ref 를 세션 ID 로 고정하면 |
+| 기록 | 시험 중 Herdr 정리 명령 (`hc kill` · `hc rm`) 금지 — `tests/restart_test.py` 머리 주석 | 시험 터미널 하나에 `hc kill` · `hc rm` 을 쓴 직후 Herdr 의 terminals.json 이 비워져 사용자의 다른 Herdr 세션 둘 (하나는 턴 진행 중) 이 끝났다. 원인 미확정. 스크립트는 hc 로 대상 터미널 하나에 `get` · `send` 만 하고 종료는 claude pid 에만 신호를 보낸다 | 원인이 밝혀지면 |
 | 기록 | Remote Control 을 켠 세션이 다시 열린 뒤 다시 켜지는지는 시험하지 않음 | 시험 세션에 켜지 않음 | 쓰다가 꺼진 채로 열리면 |
 | 기록 | eval 추가 안 함 | 살아 있는 세션을 닫고 여는 일이라 eval 샌드박스로 재현할 수 없다. `tests/restart_test.py` 로 인자·환경 변수 처리를 시험 | — |
 
