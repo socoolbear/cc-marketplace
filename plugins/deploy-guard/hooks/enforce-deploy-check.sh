@@ -18,7 +18,7 @@
 #   - 봇이 Slack 쓰레드에 연결해 띄운 태스크 세션 (CLAUDE_DEPLOY_APPROVED_SESSION 에 값이 있음) 도 운영을 다시 실행하면 통과한다
 #     (2026-11-20 사용자 결정 — Slack 에서 대상을 짚어 요청한 뒤 터미널 확인창까지 눌러야 해 확인이 두 번이었다).
 #     그 세션의 입력은 허용 사용자 본인의 Slack 답글과 터미널 입력뿐이다. repo 미확인과 prod-command 는 이 세션도 확인창을 띄운다
-#   - 터미널 세션도 사용자가 그 PR 번호를 짚어 미리 승인한 운영 머지 (gh pr merge · MCP 머지) 는 다시 실행하면 확인창 없이 통과한다
+#   - [1.4.1 에서 끔 — 아래 미리 승인은 재설계 중이라 호출하지 않는다] 터미널 세션도 사용자가 그 PR 번호를 짚어 미리 승인한 운영 머지 (gh pr merge · MCP 머지) 는 다시 실행하면 확인창 없이 통과한다
 #     (2026-12-02 사용자 결정 — 머지 확인창 때문에 "작업이 자꾸 중단돼서 일하는데 너무 불편해". 운영 push · workflow 실행 · prod-command · repo 미확인은 그대로 확인창).
 #     대화 기록 (transcript_path) 에서 사용자가 직접 친 글만 본다 — 그 PR 번호를 말한 가장 최근 글에 승인 표현이 있고 부정 표현·물음표가 없어야 한다.
 #     빼는 글: 도구 결과 · 메타 · 서브에이전트 · 다른 세션·팀메이트 메시지 · 붙여 넣은 글 · Herdr 알림 · compact 요약 · 자동 제안을 받은 글,
@@ -502,9 +502,8 @@ state_file="${STATE_DIR}/${state_key}"
 
 if [[ -f "${state_file}" ]]; then
   # 봇 세션 · Slack 연결 세션은 다시 실행하면 통과 — prod-command 가 함께 걸린 명령은 이 세션들도 확인창
-  # 터미널 세션은 사용자가 그 PR 번호를 짚어 미리 승인한 머지만 통과 (2026-12-02 사용자 결정)
+  # 미리 승인 (1.4.0) 은 1.4.1 에서 끔 — 독립 검토에서 승인 아닌 글이 승인으로 읽히는 결함 9건이 재현됐다 (2026-12-02). 재설계 뒤 다시 켠다
   if [[ "${kind}" == "prod" ]] && { ! is_slack_approved_session || [[ -n "${prod_command_hit}" ]]; }; then
-    pass_if_preapproved
     emit_ask "[운영 배포] ${repo:-?}:${branch} — ${label}${prod_command_hit:+ + prod-command 에 걸린 명령}. 점검 결과를 확인했으면 Yes"
   fi
 

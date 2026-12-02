@@ -397,6 +397,15 @@ testPreapproval() {
   expect "미리 승인 — MCP 머지" isPreapproved '#7 머지 진행'
 }
 
+# 1.4.1: 미리 승인을 껐다 — 승인 글이 있어도 재실행은 확인창 (testPreapproval 은 재설계 때 다시 쓴다)
+testPreapprovalOff() {
+  mkdir -p "${WORK}/fake"
+  ln -sf /bin/bash "${WORK}/fake/claude"
+
+  preapproval "미리 승인 끔 — 승인 글이 있어도 확인창" 'gh pr merge 7 --squash' "첫 지시" isAsk '[운영 배포]' -- "$(humanLine 'QA 끝나면 #7 머지까지 진행해')"
+  preapproval "미리 승인 끔 — 검토 2번 글" 'gh pr merge 7 --squash' "첫 지시" isAsk '[운영 배포]' -- "$(humanLine '#7 머지하기 전에 테스트 돌려줘')"
+}
+
 testEmptyMachine() {
   # 정책 파일이 하나도 없는 장비 — CLAUDE_DEPLOY_TARGETS 를 주지 않고 빈 HOME 의 기본 경로를 읽게 한다
   newSession
@@ -461,7 +470,7 @@ main() {
   testApprovedSessions
 
   if [[ -z "${LEGACY}" ]]; then
-    testPreapproval
+    testPreapprovalOff
   fi
 
   testEmptyMachine
