@@ -2,6 +2,21 @@
 
 최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절.
 
+## 2026-12-02 — 새 버전 설치 뒤 세션 일괄 재시작 restart-sessions (1.10.0)
+
+자료: 사용자 요청 — 세션 안 brew 갱신 뒤 「Update installed · restart to apply」 가 뜨면 열어 둔 세션과 하위 세션을 명령 한 번으로 닫고 같은 자리에서 resume 하고 싶다 (자동 감지·자동 재시작은 하지 않음, 진행 중인 턴은 기다림). Claude Code 2.1.334 의 `~/.claude/sessions/<pid>.json` (pid · sessionId · cwd · version · tmux pane · status) 실측.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | `skills/restart-sessions/` (SKILL.md + `scripts/restart.py`, Python 표준 라이브러리) | 세션 파일에 필요한 값이 다 있다. 실행 인자·환경 변수는 macOS `KERN_PROCARGS2` 로 그대로 읽는다 (`ps` 출력은 공백 든 인자를 가르지 못함). 일꾼은 새 프로세스 세션으로 떼어 내 부른 세션이 닫혀도 끝까지 간다 | Claude Code 가 공식 재시작·일괄 resume 을 내면 대체 |
+| 반영 | 대상은 실행 중 버전 ≠ `claude --version`, `--all` 로 전부 | 안내 문구는 화면에만 있어 읽을 수 없다. 버전 비교가 같은 뜻 | — |
+| 반영 | `idle` 일 때만 닫음. `busy` · `shell` (백그라운드 작업 — 닫으면 함께 끝남) · `waiting` 은 기다림, 기본 제한 3600초 | 일을 잃지 않게 (사용자 결정). 실측: 운영 로그를 밤에 받는 백그라운드 작업이 도는 세션이 `shell` 로 14시간 머묾 | — |
+| 반영 | 부른 세션은 맨 마지막, 다만 `shell` · `waiting` 인 세션은 기다리지 않음 | 오래 걸리는 세션 하나 때문에 부른 세션이 몇 시간 묶이지 않게 | — |
+| 반영 | tmux 는 `remain-on-exit` 를 걸고 SIGTERM → `respawn-pane -k` (같은 pane), Herdr 는 SIGTERM → 남은 셸에 `hc send` | claude 를 바로 실행한 pane 도 자리가 남는다. 시험: 셸 위 pane · claude 직접 pane · spawn.sh 자식 · Herdr 터미널 네 곳 모두 같은 자리·세션 ID·인자·`CLAUDE_*` 환경 변수로 다시 열리고 이전 대화를 기억, 각 2초 안팎 | — |
+| 반영 | child.md: 부모가 재시작돼 ref 가 바뀌면 `ListAgents` 로 새 ref 를 찾아 보냄 | 실측: 다시 열면 ref 가 바뀌고 옛 주소로는 `No agent named ... is reachable` | 공식 메시징이 ref 를 세션 ID 로 고정하면 |
+| 기록 | Remote Control 을 켠 세션이 다시 열린 뒤 다시 켜지는지는 시험하지 않음 | 시험 세션에 켜지 않음 | 쓰다가 꺼진 채로 열리면 |
+| 기록 | eval 추가 안 함 | 살아 있는 세션을 닫고 여는 일이라 eval 샌드박스로 재현할 수 없다. `tests/restart_test.py` 로 인자·환경 변수 처리를 시험 | — |
+
 ## 2026-11-28 — 하위 세션 권한 모드를 스크립트가 부모에서 읽음 (1.9.0)
 
 자료: 사용 사고 — bypass 로 다시 뜬 부모가 사흘 전 `ps` 로 읽은 `--permission-mode auto` 를 자기 대화에서 옮겨 `--flag` 로 계속 넘겨, 하위 세션이 auto 로 떴다. 모드가 갈려 하위 세션의 보고 세 건이 승인 대기로 만료됐다.

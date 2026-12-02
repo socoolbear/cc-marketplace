@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# sessions spawn.sh 시험 — 권한 플래그를 부모 claude 프로세스에서 읽는지 본다.
+# sessions 시험 — spawn.sh 가 권한 플래그를 부모 claude 프로세스에서 읽는지, restart.py 가 다시 열 명령을 맞게 만드는지 본다.
 # 가짜 부모는 이름이 claude 인 bash 심링크로 띄우고, spawn.sh 는 --dry-run 으로 실행할 명령만 받아 본다.
 #
 #   bash tests/run.sh
@@ -133,4 +133,8 @@ OUT="${OUT%% -- *}"
 expectHas "child: \$CLAUDE_PID 없으면 조상 claude 에서 읽음" "--permission-mode acceptEdits"
 
 echo "통과 ${passed} · 실패 ${failed}"
+
+# restart-sessions restart.py 시험 (다시 열 인자 · 넘길 환경 변수 · 실행 인자 읽기)
+python3 "${PLUGIN_ROOT}/tests/restart_test.py" || failed=$((failed + 1))
+
 [[ "${failed}" -eq 0 ]]
