@@ -2,6 +2,16 @@
 
 최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절.
 
+## 2026-12-03 — side-task · restart-sessions 삭제, 나누는 기준을 child-session 에 (2.0.0)
+
+자료: 하네스 완전 reset (2026-12-03) — 최근 30일 대화 기록 937개 사용 집계와 사용자 판정 (남기는 기준: 안전 장치 / 거의 매주 쓰고 내장으로 대신 못 함 / 남긴 것이 기댐).
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 제거 | `skills/side-task/` (30일 6회) · `skills/restart-sessions/` (0회) 와 그 시험 | 쓰임이 적다. 플러그인을 켜면 같이 실려 소스에서 지워야 목록에서 빠진다 | 대화 분기로 맡길 곁가지가 자주 생기면 side-task 를 git 이력에서 되살림 |
+| 반영 | child-session 0절 「언제 나누나」 · 「큰 일괄 작업 시작」 | 옛 전역 규칙 부속 문서 (`work-split.md` · `workflow.md` §3-1) 를 폐지하면서 나누는 기준이 이 스킬로 옴 | — |
+| 반영 | `spawn.sh` 가 부모 환경의 `STATUSLINE_LINK_URL` 을 `--env` 없이 자식에 넘김 · 브리프 「진행 파일」 칸 필수 · `child.md` 의 진행 파일 기본 경로를 브리프 칸으로 | 세션 링크를 넣던 옛 규칙의 실행 명령과 진행 문서 경로 규칙이 없어짐 | — |
+
 ## 2026-12-02 — 새 버전 설치 뒤 세션 일괄 재시작 restart-sessions (1.10.0)
 
 자료: 사용자 요청 — 세션 안 brew 갱신 뒤 「Update installed · restart to apply」 가 뜨면 열어 둔 세션과 하위 세션을 명령 한 번으로 닫고 같은 자리에서 resume 하고 싶다 (자동 감지·자동 재시작은 하지 않음, 진행 중인 턴은 기다림). Claude Code 2.1.334 의 `~/.claude/sessions/<pid>.json` (pid · sessionId · cwd · version · tmux pane · status) 실측.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# sessions 시험 — spawn.sh 가 권한 플래그를 부모 claude 프로세스에서 읽는지, restart.py 가 다시 열 명령을 맞게 만드는지 본다.
+# sessions 시험 — child-session spawn.sh 가 권한 플래그를 부모 claude 프로세스에서 읽는지, 세션 링크 환경 변수를 자식에 넘기는지 본다.
 # 가짜 부모는 이름이 claude 인 bash 심링크로 띄우고, spawn.sh 는 --dry-run 으로 실행할 명령만 받아 본다.
 #
 #   bash tests/run.sh
@@ -9,7 +9,6 @@ set -uo pipefail
 
 readonly PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly CHILD_SPAWN="${PLUGIN_ROOT}/skills/child-session/scripts/spawn.sh"
-readonly SIDE_SPAWN="${PLUGIN_ROOT}/skills/side-task/scripts/spawn.sh"
 
 # mktemp 이 실패하면 cd "" 가 지금 폴더에 남아 정리 단계가 저장소를 지운다 — 빈 값이면 바로 멈춘다
 readonly WORK="$(tmpDir="$(mktemp -d)" && [[ -n "${tmpDir}" ]] && cd "${tmpDir}" && pwd -P)"
@@ -116,12 +115,35 @@ runSpawn "${CHILD_SPAWN}" "${childArgs[@]}"
 expectLacks "child: 첫 지시 본문의 bypass 글자는 플래그로 읽지 않음" "--dangerously-skip-permissions"
 expectLacks "child: 첫 지시 본문의 --permission-mode 글자는 플래그로 읽지 않음" "--permission-mode"
 
-startParent --dangerously-skip-permissions -- "hi"
-runSpawn "${SIDE_SPAWN}" --parent p --suffix s --cwd "${WORK}" --flag --permission-mode --flag auto -- "go"
-expectHas "side: bypass 부모 → 분기 세션 bypass" "--dangerously-skip-permissions"
-expectHas "side: 분기 인자 유지" "--fork-session"
-expectLacks "side: --flag 의 낡은 --permission-mode 는 버림" "--permission-mode"
 stopParent
+
+# 세션 링크 STATUSLINE_LINK_URL — 부모 환경에 있으면 --env 없이도 넘기고, --env 로 함께 줘도 한 번만 넘긴다
+# envLine <링크 값 (빈 값이면 변수 없음)> [spawn.sh 인자 …] — dry-run 이 stderr 에 적는 넘길 환경 변수 목록
+envLine() {
+  local link="$1"
+  shift
+
+  env -u TMUX -u TMUX_PANE -u STATUSLINE_LINK_URL HC_TERMINAL_ID=t0 HOME="${WORK}/home" ${link:+STATUSLINE_LINK_URL="${link}"} \
+    bash "${CHILD_SPAWN}" --dry-run "${childArgs[@]}" "$@" 2>&1 >/dev/null | sed -n 's/^넘길 환경 변수: //p'
+}
+
+expectEnv() {
+  local label="$1"
+  local expected="$2"
+
+  if [[ "${OUT}" == "${expected}" ]]; then
+    ok "${label}"
+  else
+    fail "${label}" "'${expected}' 가 아니다: ${OUT}"
+  fi
+}
+
+OUT="$(envLine https://example.com/x)"
+expectEnv "child: 부모의 세션 링크를 넘김" "STATUSLINE_LINK_URL"
+OUT="$(envLine "")"
+expectEnv "child: 세션 링크가 없으면 넘기지 않음" "없음"
+OUT="$(envLine https://example.com/x --env STATUSLINE_LINK_URL)"
+expectEnv "child: --env 와 겹쳐도 한 번" "STATUSLINE_LINK_URL"
 
 # $CLAUDE_PID 가 없으면 조상 프로세스에서 이름이 claude 인 것을 찾는다
 cat > "${WORK}/run-child.sh" <<EOF
@@ -133,8 +155,5 @@ OUT="${OUT%% -- *}"
 expectHas "child: \$CLAUDE_PID 없으면 조상 claude 에서 읽음" "--permission-mode acceptEdits"
 
 echo "통과 ${passed} · 실패 ${failed}"
-
-# restart-sessions restart.py 시험 (다시 열 인자 · 넘길 환경 변수 · 실행 인자 읽기)
-python3 "${PLUGIN_ROOT}/tests/restart_test.py" || failed=$((failed + 1))
 
 [[ "${failed}" -eq 0 ]]

@@ -68,6 +68,11 @@ done
 
 extra="${*:-}"
 
+# 세션 링크 (status line 의 Cmd+클릭 링크) 는 환경 변수라 띄운 뒤에는 넣을 수 없다 — 부모에 있으면 자식에 늘 넘긴다
+if [[ -n "${STATUSLINE_LINK_URL:-}" && " ${env_names[*]:-} " != *" STATUSLINE_LINK_URL "* ]]; then
+    env_names+=("STATUSLINE_LINK_URL")
+fi
+
 if [[ -z "${parent}" || -z "${suffix}" || -z "${brief}" ]]; then
     usage
 fi
@@ -209,6 +214,7 @@ fi
 cmd="$(printf '%q ' "${claude_args[@]}"); exec ${SHELL:-/bin/sh}"
 
 if [[ -n "${dry_run}" ]]; then
+    echo "넘길 환경 변수: ${env_names[*]:-없음}" >&2
     printf '%q ' "${claude_args[@]}"
     printf '\n'
     exit 0
