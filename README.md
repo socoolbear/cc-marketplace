@@ -19,7 +19,7 @@
 | 플러그인 | 진입점 | 설명 | 출처 |
 |---------|--------|------|------|
 | deploy-guard | 훅 (자동) · 스킬 `deploy` · `/deploy-guard:setup` | 배포 확인 장치 — 운영 배포를 일으키는 push · 머지 · workflow 실행을 첫 실행에 점검 목록으로 막고 다시 실행하면 확인창을 띄운다. 배포 뒤에는 직접 QA 를 알린다. 대상은 저장소 밖 비공개 파일에서 읽는다 | |
-| workstyle | 훅 (자동) · `/workstyle:handoff` · `/workstyle:setup` · `workstyle board` | 일하는 방식 — 계획 검증 · 질문 전 점검 · 멈춤 점검 (상태 꼬리표) · 컨텍스트 알림 훅, 폴백 서브에이전트, 상황판. 버전 없이 커밋으로 갱신 | |
+| workstyle | 훅 (자동) · 에이전트 `workstyle:impl-dev` | 일하는 방식 — 전역 규칙 (`rules/core.md` 항상, `rules/coding-style.md` 코드 파일을 다룰 때) 을 세션 시작 훅이 사용자 규칙 폴더 `~/.claude/rules/workstyle/` 로 복사. 폴백 구현 서브에이전트. 버전 없이 커밋으로 갱신 | |
 
 ### 부르는 도구
 
@@ -29,9 +29,8 @@
 |---------|--------|------|------|
 | project-harness | `/project-harness:project-harness` | 프로젝트 단위 경량 하네스 — 에이전트용 지속 지식 문서 (AGENTS.md 지도 + harness/ 의 ARCHITECTURE·ADR·GLOSSARY·LESSONS, CONVENTIONS — 기존 관례 문서가 없을 때) 와 선택적 레이어 검사 (팀 공유 hook + CI) 를 단일 진입점으로 관리. 상태 자동 감지로 setup (최초 구축) / maintain (낡음 점검 + 세션 학습 승격) 분기. 세션 시작 훅이 점검할 거리를 감지하면 스스로 점검을 제안 | |
 | documents | `/documents:resume` | 경력기술서, 이력서를 MD 파일로 작성 | [@devninja03](https://www.threads.com/@devninja03/post/DWQtpYXAers) |
-| sessions | `/sessions:child-session` · `/sessions:side-task` · `/sessions:restart-sessions` | child-session: 태스크를 흐름별로 나눠 브리프를 받아 일하는 새 세션을 부모 tmux window 의 pane 으로 (다른 pane 이 이미 3개면 새 window 로, tmux 밖의 Herdr 터미널에서는 부모 터미널에 딸린 Herdr 터미널로) 띄우고 시작·공유·질문·진행·완료를 보고받음 (규칙 전파·닫기는 부모가 판단). side-task: 지금 대화를 이어받은 분기 세션을 같은 자리 규칙으로 띄워 곁가지 작업을 맡기고 시작·공유·질문·완료를 SendMessage 로 보고받음 (닫기는 부모가 판단). 둘 다 닫기 전에 세션 기록을 남기고 후속 문의 때 그 기록으로 다시 엶. restart-sessions: 새 버전 설치 뒤 열어 둔 세션을 명령 한 번으로 닫고 같은 자리에서 같은 인자 + --resume 으로 다시 엶 (턴·백그라운드 작업이 끝나길 기다림). | |
+| sessions | `/sessions:child-session` | child-session: 태스크를 흐름별로 나눠 브리프를 받아 일하는 새 세션을 부모 tmux window 의 pane 으로 (다른 pane 이 이미 3개면 새 window 로, tmux 밖의 Herdr 터미널에서는 부모 터미널에 딸린 Herdr 터미널로) 띄우고 시작·공유·질문·진행·완료를 보고받음 (규칙 전파·닫기는 부모가 판단). 언제 나누나 · 큰 일괄 작업 시작 절차 포함. 닫기 전에 세션 기록을 남기고 후속 문의 때 그 기록으로 다시 엶 | |
 | catchup | `/catchup:catchup` | 이전 Claude Code 세션의 transcript 를 찾아 요약하고 현재 세션으로 이어받기 (HANDOFF.md 없이 세션 이어가기) | |
-| worktrees | `/worktrees:worktree-refresh` | git worktree 작업 공간 도구 — worktree 브랜치를 저장소 상태 판정으로 최신 main 에 맞추기 | |
 | taskspace | 훅 (자동) · `/taskspace:taskspace` · `/taskspace:task-intake` | bare 중앙 저장소 + tasks/<TASK-ID>/ 격리 worktree + notes.md 를 워크스페이스 repo 로 추적 (init/add/new/link/migrate/sync/done/hold/abandon/resume/list/index/upgrade). 끝난 태스크는 archive/<TASK-ID>/ 로 이동, 플러그인 업데이트 반영은 upgrade — 세션 시작 훅이 워크스페이스 안에서 반영할 것이 남았으면 알린다. 워크스페이스가 `requires.txt` 로 선언한 필수 플러그인·경로가 장비에 없을 때도 같은 훅이 설치·등록 명령과 함께 알린다 (전체 상태는 requires). task-intake 는 오류·알림 원문과 Slack·Notion·Jira 링크를 맡을 태스크를 찾아 (없으면 새로 열어) 그 태스크의 Claude 세션 (현재 tmux 세션의 window) 에 전달 | |
 | programming | `/programming:server-chassis` | 프로그래밍 기법 스킬 묶음. server-chassis: 프로토콜 서버 (양방향·단방향 통신), 수집 서버·에이전트, 큐 소비자, 워커를 CBD 컴포넌트 (Daemonize · Live Config · CLI · Utility · Backlog · Emergency Notification · Recovery · GC · Plugin Interface · Protocol Handler · Transfer · Storage) 로 조립하고 Contract 로 구간을 잇는 설계·구현·리뷰 | |
 
@@ -42,7 +41,6 @@
 /plugin install documents@socoolbear-cc-marketplace
 /plugin install sessions@socoolbear-cc-marketplace
 /plugin install catchup@socoolbear-cc-marketplace
-/plugin install worktrees@socoolbear-cc-marketplace
 /plugin install taskspace@socoolbear-cc-marketplace
 /plugin install programming@socoolbear-cc-marketplace
 ```

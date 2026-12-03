@@ -2,6 +2,15 @@
 
 최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절.
 
+## 2026-12-03 — task-intake 실행 명령을 스스로 완결되게 (2.15.0)
+
+자료: 하네스 완전 reset (2026-12-03) — 최근 30일 대화 기록 937개 사용 집계와 사용자 판정 (남기는 기준: 안전 장치 / 거의 매주 쓰고 내장으로 대신 못 함 / 남긴 것이 기댐).
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 고침 | task-intake 세션 실행 명령을 `STATUSLINE_LINK_URL=<원문 링크> claude -n task-<ID> --dangerously-skip-permissions …` 로 고정 | 기대던 옛 전역 규칙의 실행 명령이 없어졌다. 팀 기능 환경변수는 settings `env` 가 맡아 붙이지 않는다 | — |
+| 정리 | taskspace SKILL.md 의 `worktree-refresh` 언급 | worktrees 플러그인 삭제 | — |
+
 ## 2026-11-21 — 삭제한 worktree-setup 스킬 안내 걷어냄 (2.14.0)
 
 | 판정 | 항목 | 근거 | 재검토 조건 |

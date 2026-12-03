@@ -232,7 +232,7 @@ $TS sync <TASK-ID> [<repo>...] [--rebase]
 | `[conflict]` | 충돌 파일을 보여 주고 사용자와 해결한 뒤 `git -C <worktree> merge --continue` (또는 `rebase --continue`) |
 | `[offline]` | 멈춘다 |
 
-이미 PR 이 병합된 브랜치를 "최신화"하는 요청이면 이 스킬에서는 `sync` 가 아니라 `done` → 다음 태스크 `new` 다 (`worktree-refresh` 의 reset 경로에 해당).
+이미 PR 이 병합된 브랜치를 "최신화"하는 요청이면 이 스킬에서는 `sync` 가 아니라 `done` → 다음 태스크 `new` 다 (병합된 브랜치를 기본 브랜치 지점에서 다시 만드는 것과 같다).
 
 `sync` 는 끝에 `link` 를 다시 실행해 연결 상태를 재확인한다.
 

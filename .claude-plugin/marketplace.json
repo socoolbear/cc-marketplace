@@ -35,14 +35,14 @@
     {
       "name": "sessions",
       "source": "./plugins/sessions",
-      "description": "Claude Code 세션 관련 도구 묶음. child-session: 태스크를 흐름별로 나눠 브리프 파일을 받아 일하는 새 세션을 부모 tmux window 의 pane 으로 (다른 pane 이 이미 3개면 새 window 로, tmux 밖의 Herdr 터미널에서는 부모 터미널에 딸린 Herdr 터미널로) 띄우고, 보고·규칙 전파·닫기를 부모가 관리 (완료는 결과 한 줄과 상세 위치만 전하고 상세 확인은 하위 세션에서). side-task: 지금 대화를 이어받은 분기 세션을 같은 자리 규칙으로 띄워 곁가지 작업을 맡기고, 시작·공유·질문·완료를 SendMessage 로 보고받은 뒤 부모가 닫기를 판단. 둘 다 닫기 전에 세션 기록을 남기고 후속 문의 때 그 기록으로 다시 연다. restart-sessions: 새 Claude Code 버전 설치 뒤 열어 둔 세션 (하위 세션 포함) 을 명령 한 번으로 닫고 같은 자리 (tmux pane · Herdr 터미널) 에서 같은 인자 + --resume 으로 다시 엶 (턴·백그라운드 작업이 끝나길 기다렸다가 닫음).",
-      "version": "1.10.0",
+      "description": "Claude Code 세션 관련 도구 묶음. child-session: 태스크를 흐름별로 나눠 브리프 파일을 받아 일하는 새 세션을 부모 tmux window 의 pane 으로 (다른 pane 이 이미 3개면 새 window 로, tmux 밖의 Herdr 터미널에서는 부모 터미널에 딸린 Herdr 터미널로) 띄우고, 보고·규칙 전파·닫기를 부모가 관리 (완료는 결과 한 줄과 상세 위치만 전하고 상세 확인은 하위 세션에서). 언제 나누나 (자식 세션 · 팀 · 서브에이전트 · 직접) 와 큰 일괄 작업 시작 절차를 함께 둔다. 닫기 전에 세션 기록을 남기고 후속 문의 때 그 기록으로 다시 연다.",
+      "version": "2.0.0",
       "author": {
         "name": "socoolbear"
       },
       "license": "MIT",
       "category": "developer-productivity",
-      "tags": ["sessions", "child-session", "brief", "side-task", "fork", "restart", "tmux", "herdr", "messaging", "multi-session"]
+      "tags": ["sessions", "child-session", "brief", "tmux", "herdr", "messaging", "multi-session"]
     },
     {
       "name": "catchup",
@@ -57,22 +57,10 @@
       "tags": ["catchup", "session", "transcript", "handoff", "resume-session"]
     },
     {
-      "name": "worktrees",
-      "source": "./plugins/worktrees",
-      "description": "git worktree 작업 공간 도구 묶음. worktree-refresh: worktree 브랜치를 저장소 상태 판정(리셋/동기화)으로 최신 기본 브랜치에 맞추기",
-      "version": "1.1.0",
-      "author": {
-        "name": "socoolbear"
-      },
-      "license": "MIT",
-      "category": "developer-productivity",
-      "tags": ["worktree", "git", "branch", "sync", "refresh"]
-    },
-    {
       "name": "taskspace",
       "source": "./plugins/taskspace",
       "description": "bare 중앙 저장소 + tasks/<TASK-ID>/ 격리 다중 repo 작업 환경. 최초 세팅(init)부터 repo 등록(add), 태스크별 worktree 생성(new)·로컬 파일 심링크(link)·기존 체크아웃에서 가져오기(migrate)·기본 브랜치 반영(sync)·정리(done)·보류(hold)·폐기(abandon)·재개(resume)·목록(list)·색인(index)·업데이트 반영(upgrade)까지 단일 스킬로 관리. 끝난 태스크는 archive/<TASK-ID>/ 로 이동. 워크스페이스가 requires.txt 로 선언한 필수 플러그인·경로가 장비에 없으면 세션 시작 때 알림. task-intake 스킬은 오류·알림 원문과 Slack·Notion·Jira 링크를 맡을 태스크(없으면 새로 생성)의 Claude 세션으로 전달",
-      "version": "2.14.0",
+      "version": "2.15.0",
       "author": {
         "name": "socoolbear"
       },
@@ -107,13 +95,13 @@
     {
       "name": "workstyle",
       "source": "./plugins/workstyle",
-      "description": "일하는 방식 — 계획 검증 · 질문 전 점검 · 멈춤 점검 (상태 꼬리표) · 컨텍스트 알림 · compact 복원 · 팀 정리 훅, 폴백 서브에이전트 (impl-dev · qa-runner), 명령 (/workstyle:handoff · /workstyle:setup), 상황판 (workstyle board). 켜 두면 모든 세션의 동작이 바뀐다. macOS 전용",
+      "description": "일하는 방식 — 전역 규칙 (rules/core.md 항상, rules/coding-style.md 코드 파일을 다룰 때) 을 세션 시작 훅이 사용자 규칙 폴더 (~/.claude/rules/workstyle/) 로 복사하고, 폴백 구현 서브에이전트 impl-dev 를 둔다. 켜 두면 모든 세션에 규칙이 실린다",
       "author": {
         "name": "socoolbear"
       },
       "license": "MIT",
       "category": "developer-productivity",
-      "tags": ["always-on", "hooks", "workflow", "stop-gate", "plan-review", "agents", "commands"]
+      "tags": ["always-on", "rules", "hooks", "agents"]
     }
   ]
 }
