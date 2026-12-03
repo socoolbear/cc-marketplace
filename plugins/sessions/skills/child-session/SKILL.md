@@ -26,7 +26,7 @@ description: 태스크를 흐름별로 나눠, 브리프 파일을 받아 일하
 ## 1. 브리프 쓰기
 
 1. [`references/brief-template.md`](references/brief-template.md) 를 채운다. 결정은 옮겨 적지 말고 결정 로그 경로를 가리킨다. 「진행 파일」 칸은 필수다 — 자식이 상세 보고를 남길 경로를 흐름마다 정한다.
-2. 저장 위치는 워크스페이스 규칙이 정하면 따른다. 없으면 부모 작업 디렉토리의 `.prompts/child-brief-<접미사>.md`.
+2. 저장 위치는 워크스페이스 규칙이 정하면 따른다. 없으면 그 작업의 repo 의 `.prompts/child-brief-<접미사>.md` (작업 repo 가 없으면 부모 작업 디렉토리의 `.prompts/`).
 3. 형제 자식이 여럿이면 공통 부분을 한 파일에 두고 흐름별 절만 나눠도 된다.
 
 ## 2. 띄우기
@@ -35,7 +35,7 @@ description: 태스크를 흐름별로 나눠, 브리프 파일을 받아 일하
 2. **작업 디렉토리:** 워크스페이스 규칙과 스킬이 실리는 곳 (보통 태스크 루트). 없으면 부모 pane 의 디렉토리.
 3. **실행 인자** — 한 가지 기준으로 정한다.
    - **권한 플래그는 넘기지 않는다.** 스크립트가 띄우는 순간 부모 claude 프로세스의 실행 인자에서 `--dangerously-skip-permissions`·`--allow-dangerously-skip-permissions`·`--permission-mode` 를 읽어 붙이고, `--flag` 로 들어온 권한 플래그는 버린다 (예전에 읽은 값을 대화에서 옮겨 쓰면 부모가 모드를 바꿔 다시 뜬 뒤에도 낡은 값이 남았다). 부모 실행 인자에 없으면 붙이지 않아 settings 기본값을 따른다. 읽은 값은 stderr `권한 플래그:` 줄에 나온다.
-   - 사용자 전역 규칙 (CLAUDE.md 등) 에 세션 실행 명령이 있으면 그 명령의 환경변수는 `--env <이름>`, 권한 외 플래그는 `--flag <인자>` 로 그대로 넘긴다 (`-n`·첫 지시 자리는 뺀다). 값은 이 세션의 현재 환경에서 읽힌다.
+   - 프로젝트 규칙에 세션 실행 명령이 있으면 그 명령의 환경변수는 `--env <이름>`, 권한 외 플래그는 `--flag <인자>` 로 그대로 넘긴다 (`-n`·첫 지시 자리는 뺀다). 값은 이 세션의 현재 환경에서 읽힌다.
    - 규칙이 없으면 `ps -o args= -p "$CLAUDE_PID"` 에서 `--model`, `--add-dir` 만 골라 넘긴다.
    - **세션 링크 `STATUSLINE_LINK_URL`** (status line 의 Cmd+클릭 링크 — 원문 Slack 쓰레드 · 이슈 주소) 는 환경 변수라 실행 중인 세션에는 나중에 넣을 수 없다. 부모 환경에 있으면 스크립트가 `--env` 없이도 자식에 넘긴다. 자식에 다른 링크를 주려면 그 값으로 바꿔 실행한다 (`STATUSLINE_LINK_URL=<링크> bash $SPAWN …`).
    - 값이 있는 플래그는 `--flag --model --flag opus` 처럼 인자마다 `--flag` 를 붙인다. 넘길 명령을 미리 보려면 `--dry-run`.
@@ -44,7 +44,7 @@ description: 태스크를 흐름별로 나눠, 브리프 파일을 받아 일하
    ```bash
    bash $SPAWN --parent <부모> [--parent-ref <ref>] --suffix <접미사> --brief <브리프> [--cwd <디렉토리>] [--window] [--dry-run] [--env NAME]... [--flag ARG]... [-- "<덧붙일 지시>"]
    ```
-   자리는 스크립트가 고른다. 부모 window 에 부모 말고 다른 pane (자식·분기 세션, 사용자가 연 셸 모두) 이 3개 미만이면 그 window 의 pane 으로 — 첫 pane 은 부모 오른쪽, 그다음은 오른쪽 열을 위아래로 나눈다. 이미 3개거나 나눌 공간이 없으면 새 window 로 띄운다 (더 나누면 폭이 좁아 diff·표가 깨진다). 사용자가 window 를 원하면 `--window`.
+   자리는 스크립트가 고른다. 부모 window 에 부모 말고 다른 pane (자식 세션, 사용자가 연 셸 모두) 이 3개 미만이면 그 window 의 pane 으로 — 첫 pane 은 부모 오른쪽, 그다음은 오른쪽 열을 위아래로 나눈다. 이미 3개거나 나눌 공간이 없으면 새 window 로 띄운다 (더 나누면 폭이 좁아 diff·표가 깨진다). 사용자가 window 를 원하면 `--window`.
    | 종료코드 | 뜻 | 처리 |
    |---|---|---|
    | 0 | stdout `place=<pane\|window> window=<@N> pane=<%N> name=<이름> cwd=<경로>` (Herdr 면 `place=herdr terminal=<주소> name=<이름> cwd=<경로>`) | 다음 단계 |

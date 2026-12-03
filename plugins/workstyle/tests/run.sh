@@ -132,14 +132,14 @@ writeInstalled "${CONFIG}/linked-install"
 runHook "${INSTALL}"
 [[ -f "${CONFIG}/rules/workstyle/core.md" ]]; check "기록 경로가 링크: 복사"
 
-# 7. 대상이 심링크면 건드리지 않고, 끊겼으면 알린다
+# 7. 대상이 심링크면 건드리지 않고 알린다 (끊겼으면 그 사실도)
 makeCase symlink
 mkdir -p "${CONFIG}/rules" "${WORK}/symlink/checkout"
 echo "체크아웃 규칙" >"${WORK}/symlink/checkout/core.md"
 ln -s "${WORK}/symlink/checkout" "${CONFIG}/rules/workstyle"
 runHook "${INSTALL}"
 [[ -L "${CONFIG}/rules/workstyle" && "$(cat "${WORK}/symlink/checkout/core.md")" == "체크아웃 규칙" ]]; check "심링크: 그대로"
-[[ -z "${OUT}" ]]; check "심링크: 알림 없음"
+[[ "${OUT}" == *"심링크다"* && "${OUT}" != *"끊긴"* ]]; check "심링크: 알림"
 rm -rf "${WORK}/symlink/checkout"
 runHook "${INSTALL}"
 [[ "${OUT}" == *"끊긴 심링크"* ]]; check "끊긴 심링크: 알림"
@@ -153,13 +153,46 @@ runHook "${INSTALL}"
 [[ -f "${CONFIG}/rules/workstyle/mine.md" && ! -e "${CONFIG}/rules/workstyle/core.md" ]]; check "표시 없는 폴더: 그대로"
 [[ "${OUT}" == *"사본이 아니다"* ]]; check "표시 없는 폴더: 알림"
 
-# 9. 설정 폴더 기본값 — CLAUDE_CONFIG_DIR 이 없으면 ~/.claude 에 놓는다 (CLAUDE_PLUGIN_ROOT 없이 직접 실행)
+# 9. 동시 실행 — 잠금을 잡은 훅 하나만 바꿔 끼우고, 대상 안에 임시 · 옛 폴더가 남지 않는다
+makeCase concurrent
+runHook "${INSTALL}"
+TARGET="${CONFIG}/rules/workstyle"
+nested=0
+
+for round in $(seq 1 20); do
+  echo "옛 규칙 ${round}" >>"${TARGET}/core.md"
+  pids=()
+
+  for i in 1 2 3 4 5 6; do
+    env -i PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" HOME="${WORK}/home" CLAUDE_CONFIG_DIR="${CONFIG}" CLAUDE_PLUGIN_ROOT="${INSTALL}" \
+      bash "${INSTALL}/hooks/install-rules.sh" >/dev/null 2>&1 &
+    pids+=($!)
+  done
+
+  wait "${pids[@]}"
+  compgen -G "${TARGET}/.workstyle-rules*" >/dev/null && nested=$((nested + 1))
+done
+
+(( nested == 0 )); check "동시 실행: 대상 안에 임시 · 옛 폴더 없음"
+sameAsSource "${TARGET}"; check "동시 실행: 내용을 맞춤"
+[[ ! -e "${CONFIG}/.workstyle-rules.lock" ]]; check "동시 실행: 잠금이 남지 않음"
+
+# 10. 죽은 훅이 남긴 오래된 잠금은 치우고 진행한다. 새 잠금이면 넘어간다
+makeCase stalelock
+mkdir "${CONFIG}/.workstyle-rules.lock"
+runHook "${INSTALL}"
+[[ ! -e "${CONFIG}/rules/workstyle" ]]; check "새 잠금: 넘어감"
+touch -t 202001010000 "${CONFIG}/.workstyle-rules.lock"
+runHook "${INSTALL}"
+[[ -f "${CONFIG}/rules/workstyle/core.md" && ! -e "${CONFIG}/.workstyle-rules.lock" ]]; check "오래된 잠금: 치우고 복사"
+
+# 11. 설정 폴더 기본값 — CLAUDE_CONFIG_DIR 이 없으면 ~/.claude 에 놓는다 (CLAUDE_PLUGIN_ROOT 없이 직접 실행)
 mkdir -p "${WORK}/default/home"
 OUT=$(env -i PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" HOME="${WORK}/default/home" bash "${HOOK}" 2>&1)
 RC=$?
 [[ ${RC} -eq 0 && -f "${WORK}/default/home/.claude/rules/workstyle/core.md" ]]; check "기본 설정 폴더: ~/.claude/rules/workstyle"
 
-# 10. 규칙 파일 줄 수 (설계 목표: core.md 75줄 · coding-style.md 30줄 이하)
+# 12. 규칙 파일 줄 수 (설계 목표: core.md 75줄 · coding-style.md 30줄 이하)
 [[ $(wc -l <"${PLUGIN_ROOT}/rules/core.md") -le 75 ]]; check "core.md 75줄 이하"
 [[ $(wc -l <"${PLUGIN_ROOT}/rules/coding-style.md") -le 30 ]]; check "coding-style.md 30줄 이하"
 [[ "$(head -2 "${PLUGIN_ROOT}/rules/coding-style.md")" == $'---\npaths:' ]]; check "coding-style.md 에 paths 머리"

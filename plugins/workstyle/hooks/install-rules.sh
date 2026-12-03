@@ -3,9 +3,10 @@
 #
 # Claude Code 는 <설정 폴더>/rules/ 의 .md 를 모든 세션에 싣지만, 플러그인은 항상 실리는 지시를 직접 싣지 못한다. 그래서 복사만 훅이 맡는다.
 #   - 이 훅의 플러그인 폴더가 지금 설치본이 아니다 (옛 판으로 떠 있던 세션) → 아무것도 하지 않는다. 판별을 못 하면 복사한다
-#   - 대상이 심링크다 (규칙을 고치면서 바로 보려고 손으로 건 것) → 건드리지 않는다. 끊겼으면 알린다
+#   - 대상이 심링크다 (규칙을 고치면서 바로 보려고 손으로 건 것) → 건드리지 않고 알린다
 #   - 대상이 표시 파일 없는 폴더다 (이 훅이 만든 것이 아님)       → 건드리지 않고 알린다
 #   - 내용이 다르다 → 설정 폴더 안 임시 폴더에 복사한 뒤 통째로 바꿔 끼운다 (rules/ 에서 지운 파일도 사라진다)
+#   - 세션 여럿이 동시에 뜨면 잠금 폴더를 잡은 훅 하나만 판정 · 교체하고 나머지는 넘어간다
 # 실패해도 세션을 막지 않는다. 규칙은 세션을 띄울 때 실리므로, 복사가 일어난 세션은 그 전 내용을 읽었을 수 있다.
 set -uo pipefail
 
@@ -16,6 +17,8 @@ readonly SOURCE_DIR="${PLUGIN_ROOT}/rules"
 readonly TARGET_DIR="${WORKSTYLE_RULES_DIR:-${CONFIG_DIR}/rules/workstyle}"
 readonly INSTALLED_FILE="${CONFIG_DIR}/plugins/installed_plugins.json"
 readonly MARK=".managed-by-workstyle"
+readonly LOCK_DIR="${CONFIG_DIR}/.workstyle-rules.lock"
+readonly LOCK_STALE_MINUTES=5
 
 notes=()
 
@@ -74,11 +77,26 @@ installCopy() {
   rm -rf "${previous}"
 }
 
+# 잠금 폴더를 잡으면 참. 죽은 훅이 남긴 잠금 (LOCK_STALE_MINUTES 분 넘음) 은 지우고 한 번 더 잡는다
+acquireLock() {
+  mkdir -p "${CONFIG_DIR}" 2>/dev/null || return 1
+  mkdir "${LOCK_DIR}" 2>/dev/null && return 0
+  [[ -n "$(find "${LOCK_DIR}" -maxdepth 0 -mmin +"${LOCK_STALE_MINUTES}" 2>/dev/null)" ]] || return 1
+  rmdir "${LOCK_DIR}" 2>/dev/null
+  mkdir "${LOCK_DIR}" 2>/dev/null
+}
+
 [[ -d "${SOURCE_DIR}" ]] || exit 0
 isCurrentInstall || exit 0
+acquireLock || exit 0
+trap 'rmdir "${LOCK_DIR}" 2>/dev/null' EXIT
 
 if [[ -L "${TARGET_DIR}" ]]; then
-  [[ -e "${TARGET_DIR}" ]] || notes+=("규칙 폴더 ${TARGET_DIR} 가 끊긴 심링크다 — 규칙이 실리지 않는다. 링크를 지우면 다음 세션 시작 때 사본이 놓인다")
+  if [[ -e "${TARGET_DIR}" ]]; then
+    notes+=("규칙 폴더 ${TARGET_DIR} 가 심링크다 — 링크 대상의 규칙이 실리고 플러그인 규칙으로 맞추지 않는다. 링크를 지우면 다음 세션 시작 때 사본이 놓인다")
+  else
+    notes+=("규칙 폴더 ${TARGET_DIR} 가 끊긴 심링크다 — 규칙이 실리지 않는다. 링크를 지우면 다음 세션 시작 때 사본이 놓인다")
+  fi
 elif [[ -e "${TARGET_DIR}" && ! -f "${TARGET_DIR}/${MARK}" ]]; then
   notes+=("규칙 폴더 ${TARGET_DIR} 가 workstyle 이 만든 사본이 아니다 — 그대로 두었다. 지우면 다음 세션 시작 때 사본이 놓인다")
 elif ! diff -rq -x "${MARK}" "${SOURCE_DIR}" "${TARGET_DIR}" >/dev/null 2>&1; then
