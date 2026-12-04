@@ -180,6 +180,41 @@ class HookTest(unittest.TestCase):
         self.box.hook("prompt", self.box.payload("t1", [q], prompt="다음 말"))
         self.assertEqual(len(self.answered()), 1)
 
+    def test_free_text_is_truncated_and_masked(self):
+        q = question("값?", "⑤ 값", ["가 (Recommended)", "나"])
+        note_q = question("메모?", "⑤ 메모", ["가 (Recommended)", "나"])
+        answer = "이걸로 해: sk-live-ABCDEF1234567890 그리고 password=hunter2 " + "가" * 600
+        self.box.hook("pre", self.box.payload("t1", [q, note_q]))
+        payload = self.box.payload("t1", [q, note_q], answers={"값?": answer, "메모?": "가 (Recommended)"})
+        payload["tool_response"]["annotations"] = {"메모?": {"notes": "ghp_ABCDEFGHIJ1234567890 를 써"}}
+        self.box.hook("post", payload)
+        records = {r["question"]: r for r in self.answered()}
+        self.assertNotIn("sk-live", records["값?"]["answer"])
+        self.assertNotIn("hunter2", records["값?"]["answer"])
+        self.assertIn("[가림]", records["값?"]["answer"])
+        self.assertLessEqual(len(records["값?"]["answer"]), 501)
+        self.assertEqual(records["값?"]["answer_type"], "own_text")
+        self.assertEqual(records["메모?"]["answer"], "가 (Recommended)")
+        self.assertNotIn("ghp_", records["메모?"]["notes"])
+
+    def test_not_recommended_marker_is_not_recommendation(self):
+        q = question("q", "⑥ q", ["보류 — 비추천", "진행 (추천)", "멈춤 추천안"])
+        self.box.ask("t1", [q], {"q": "진행 (추천)"})
+        self.assertEqual(self.answered()[0]["recommended"], ["진행 (추천)"])
+
+    def test_concurrent_pre_keeps_every_pending(self):
+        q = question("q", "⑤ q", ["가 (Recommended)"])
+        env = self.box.env()
+        processes = [subprocess.Popen(["bash", HOOK, "pre"], stdin=subprocess.PIPE, env=env, text=True) for _ in range(8)]
+
+        for index, process in enumerate(processes):
+            process.communicate(json.dumps(self.box.payload(f"t{index}", [q])))
+
+        self.box.hook("prompt", self.box.payload("x", [q], prompt="다음"))
+        declined = [r for r in self.box.logs() if r["event"] == "declined"]
+        self.assertEqual(sorted(r["tool_use_id"] for r in declined), sorted(f"t{i}" for i in range(8)))
+        self.assertFalse(os.path.exists(os.path.join(self.box.state, "pending", "s-1")))
+
     def test_other_session_pending_is_left_alone(self):
         q = question("q", "⑤ q", ["가 (Recommended)"])
         self.box.hook("pre", self.box.payload("t1", [q], session="s-1"))

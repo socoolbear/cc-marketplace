@@ -7,7 +7,9 @@
   post    PostToolUse   — 질문마다 "answered" 줄을 쓰고 pending 을 지운다
   prompt  UserPromptSubmit — pending 이 남아 있으면 (Esc 거절 · 「Chat about this」 는 PostToolUse 가 오지 않는다)
                           대화 기록에서 어느 쪽인지 보고 "declined" 줄을 쓴다. 「Chat about this」 면 이어 쓴 글을
-                          500자까지 답으로 남기고, Esc 거절이면 글은 남기지 않는다 (질문과 무관한 글 · 붙여 넣은 값일 수 있다)
+                          답으로 남기고, Esc 거절이면 글은 남기지 않는다 (질문과 무관한 글 · 붙여 넣은 값일 수 있다)
+
+선택지 밖 글 (직접 쓴 답 · 메모 · 대화로 답한 글) 은 500자로 자르고 키 · 토큰 모양을 가린다 — 기록은 push 된다.
 
 기록 위치: cwd 에서 위로 올라가며 taskspace 워크스페이스 (.bares/ 또는 repos.txt, 그리고 tasks/) 를 찾아
 <워크스페이스>/.decide/log/<날짜>-<session_id>.jsonl. 없으면 <상태 폴더>/log/. git · 네트워크는 쓰지 않는다.
@@ -23,13 +25,23 @@ import time
 from datetime import datetime
 
 SCHEMA = 1
-CLARIFY_TEXT_MAX = 500
+TEXT_MAX = 500
+# 키 · 토큰처럼 보이는 글은 가린다 — 기록은 워크스페이스 repo 로 push 된다
+SECRET_PATTERNS = [
+    re.compile(r"\b(sk|pk|rk)-[A-Za-z0-9_-]{8,}"),
+    re.compile(r"\b(ghp|gho|ghs|ghu|github_pat|glpat|xox[abpors])[-_][A-Za-z0-9_-]{8,}"),
+    re.compile(r"\bAKIA[0-9A-Z]{12,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}"),
+    re.compile(r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|비밀번호)\s*[:=]\s*\S+"),
+    re.compile(r"\b(?=[A-Za-z0-9+/_-]{32,}\b)(?=[^\s]*[0-9])(?=[^\s]*[A-Za-z])[A-Za-z0-9+/_-]{32,}"),
+]
 PENDING_STALE_SECONDS = 2 * 24 * 3600
 TRANSCRIPT_TAIL_BYTES = 512 * 1024
 
 # ① ~ ⑳ → 1 ~ 20. 「꼭 묻는 목록」 은 ① ~ ⑦ 이지만 번호 자체는 넓게 읽고 판정은 리포트가 한다
 CIRCLED = {chr(0x2460 + i): i + 1 for i in range(20)}
-RECOMMENDED = re.compile(r"\((recommended|추천)\)|추천안?\s*\)?\s*$", re.IGNORECASE)
+# 추천 표시는 괄호 표기만 — "비추천" 같은 글을 추천으로 잡지 않는다
+RECOMMENDED = re.compile(r"\((recommended|추천|추천안)\)", re.IGNORECASE)
 
 
 def state_dir():
@@ -123,6 +135,17 @@ def answer_type(chosen, extra, recommended):
     return "partial_rec" if set(chosen) & set(recommended) else "other_option"
 
 
+def mask(text):
+    """길이를 자르고 키 모양 글을 [가림] 으로 바꾼다"""
+    if text is None:
+        return None
+
+    for pattern in SECRET_PATTERNS:
+        text = pattern.sub("[가림]", text)
+
+    return text if len(text) <= TEXT_MAX else text[:TEXT_MAX] + "…"
+
+
 def now_iso():
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -173,55 +196,88 @@ def append(path, records):
         os.close(fd)
 
 
-def pending_path(session_id):
-    safe_session = re.sub(r"[^A-Za-z0-9_-]", "_", session_id or "unknown")
-
-    return os.path.join(state_dir(), "pending", f"{safe_session}.json")
+def safe_name(text):
+    return re.sub(r"[^A-Za-z0-9_-]", "_", text or "unknown")
 
 
-def load_pending(path):
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
+def pending_dir(session_id):
+    """세션마다 폴더 하나, 질문 (tool_use_id) 마다 파일 하나 — 같은 세션의 훅이 동시에 돌아도 서로 덮지 않는다"""
+    return os.path.join(state_dir(), "pending", safe_name(session_id))
 
 
-def save_pending(path, pending):
-    if not pending:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-        return
-
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    temp = f"{path}.{os.getpid()}"
+def save_pending(session_id, tool_use_id, entry):
+    folder = pending_dir(session_id)
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"{safe_name(tool_use_id)}.json")
+    temp = f"{path}.{os.getpid()}.tmp"
 
     with open(temp, "w", encoding="utf-8") as f:
-        json.dump(pending, f, ensure_ascii=False)
+        json.dump(entry, f, ensure_ascii=False)
 
     os.replace(temp, path)
 
 
-def drop_stale_pending():
-    folder = os.path.join(state_dir(), "pending")
+def take_pending(session_id, tool_use_id=None):
+    """답을 기다리던 질문을 꺼내고 지운다. tool_use_id 가 없으면 그 세션의 것 전부. [(tool_use_id, entry)]"""
+    folder = pending_dir(session_id)
 
     try:
-        names = os.listdir(folder)
+        names = sorted(os.listdir(folder))
     except OSError:
-        return
+        return []
 
-    limit = time.time() - PENDING_STALE_SECONDS
+    wanted = f"{safe_name(tool_use_id)}.json" if tool_use_id else None
+    taken = []
 
     for name in names:
-        path = os.path.join(folder, name)
+        if not name.endswith(".json") or (wanted and name != wanted):
+            continue
 
-        try:
-            if os.path.getmtime(path) < limit:
-                os.remove(path)
-        except OSError:
-            pass
+        entry = read_and_remove(os.path.join(folder, name))
+
+        if entry is not None:
+            taken.append((name[:-len(".json")], entry))
+
+    try:
+        os.rmdir(folder)
+    except OSError:
+        pass
+
+    return taken
+
+
+def read_and_remove(path):
+    """이미 다른 훅이 가져갔으면 None"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            entry = json.load(f)
+
+        os.remove(path)
+    except (OSError, ValueError):
+        return None
+
+    return entry
+
+
+def drop_stale_pending():
+    root = os.path.join(state_dir(), "pending")
+    limit = time.time() - PENDING_STALE_SECONDS
+
+    for folder, _, names in os.walk(root, topdown=False):
+        for name in names:
+            path = os.path.join(folder, name)
+
+            try:
+                if os.path.getmtime(path) < limit:
+                    os.remove(path)
+            except OSError:
+                pass
+
+        if folder != root:
+            try:
+                os.rmdir(folder)
+            except OSError:
+                pass
 
 
 def questions_of(payload):
@@ -242,10 +298,7 @@ def on_pre(payload):
     append(path, records)
 
     drop_stale_pending()
-    pending_file = pending_path(payload.get("session_id"))
-    pending = load_pending(pending_file)
-    pending[payload.get("tool_use_id") or "unknown"] = {"log": path, "records": records}
-    save_pending(pending_file, pending)
+    save_pending(payload.get("session_id"), payload.get("tool_use_id"), {"log": path, "records": records})
 
 
 def on_post(payload):
@@ -265,22 +318,19 @@ def on_post(payload):
         note = (annotations.get(question.get("question", "")) or {}).get("notes")
 
         record.update({
-            "answer": answer,
+            "answer": answer if not extra else mask(answer),
             "answer_labels": chosen,
             "answer_type": answer_type(chosen, extra, record["recommended"]),
         })
 
         if note:
-            record["notes"] = note
+            record["notes"] = mask(note)
 
         records.append(record)
 
-    pending_file = pending_path(payload.get("session_id"))
-    pending = load_pending(pending_file)
-    entry = pending.pop(payload.get("tool_use_id") or "unknown", None)
-    path = entry["log"] if entry else log_path(root, payload.get("session_id"))
-    append(path, records)
-    save_pending(pending_file, pending)
+    taken = take_pending(payload.get("session_id"), payload.get("tool_use_id") or "unknown")
+    path = taken[0][1].get("log") if taken else None
+    append(path or log_path(root, payload.get("session_id")), records)
 
 
 def decline_kind(transcript_path, tool_use_id):
@@ -304,27 +354,14 @@ def decline_kind(transcript_path, tool_use_id):
 
 
 def on_prompt(payload):
-    pending_file = pending_path(payload.get("session_id"))
-    pending = load_pending(pending_file)
-
-    if not pending:
-        return
-
     prompt = payload.get("prompt") or ""
 
-    for tool_use_id, entry in pending.items():
+    for tool_use_id, entry in take_pending(payload.get("session_id")):
         kind = decline_kind(payload.get("transcript_path"), tool_use_id)
-        records = []
-
-        for asked in entry.get("records", []):
-            record = dict(asked, event="declined", ts=now_iso())
-            text = prompt[:CLARIFY_TEXT_MAX] if kind == "clarify" else None
-            record.update({"answer": text, "answer_labels": [], "answer_type": kind})
-            records.append(record)
-
+        text = mask(prompt[:TEXT_MAX]) if kind == "clarify" else None
+        records = [dict(asked, event="declined", ts=now_iso(), answer=text, answer_labels=[], answer_type=kind)
+                   for asked in entry.get("records", [])]
         append(entry.get("log") or log_path(None, payload.get("session_id")), records)
-
-    save_pending(pending_file, {})
 
 
 def main():

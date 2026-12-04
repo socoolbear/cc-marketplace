@@ -21,7 +21,7 @@ pythonUsable() {
   xcode-select -p >/dev/null 2>&1
 }
 
-if [[ "${EVENT}" == "prompt" ]] && ! compgen -G "${STATE_DIR}/pending/*.json" >/dev/null; then
+if [[ "${EVENT}" == "prompt" ]] && ! compgen -G "${STATE_DIR}/pending/*/*.json" >/dev/null; then
   exit 0
 fi
 

@@ -35,7 +35,8 @@ Claude Code 는 `~/.claude/rules/` 의 `.md` 를 모든 세션에 CLAUDE.md 와 
 
 - **어디에**: cwd 에서 위로 올라가며 taskspace 워크스페이스 (`.bares/` 또는 `repos.txt`, 그리고 `tasks/`) 를 찾아 `<워크스페이스>/.decide/log/<날짜>-<session_id>.jsonl`. 코드 repo worktree 안에서 연 세션도 워크스페이스로 갑니다. 없으면 `~/.local/state/decide/log/` (`DECIDE_STATE_DIR` 로 바꿈). 세션마다 파일이 따로라 충돌이 없고, 올리는 것은 taskspace 의 `commit` 이 notes.md 와 함께 합니다 — 회사 일 기록은 회사 워크스페이스 repo 밖으로 나가지 않습니다
 - **무엇을**: 질문 · header · 「꼭 묻는 목록」 번호 (header 첫 글자 ①~⑦) · 선택지 · 추천 (`(Recommended)` · `(추천)` 표시) · 답 · 답 유형 · 질문 해시 · workstyle 커밋 해시. 사건은 `asked` (질문을 냄) → `answered` 또는 `declined`
-- **답 유형**: 추천대로 `rec` · 추천 일부 `partial_rec` · 다른 선택지 `other_option` · 직접 쓴 답 `own_text` · 섞임 `mixed` · 대화로 `clarify` (「Chat about this」) · 거절 `declined` (Esc). Esc 와 「Chat about this」 는 PostToolUse 가 오지 않아, 다음 입력 때 대화 기록으로 가립니다. 「Chat about this」 뒤 글은 500자까지 답으로 남기고, Esc 뒤 글은 남기지 않습니다
+- **답 유형**: 추천대로 `rec` · 추천 일부 `partial_rec` · 다른 선택지 `other_option` · 직접 쓴 답 `own_text` · 섞임 `mixed` · 대화로 `clarify` (「Chat about this」) · 거절 `declined` (Esc). Esc 와 「Chat about this」 는 PostToolUse 가 오지 않아, 다음 입력 때 대화 기록으로 가립니다. Esc 뒤 글은 남기지 않습니다
+- **가림**: 선택지 밖 글 (직접 쓴 답 · 메모 · 「Chat about this」 뒤 글) 은 500자로 자르고 키 · 토큰 · `password=` 모양을 `[가림]` 으로 바꿉니다 (기록은 워크스페이스 repo 로 push 됩니다). 추천 표시는 괄호 표기만 셉니다 ("비추천" 을 잡지 않게)
 - **막지 않음**: 언제나 종료 코드 0, 출력 없음, timeout 5초, git · 네트워크 안 씀. `python3` 이 없거나 macOS 개발 도구 없이 껍데기만 있으면 건너뜁니다. 입력마다 도는 UserPromptSubmit 은 답을 기다리는 질문이 없으면 python 을 띄우지 않습니다
 
 ### 리포트
