@@ -2,7 +2,7 @@
 
 최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절.
 
-## 2026-12-04 — `commit` 명령 · 결정 질문 기록을 워크스페이스 커밋에 함께 (2.16.0)
+## 2026-12-04 — `commit` 명령 · 결정 질문 기록을 워크스페이스 커밋에 함께 (2.16.0, 리뷰 반영 2.17.0)
 
 자료: task-001 결정 질문 기록 (workstyle 기록 훅이 `.decide/log/` 에 씀, 사용자 결정 — taskspace 가 notes.md 를 올릴 때 함께). 시험 중 확인: 8절이 안내하던 `git add -A -- tasks/<ID> archive/<ID> tasks/INDEX.md` 는 `archive/<ID>` 처럼 없는 경로가 하나라도 있으면 통째로 실패한다 (`pathspec did not match`).
 
