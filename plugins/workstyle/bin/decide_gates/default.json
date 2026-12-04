@@ -1,0 +1,9 @@
+{
+  "description": "기본 프로필 — 목록 번호 · 위험 낱말이 걸리면 질문, 아니면 추천이 하나인 질문을 자동 후보로 본다. 엔진 조건은 자리만 (꺼짐)",
+  "gates": [
+    {"name": "ask-number", "ask": [1, 2, 3, 4, 7]},
+    {"name": "risk-words"},
+    {"name": "has-recommendation"},
+    {"name": "self-consistency", "enabled": false, "engine": "claude -p --model haiku", "n": 5, "m": 5}
+  ]
+}

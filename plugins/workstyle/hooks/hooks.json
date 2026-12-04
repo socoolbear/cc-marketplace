@@ -1,5 +1,5 @@
 {
-  "description": "규칙 복사 — 세션 시작 때 이 플러그인의 rules/ 를 사용자 규칙 폴더 (<설정 폴더>/rules/workstyle/) 로 복사한다",
+  "description": "규칙 복사 — 세션 시작 때 이 플러그인의 rules/ 를 사용자 규칙 폴더 (<설정 폴더>/rules/workstyle/) 로 복사한다. 결정 질문 기록 — AskUserQuestion 의 질문 · 선택지 · 추천 · 답을 워크스페이스 repo 의 .decide/log/ 에 남긴다 (막지 않음)",
   "hooks": {
     "SessionStart": [
       {
@@ -8,6 +8,41 @@
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/install-rules.sh\"",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/record-decision.sh\" pre",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/record-decision.sh\" post",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/record-decision.sh\" prompt",
+            "timeout": 5
           }
         ]
       }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# workstyle 규칙 복사 훅 시험 — 격리한 설정 폴더 (CLAUDE_CONFIG_DIR) 와 가짜 설치본으로 hooks/install-rules.sh 를 돌린다.
+# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh) 과 결정 질문 기록 (tests/test_decide.py).
 #
 #   bash tests/run.sh
 
@@ -196,6 +196,18 @@ RC=$?
 [[ $(wc -l <"${PLUGIN_ROOT}/rules/core.md") -le 75 ]]; check "core.md 75줄 이하"
 [[ $(wc -l <"${PLUGIN_ROOT}/rules/coding-style.md") -le 30 ]]; check "coding-style.md 30줄 이하"
 [[ "$(head -2 "${PLUGIN_ROOT}/rules/coding-style.md")" == $'---\npaths:' ]]; check "coding-style.md 에 paths 머리"
+
+# 13. 결정 질문 기록 훅 · 리포트 · 조건 틀 (합성 데이터, tests/test_decide.py)
+if command -v python3 >/dev/null 2>&1; then
+  OUT=$(python3 "${PLUGIN_ROOT}/tests/test_decide.py" 2>&1)
+  RC=$?
+  [[ ${RC} -eq 0 ]] && ok "결정 기록: $(tail -3 <<<"${OUT}" | grep -m1 '^Ran')" || fail "결정 기록" "${OUT}"
+else
+  fail "결정 기록" "python3 없음"
+fi
+[[ -x "${PLUGIN_ROOT}/bin/decide-report" && -x "${PLUGIN_ROOT}/hooks/record-decision.sh" ]]; check "결정 기록: 실행 권한"
+jq -e '.hooks.PreToolUse[0].matcher == "AskUserQuestion" and .hooks.PostToolUse[0].matcher == "AskUserQuestion" and (.hooks.UserPromptSubmit | length) == 1' \
+  "${PLUGIN_ROOT}/hooks/hooks.json" >/dev/null; check "결정 기록: hooks.json 등록"
 
 echo
 echo "통과 ${passed} · 실패 ${failed}"

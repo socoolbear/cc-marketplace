@@ -95,7 +95,7 @@
     {
       "name": "workstyle",
       "source": "./plugins/workstyle",
-      "description": "일하는 방식 — 전역 규칙 (rules/core.md 항상, rules/coding-style.md 코드 파일을 다룰 때) 을 세션 시작 훅이 사용자 규칙 폴더 (~/.claude/rules/workstyle/) 로 복사하고, 폴백 구현 서브에이전트 impl-dev 를 둔다. 켜 두면 모든 세션에 규칙이 실린다",
+      "description": "일하는 방식 — 전역 규칙 (rules/core.md 항상, rules/coding-style.md 코드 파일을 다룰 때) 을 세션 시작 훅이 사용자 규칙 폴더 (~/.claude/rules/workstyle/) 로 복사하고, 폴백 구현 서브에이전트 impl-dev 를 둔다. 결정 질문 (AskUserQuestion) 의 질문 · 추천 · 답을 워크스페이스 repo 의 .decide/log/ 에 기록하고 (막지 않음), 주간 리포트와 오프라인 조건 (gate) 틀 bin/decide-report 를 둔다. 켜 두면 모든 세션에 규칙이 실린다",
       "author": {
         "name": "socoolbear"
       },
