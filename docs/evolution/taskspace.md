@@ -2,6 +2,16 @@
 
 최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절.
 
+## 2026-12-04 — `commit` 명령 · 결정 질문 기록을 워크스페이스 커밋에 함께 (2.16.0)
+
+자료: task-001 결정 질문 기록 (workstyle 기록 훅이 `.decide/log/` 에 씀, 사용자 결정 — taskspace 가 notes.md 를 올릴 때 함께). 시험 중 확인: 8절이 안내하던 `git add -A -- tasks/<ID> archive/<ID> tasks/INDEX.md` 는 `archive/<ID>` 처럼 없는 경로가 하나라도 있으면 통째로 실패한다 (`pathspec did not match`).
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | `commit <ID> [-m <메시지>]` — `tasks/<ID>` · `archive/<ID>` · `tasks/INDEX.md` · `.decide/log` 중 있거나 추적 중인 경로만 커밋, 원격이 있으면 push (거절되면 `pull --rebase --autostash` 뒤 다시) | 경로를 고르는 일을 모델이 매번 하지 않게. 없는 경로 실패도 함께 막음 | — |
+| 반영 | 8절 · `tasks/CLAUDE.md` 템플릿 · 구조도에 `.decide/log/` | 세션마다 따로 쓰는 파일이라 어느 태스크 커밋에 실려도 충돌이 없다 | — |
+| 기록 | 시험 `testCommit` (다른 태스크 notes 는 섞지 않음 · 없는 경로 · push 거절 뒤 rebase) | — | — |
+
 ## 2026-12-03 — task-intake 실행 명령을 스스로 완결되게 (2.15.0)
 
 자료: 하네스 완전 reset (2026-12-03) — 최근 30일 대화 기록 937개 사용 집계와 사용자 판정 (남기는 기준: 안전 장치 / 거의 매주 쓰고 내장으로 대신 못 함 / 남긴 것이 기댐).

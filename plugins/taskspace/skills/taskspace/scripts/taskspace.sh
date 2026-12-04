@@ -14,6 +14,7 @@
 #   ├── tasks/CLAUDE.md     작업 지도 (추적, 없으면 init/new 가 템플릿에서 생성. 상위라 worktree 세션에도 실림.
 #                           <!-- taskspace:begin/end --> 표식 안쪽만 upgrade 가 관리, 밖은 사용자 영역)
 #   ├── tasks/<ID>/         진행 중 — notes.md (추적) · attachments/ 원문 첨부 (ignore) · <repo>/ worktree (ignore) · <repo>/.prompts/ 스크래치 (info/exclude)
+#   ├── .decide/log/        결정 질문 기록 (추적 — workstyle 기록 훅이 세션마다 쓰고 commit 이 함께 올린다)
 #   └── archive/<ID>/       끝난 태스크 (완료·보류·폐기) — notes.md 등 추적 파일과 attachments/ (ignore), worktree 없음 (done/hold/abandon 이 이동)
 #
 # macOS 기본 bash 3.2 호환 (연관배열·mapfile 사용 금지, 빈 배열은 ${arr[@]+"${arr[@]}"}).
@@ -69,6 +70,8 @@ usage() {
                                              보존 브랜치로 worktree 재생성 (없으면 이동만)
   list                                       tasks/ 목록 (TITLE 은 notes.md 첫 줄). 끝에 archive 요약 · index 실행
   index                                      tasks/INDEX.md 재생성 (진행 중 · 보류 · 폐기 · 완료 섹션. new · done · list 끝에 자동 실행)
+  commit <TASK-ID> [-m <메시지>]             워크스페이스 repo 에 이 태스크의 기록 (tasks/<ID> · archive/<ID> · tasks/INDEX.md ·
+                                             .decide/log 중 있는 것) 만 커밋하고 원격이 있으면 push (거절되면 pull --rebase 뒤 다시)
   upgrade                                    플러그인 업데이트를 워크스페이스에 반영 (멱등). 레거시 완료 태스크를
                                              done 경로로 archive/ 이전 + tasks/CLAUDE.md 표식 블록 최신화. 자동 실행 안 됨
   check                                      upgrade 가 필요하거나 requires.txt 의 필수 항목이 이 장비에 없으면 각각 한 줄로 출력
@@ -2012,6 +2015,58 @@ cmd_check() {
   return 0
 }
 
+# ---------------------------------------------------------------- commit
+
+# 워크스페이스 repo 에 이 태스크의 기록만 커밋 · push 한다 (8절 「워크스페이스 repo 커밋」).
+# 대상: tasks/<ID> · archive/<ID> · tasks/INDEX.md · .decide/log (결정 질문 기록) 중 있거나 추적 중인 것만 —
+# 없는 경로를 git add 에 넘기면 전체가 실패하므로 걸러서 넘긴다. 다른 세션이 고치는 다른 태스크의 notes.md 는 섞지 않는다
+cmd_commit() {
+  [[ $# -ge 1 ]] || usage
+  local id=$1 message=""
+  shift
+  validate_id "${id}"
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -m|--message) [[ $# -ge 2 ]] || usage; message=$2; shift 2 ;;
+      *) die 1 "commit: 알 수 없는 인자 '$1'" ;;
+    esac
+  done
+
+  require_root
+  [[ -n "${message}" ]] || message="${id} 기록"
+
+  local candidate paths=()
+
+  for candidate in "tasks/${id}" "archive/${id}" "tasks/INDEX.md" ".decide/log"; do
+    if [[ -e "${ROOT}/${candidate}" ]] || git -C "${ROOT}" ls-files --error-unmatch -- "${candidate}" >/dev/null 2>&1; then
+      paths+=("${candidate}")
+    fi
+  done
+
+  [[ ${#paths[@]} -gt 0 ]] || { log "ℹ️  커밋할 경로가 없습니다 (tasks/${id} · archive/${id} 없음)"; return 0; }
+  git -C "${ROOT}" add -A -- "${paths[@]}"
+
+  if git -C "${ROOT}" diff --cached --quiet -- "${paths[@]}"; then
+    log "ℹ️  바뀐 것이 없습니다 (${paths[*]})"
+    return 0
+  fi
+
+  git -C "${ROOT}" commit -q -m "${message}" -- "${paths[@]}"
+  log "✅ 커밋: ${message} (${paths[*]})"
+
+  [[ -n "$(git -C "${ROOT}" remote)" ]] || { log "ℹ️  원격이 없어 push 하지 않습니다"; return 0; }
+
+  if git -C "${ROOT}" push -q 2>/dev/null; then
+    log "⬆️  push 완료"
+    return 0
+  fi
+
+  git -C "${ROOT}" pull -q --rebase --autostash || die 1 "pull --rebase 실패 — 충돌을 풀고 다시 push 하세요"
+  git -C "${ROOT}" push -q || die 1 "push 실패"
+  log "⬆️  push 완료 (pull --rebase 뒤)"
+}
+
 # ---------------------------------------------------------------- main
 
 [[ $# -ge 1 ]] || usage
@@ -2033,6 +2088,7 @@ case "${cmd}" in
   resume) cmd_resume "$@" ;;
   list)  cmd_list ;;
   index) cmd_index ;;
+  commit) cmd_commit "$@" ;;
   upgrade) cmd_upgrade ;;
   check) cmd_check ;;
   requires) cmd_requires ;;

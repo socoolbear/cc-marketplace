@@ -540,6 +540,45 @@ testSpeed() {
   check "선언 50줄 · check 가 기준 시간 안 (훅 제한 5초)" "통과" "$([[ "${elapsed}" -lt "${SPEED_BUDGET_MS}" ]] && echo 통과 || echo "${elapsed}ms")"
 }
 
+# commit — 이 태스크 경로와 .decide/log 만 커밋하고 push. 없는 경로 (archive/<ID>) 가 있어도 실패하지 않는다
+testCommit() {
+  local remote="${SANDBOX}/commit-remote.git" ws="${SANDBOX}/commit-ws" other="${SANDBOX}/commit-other" out files
+
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+  git init -q --bare "${remote}"
+  git init -q "${ws}"
+  runTs "${ws}" init >/dev/null 2>&1
+  git -C "${ws}" add -A && git -C "${ws}" commit -qm init
+  git -C "${ws}" remote add origin "${remote}"
+  git -C "${ws}" push -q -u origin HEAD 2>/dev/null
+
+  mkdir -p "${ws}/tasks/A" "${ws}/tasks/B" "${ws}/.decide/log"
+  echo "A 기록" >"${ws}/tasks/A/notes.md"
+  echo "다른 세션이 쓰는 중" >"${ws}/tasks/B/notes.md"
+  echo '{"question": "q"}' >"${ws}/.decide/log/2026-01-01-s1.jsonl"
+  out="$(runTs "${ws}/tasks/A" commit A -m "A 기록" 2>&1)"
+  files="$(git -C "${ws}" show --name-only --format= HEAD)"
+  checkContains "commit: 태스크 notes.md 커밋" "tasks/A/notes.md" "${files}"
+  checkContains "commit: .decide/log 함께 커밋" ".decide/log/2026-01-01-s1.jsonl" "${files}"
+  checkLacks "commit: 다른 태스크는 섞지 않음" "tasks/B" "${files}"
+  check "commit: 메시지" "A 기록" "$(git -C "${ws}" log -1 --format=%s)"
+  check "commit: push 됨" "$(git -C "${ws}" rev-parse HEAD)" "$(git -C "${remote}" rev-parse HEAD)"
+  checkContains "commit: 결과 알림" "push 완료" "${out}"
+
+  out="$(runTs "${ws}" commit A 2>&1)"
+  checkContains "commit: 바뀐 것 없으면 커밋 안 함" "바뀐 것이 없습니다" "${out}"
+
+  # 원격이 앞서 있으면 pull --rebase 뒤 다시 push
+  git clone -q "${remote}" "${other}"
+  echo "다른 장비" >"${other}/tasks/A/other.md"
+  git -C "${other}" add -A && git -C "${other}" commit -qm other && git -C "${other}" push -q 2>/dev/null
+  echo '{"question": "q2"}' >>"${ws}/.decide/log/2026-01-01-s1.jsonl"
+  out="$(runTs "${ws}" commit A -m "A 둘째" 2>&1)"
+  checkContains "commit: 거절되면 pull --rebase 뒤 push" "pull --rebase 뒤" "${out}"
+  check "commit: 원격과 같아짐" "$(git -C "${ws}" rev-parse HEAD)" "$(git -C "${remote}" rev-parse HEAD)"
+  checkContains "commit: 다른 태스크는 여전히 미커밋" "tasks/B/" "$(git -C "${ws}" status --porcelain)"
+}
+
 setUp
 testNoDeclaration
 testPlugins
@@ -552,6 +591,7 @@ testReadOnly
 testDisabled
 testBrokenEnvironment
 testSpeed
+testCommit
 rm -f "${DECLARED}"
 
 echo
