@@ -71,7 +71,8 @@ usage() {
   list                                       tasks/ 목록 (TITLE 은 notes.md 첫 줄). 끝에 archive 요약 · index 실행
   index                                      tasks/INDEX.md 재생성 (진행 중 · 보류 · 폐기 · 완료 섹션. new · done · list 끝에 자동 실행)
   commit <TASK-ID> [-m <메시지>]             워크스페이스 repo 에 이 태스크의 기록 (tasks/<ID> · archive/<ID> · tasks/INDEX.md ·
-                                             .decide/log 중 있는 것) 만 커밋하고 원격이 있으면 push (거절되면 pull --rebase 뒤 다시)
+                                             .decide/log 중 바뀐 것) 만 커밋하고 원격이 있으면 push (원격이 앞서면 합친 뒤 다시,
+                                             다른 세션의 미커밋 변경은 건드리지 않음)
   upgrade                                    플러그인 업데이트를 워크스페이스에 반영 (멱등). 레거시 완료 태스크를
                                              done 경로로 archive/ 이전 + tasks/CLAUDE.md 표식 블록 최신화. 자동 실행 안 됨
   check                                      upgrade 가 필요하거나 requires.txt 의 필수 항목이 이 장비에 없으면 각각 한 줄로 출력
@@ -2017,9 +2018,44 @@ cmd_check() {
 
 # ---------------------------------------------------------------- commit
 
+# git 명령을 index.lock 이 풀릴 때까지 몇 번 다시 시도한다 (여러 세션이 동시에 commit 할 때)
+git_retry() {
+  local attempt
+
+  for attempt in 1 2 3 4 5; do
+    "$@" && return 0
+    [[ -e "$(git -C "${ROOT}" rev-parse --git-path index.lock 2>/dev/null)" ]] || return 1
+    sleep 1
+  done
+
+  return 1
+}
+
+# 원격이 앞서 push 가 거절됐을 때 원격 변경을 가져와 합친다. 다른 세션의 미커밋 변경은 건드리지 않는다 (stash 를 쓰지 않음):
+# 추적 파일에 미커밋 변경이 없으면 rebase, 있으면 merge (그 파일을 덮어야 하면 git 이 거절). 실패하면 되돌리고 멈춘다
+commit_integrate_remote() {
+  git -C "${ROOT}" fetch -q || die 1 "fetch 실패 — 네트워크 · 인증을 확인하세요. 커밋은 로컬에 있습니다"
+
+  if [[ -z "$(git -C "${ROOT}" status --porcelain --untracked-files=no)" ]]; then
+    git -C "${ROOT}" rebase -q '@{u}' >/dev/null 2>&1 && return 0
+    git -C "${ROOT}" rebase --abort >/dev/null 2>&1 || true
+  else
+    git -C "${ROOT}" merge -q --no-edit '@{u}' >/dev/null 2>&1 && return 0
+    git -C "${ROOT}" merge --abort >/dev/null 2>&1 || true
+  fi
+
+  die 1 "원격 변경과 자동으로 합치지 못했습니다 (충돌, 또는 다른 세션의 미커밋 파일과 겹침) — 커밋은 로컬에 있습니다. 직접 합친 뒤 push 하세요"
+}
+
+# upstream 이 있고 그보다 앞선 커밋이 없으면 참
+up_to_date_with_upstream() {
+  git -C "${ROOT}" rev-parse -q --verify '@{u}' >/dev/null 2>&1 || return 1
+  [[ -z "$(git -C "${ROOT}" rev-list '@{u}..HEAD' 2>/dev/null)" ]]
+}
+
 # 워크스페이스 repo 에 이 태스크의 기록만 커밋 · push 한다 (8절 「워크스페이스 repo 커밋」).
-# 대상: tasks/<ID> · archive/<ID> · tasks/INDEX.md · .decide/log (결정 질문 기록) 중 있거나 추적 중인 것만 —
-# 없는 경로를 git add 에 넘기면 전체가 실패하므로 걸러서 넘긴다. 다른 세션이 고치는 다른 태스크의 notes.md 는 섞지 않는다
+# 대상: tasks/<ID> · archive/<ID> · tasks/INDEX.md · .decide/log (결정 질문 기록) 중 무시되지 않고 바뀐 것만 —
+# 없는 경로 · git 이 모르는 경로를 commit 에 넘기면 전체가 실패하므로 걸러서 넘긴다. 다른 태스크의 notes.md 는 섞지 않는다
 cmd_commit() {
   [[ $# -ge 1 ]] || usage
   local id=$1 message=""
@@ -2039,32 +2075,35 @@ cmd_commit() {
   local candidate paths=()
 
   for candidate in "tasks/${id}" "archive/${id}" "tasks/INDEX.md" ".decide/log"; do
-    if [[ -e "${ROOT}/${candidate}" ]] || git -C "${ROOT}" ls-files --error-unmatch -- "${candidate}" >/dev/null 2>&1; then
-      paths+=("${candidate}")
-    fi
+    git -C "${ROOT}" check-ignore -q -- "${candidate}" 2>/dev/null && continue
+    git_retry git -C "${ROOT}" add -A -- "${candidate}" 2>/dev/null || true
+    git -C "${ROOT}" diff --cached --quiet -- "${candidate}" 2>/dev/null || paths+=("${candidate}")
   done
 
-  [[ ${#paths[@]} -gt 0 ]] || { log "ℹ️  커밋할 경로가 없습니다 (tasks/${id} · archive/${id} 없음)"; return 0; }
-  git -C "${ROOT}" add -A -- "${paths[@]}"
-
-  if git -C "${ROOT}" diff --cached --quiet -- "${paths[@]}"; then
-    log "ℹ️  바뀐 것이 없습니다 (${paths[*]})"
-    return 0
+  if [[ ${#paths[@]} -eq 0 ]]; then
+    log "ℹ️  바뀐 것이 없습니다 (tasks/${id} · archive/${id} · tasks/INDEX.md · .decide/log)"
+  else
+    git_retry git -C "${ROOT}" commit -q -m "${message}" -- "${paths[@]}" || die 1 "커밋 실패 (${paths[*]})"
+    log "✅ 커밋: ${message} (${paths[*]})"
   fi
 
-  git -C "${ROOT}" commit -q -m "${message}" -- "${paths[@]}"
-  log "✅ 커밋: ${message} (${paths[*]})"
+  [[ -n "$(git -C "${ROOT}" remote)" ]] || { [[ ${#paths[@]} -eq 0 ]] || log "ℹ️  원격이 없어 push 하지 않습니다"; return 0; }
 
-  [[ -n "$(git -C "${ROOT}" remote)" ]] || { log "ℹ️  원격이 없어 push 하지 않습니다"; return 0; }
+  # 바뀐 것이 없어도 앞서 못 올린 커밋이 있으면 push 한다 (upstream 이 없으면 push 가 원인을 알린다)
+  [[ ${#paths[@]} -gt 0 ]] || ! up_to_date_with_upstream || return 0
 
-  if git -C "${ROOT}" push -q 2>/dev/null; then
-    log "⬆️  push 완료"
-    return 0
+  local push_error
+
+  push_error="$(git -C "${ROOT}" push -q 2>&1)" && { log "⬆️  push 완료"; return 0; }
+
+  if ! grep -qE "rejected|non-fast-forward|fetch first" <<<"${push_error}"; then
+    log "${push_error}"
+    die 1 "push 실패 (위 오류) — 커밋은 로컬에 있습니다"
   fi
 
-  git -C "${ROOT}" pull -q --rebase --autostash || die 1 "pull --rebase 실패 — 충돌을 풀고 다시 push 하세요"
-  git -C "${ROOT}" push -q || die 1 "push 실패"
-  log "⬆️  push 완료 (pull --rebase 뒤)"
+  commit_integrate_remote
+  push_error="$(git -C "${ROOT}" push -q 2>&1)" || { log "${push_error}"; die 1 "push 실패 — 커밋은 로컬에 있습니다"; }
+  log "⬆️  push 완료 (원격 변경을 합친 뒤)"
 }
 
 # ---------------------------------------------------------------- main

@@ -272,7 +272,7 @@ $TS repos   # .bares/*.git 목록: 이름 · 기본 브랜치 · 열린 worktree
 워크스페이스 repo 는 notes.md·INDEX.md 같은 기록만 담는다. 배포가 걸려 있지 않고 되돌리기 쉬워서 사용자에게 묻지 않는다 — "커밋할까요?" 로 멈추거나 보고에 "미커밋" 으로 남기지 않는다.
 
 - **언제**: 태스크 상태가 바뀐 직후 (`new`·`done`·`hold`·`abandon`·`resume`·`upgrade` 로 notes.md 이동이나 INDEX.md 갱신이 생겼을 때), 작업 단계를 마치고 보고하기 직전 (notes.md 에 쓴 것이 있을 때), 세션을 닫기 전
-- **어떻게**: `$TS commit <ID> -m "<ID> <한 일>"` — 이 태스크의 기록 (`tasks/<ID>` · `archive/<ID>` · `tasks/INDEX.md`) 과 결정 질문 기록 `.decide/log/` 중 있는 경로만 지정해 커밋하고, 원격이 있으면 push 한다 (거절되면 `git pull --rebase --autostash` 뒤 다시). 원격이 없으면 커밋만 한다. 손으로 할 때도 같은 경로만 지정한다 — 경로 없는 `git add -A`·`git commit -a` 는 쓰지 않는다 (다른 세션이 쓰고 있는 notes.md 가 섞인다). 없는 경로를 `git add` 에 넘기면 전체가 실패하니 있는 것만 넘긴다
+- **어떻게**: `$TS commit <ID> -m "<ID> <한 일>"` — 이 태스크의 기록 (`tasks/<ID>` · `archive/<ID>` · `tasks/INDEX.md`) 과 결정 질문 기록 `.decide/log/` 중 바뀐 경로만 지정해 커밋하고, 원격이 있으면 push 한다. 원격이 앞서 거절되면 가져와 합친 뒤 다시 push 한다 — stash 를 쓰지 않아 다른 세션의 미커밋 notes.md 를 건드리지 않고, 자동으로 못 합치면 되돌리고 멈춘다 (커밋은 로컬에 남음). 원격이 없으면 커밋만 한다. 손으로 할 때도 같은 경로만 지정한다 — 경로 없는 `git add -A`·`git commit -a`, `pull --autostash` 는 쓰지 않는다 (다른 세션이 쓰고 있는 notes.md 가 섞이거나 충돌 표식이 박힌다). 없는 경로를 `git add` 에 넘기면 전체가 실패하니 있는 것만 넘긴다
 - **결정 질문 기록**: `.decide/log/<날짜>-<세션>.jsonl` 은 workstyle 플러그인의 기록 훅이 세션마다 따로 쓰는 파일이다 (훅은 git 을 쓰지 않는다). 세션마다 파일이 달라 충돌이 없고, 어느 태스크의 커밋에 실려도 된다 — 회사 일 기록이 그 회사 워크스페이스 repo 밖으로 나가지 않게 여기서 함께 올린다
 - **메시지**: `<TASK-ID> <한 일>` 한 줄. 워크스페이스에 커밋 관례가 있으면 그쪽을 따른다
 - 워크스페이스의 `CLAUDE.md` 가 다르게 정했으면 그쪽을 따른다

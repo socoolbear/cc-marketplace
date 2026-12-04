@@ -8,9 +8,9 @@
 
 | 판정 | 항목 | 근거 | 재검토 조건 |
 |---|---|---|---|
-| 반영 | `commit <ID> [-m <메시지>]` — `tasks/<ID>` · `archive/<ID>` · `tasks/INDEX.md` · `.decide/log` 중 있거나 추적 중인 경로만 커밋, 원격이 있으면 push (거절되면 `pull --rebase --autostash` 뒤 다시) | 경로를 고르는 일을 모델이 매번 하지 않게. 없는 경로 실패도 함께 막음 | — |
+| 반영 | `commit <ID> [-m <메시지>]` — `tasks/<ID>` · `archive/<ID>` · `tasks/INDEX.md` · `.decide/log` 중 무시되지 않고 바뀐 경로만 커밋, 원격이 있으면 push. 원격이 앞서 거절되면 stash 없이 가져와 합침 (추적 파일이 깨끗하면 rebase, 아니면 merge) 하고 못 합치면 되돌리고 멈춤. 다른 이유의 push 실패는 원인을 그대로 알림. 바뀐 것이 없어도 앞서 못 올린 커밋은 push. index.lock 이면 몇 번 다시 시도 | 경로를 고르는 일을 모델이 매번 하지 않게. 독립 리뷰 지적 (재현): `pull --rebase --autostash` 는 다른 세션이 쓰는 notes.md 에 충돌 표식을 박고도 성공으로 끝났다 · git 이 모르는 경로 (무시된 worktree 만 있는 태스크, 빈 `.decide/log`) 나 무시된 `.decide/` 가 끼면 전체 실패 · upstream 없음을 충돌로 안내 | — |
 | 반영 | 8절 · `tasks/CLAUDE.md` 템플릿 · 구조도에 `.decide/log/` | 세션마다 따로 쓰는 파일이라 어느 태스크 커밋에 실려도 충돌이 없다 | — |
-| 기록 | 시험 `testCommit` (다른 태스크 notes 는 섞지 않음 · 없는 경로 · push 거절 뒤 rebase) | — | — |
+| 기록 | 시험 `testCommit` · `testCommitEdges` (다른 태스크 notes 는 섞지 않음 · 없는 경로 · 원격이 앞섬 · 다른 세션 미커밋 파일과 겹침 · 무시된 경로 · push 실패 원인) | — | — |
 
 ## 2026-12-03 — task-intake 실행 명령을 스스로 완결되게 (2.15.0)
 

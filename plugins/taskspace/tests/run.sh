@@ -574,9 +574,48 @@ testCommit() {
   git -C "${other}" add -A && git -C "${other}" commit -qm other && git -C "${other}" push -q 2>/dev/null
   echo '{"question": "q2"}' >>"${ws}/.decide/log/2026-01-01-s1.jsonl"
   out="$(runTs "${ws}" commit A -m "A 둘째" 2>&1)"
-  checkContains "commit: 거절되면 pull --rebase 뒤 push" "pull --rebase 뒤" "${out}"
+  checkContains "commit: 원격이 앞서면 합친 뒤 push" "합친 뒤" "${out}"
   check "commit: 원격과 같아짐" "$(git -C "${ws}" rev-parse HEAD)" "$(git -C "${remote}" rev-parse HEAD)"
   checkContains "commit: 다른 태스크는 여전히 미커밋" "tasks/B/" "$(git -C "${ws}" status --porcelain)"
+
+  # 다른 세션이 쓰는 중인 notes.md 를 다른 장비도 고쳐 push 했으면 — stash 하지 않고, 그 파일을 건드리지 않고 멈춘다
+  runTs "${ws}" commit B -m "B 기록" >/dev/null 2>&1
+  echo "다른 세션이 쓰는 중" >"${ws}/tasks/B/notes.md"
+  echo "이어 쓰는 중" >>"${ws}/tasks/B/notes.md"
+  git -C "${other}" pull -q --no-rebase --no-edit 2>/dev/null
+  echo "다른 장비가 B 를 고침" >"${other}/tasks/B/notes.md"
+  git -C "${other}" add -A && git -C "${other}" commit -qm otherB && git -C "${other}" push -q 2>/dev/null
+  echo '{"question": "q3"}' >>"${ws}/.decide/log/2026-01-01-s1.jsonl"
+  out="$(runTs "${ws}" commit A -m "A 셋째" 2>&1)"
+  check "commit: 합치지 못하면 실패 코드" "1" "$(runTs "${ws}" commit A -m "A 넷째" >/dev/null 2>&1; echo $?)"
+  checkContains "commit: 합치지 못하면 알림" "합치지 못했습니다" "${out}"
+  check "commit: 다른 세션 notes.md 그대로" "다른 세션이 쓰는 중 이어 쓰는 중" "$(tr '\n' ' ' <"${ws}/tasks/B/notes.md" | sed 's/ $//')"
+  check "commit: stash 를 남기지 않음" "" "$(git -C "${ws}" stash list)"
+  check "commit: 충돌 상태 없음" "" "$(git -C "${ws}" ls-files -u)"
+}
+
+# commit — 무시된 · git 이 모르는 경로가 끼어도 바뀐 것만 커밋한다. push 실패는 원인을 그대로 알린다
+testCommitEdges() {
+  local ws="${SANDBOX}/commit-edge" out
+
+  git init -q "${ws}"
+  runTs "${ws}" init >/dev/null 2>&1
+  git -C "${ws}" add -A && git -C "${ws}" commit -qm init
+  mkdir -p "${ws}/tasks/X/repo" "${ws}/.decide/log" "${ws}/tasks/Y"
+  echo "worktree 파일" >"${ws}/tasks/X/repo/file"
+  echo "Y 기록" >"${ws}/tasks/Y/notes.md"
+  out="$(runTs "${ws}" commit X 2>&1)"
+  checkContains "commit: 무시된 worktree 만 있으면 바뀐 것 없음" "바뀐 것이 없습니다" "${out}"
+  echo ".decide/" >>"${ws}/.gitignore"
+  git -C "${ws}" commit -qam ignore-decide
+  echo '{"question": "q"}' >"${ws}/.decide/log/x.jsonl"
+  out="$(runTs "${ws}" commit Y -m "Y 기록" 2>&1)"
+  check "commit: .decide 가 무시돼도 태스크는 커밋" "Y 기록" "$(git -C "${ws}" log -1 --format=%s)"
+  git -C "${ws}" remote add origin "${SANDBOX}/nowhere.git"
+  echo "Y 둘째" >>"${ws}/tasks/Y/notes.md"
+  out="$(runTs "${ws}" commit Y -m "Y 둘째" 2>&1)"
+  checkContains "commit: push 실패 원인을 그대로" "push 실패 (위 오류)" "${out}"
+  checkLacks "commit: 합치기로 넘어가지 않음" "합치지 못했습니다" "${out}"
 }
 
 setUp
@@ -592,6 +631,7 @@ testDisabled
 testBrokenEnvironment
 testSpeed
 testCommit
+testCommitEdges
 rm -f "${DECLARED}"
 
 echo
