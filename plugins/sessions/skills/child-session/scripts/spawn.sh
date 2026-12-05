@@ -4,7 +4,9 @@
 # 부모 pane 말고 다른 pane 이 그 window 에 이미 MAX_SIDE_PANES 개면 현재 tmux 세션의 새 window 로 띄운다.
 # 첫 지시는 이 스크립트가 만든다 (자식 규약 child.md 와 브리프의 절대 경로, 부모 주소).
 # 사용: spawn.sh --parent <부모 이름> [--parent-ref <ref>] --suffix <접미사> --brief <브리프 파일> [--cwd <디렉토리>]
-#                [--resume <세션 ID>] [--window] [--dry-run] [--env NAME]... [--flag <claude 인자>]... [-- <덧붙일 지시>]
+#                [--model <별칭>] [--resume <세션 ID>] [--window] [--dry-run] [--env NAME]... [--flag <claude 인자>]... [-- <덧붙일 지시>]
+#   --model: 자식의 모델 별칭 (기본 opus). 부모의 모델은 물려주지 않는다 — 브리프가 정한 모델로 띄운다.
+#            --flag 로 들어온 --model 은 버린다 (모델은 이 옵션 하나로만 정한다). 재개 (--resume) 도 같다
 #   --resume: 새로 띄우지 않고 닫아 둔 자식 세션을 그 세션 ID 로 다시 연다 (--cwd 는 그 세션이 떴던 디렉토리)
 #   --window: pane 수와 상관없이 새 window 로 띄운다 (Herdr 에서는 쓰이지 않는다)
 #   --dry-run: 띄우지 않고 실행할 claude 명령만 출력한다
@@ -16,7 +18,7 @@
 set -euo pipefail
 
 usage() {
-    echo "사용: spawn.sh --parent <부모 이름> [--parent-ref <ref>] --suffix <접미사> --brief <브리프 파일> [--cwd <디렉토리>] [--resume <세션 ID>] [--window] [--dry-run] [--env NAME]... [--flag <claude 인자>]... [-- <덧붙일 지시>]" >&2
+    echo "사용: spawn.sh --parent <부모 이름> [--parent-ref <ref>] --suffix <접미사> --brief <브리프 파일> [--cwd <디렉토리>] [--model <별칭>] [--resume <세션 ID>] [--window] [--dry-run] [--env NAME]... [--flag <claude 인자>]... [-- <덧붙일 지시>]" >&2
     exit 2
 }
 
@@ -26,6 +28,7 @@ suffix=""
 brief=""
 cwd=""
 resume_id=""
+model="opus"
 force_window=""
 dry_run=""
 env_names=()
@@ -58,6 +61,7 @@ while [[ $# -gt 0 ]]; do
         --brief) brief="$2" ;;
         --cwd) cwd="$2" ;;
         --resume) resume_id="$2" ;;
+        --model) model="$2" ;;
         --env) env_names+=("$2") ;;
         --flag) flags+=("$2") ;;
         *) usage ;;
@@ -75,6 +79,14 @@ fi
 
 if [[ -z "${parent}" || -z "${suffix}" || -z "${brief}" ]]; then
     usage
+fi
+
+# 별칭 (opus · fable · opus[1m]) 이나 모델 ID (claude-opus-5-5) — 대괄호는 bash 정규식 괄호 식에 바로 못 넣어 변수로 둔다
+model_pattern='^[a-z0-9][a-z0-9.-]*(\[1m\])?$'
+
+if [[ ! "${model}" =~ ${model_pattern} ]]; then
+    echo "모델은 별칭 (opus · fable · sonnet 등) 이나 모델 ID 로 씁니다: ${model}" >&2
+    exit 2
 fi
 
 if [[ ! "${suffix}" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
@@ -191,6 +203,37 @@ drop_permission_flags() {
     flags=(${kept[@]+"${kept[@]}"})
 }
 
+# --flag 로 들어온 --model 을 버린다 — 부모 실행 인자에서 옮겨 온 모델이 브리프의 모델을 덮지 않게
+drop_model_flags() {
+    local kept=()
+    local flag
+    local skip_value=""
+    local dropped=""
+
+    for flag in ${flags[@]+"${flags[@]}"}; do
+        if [[ -n "${skip_value}" ]]; then
+            skip_value=""
+            continue
+        fi
+
+        case "${flag}" in
+            --model=*) dropped="yes"; continue ;;
+            --model) dropped="yes"; skip_value="yes"; continue ;;
+        esac
+
+        kept+=("${flag}")
+    done
+
+    flags=(${kept[@]+"${kept[@]}"})
+
+    if [[ -n "${dropped}" ]]; then
+        echo "--flag 의 --model 은 버렸습니다 — 모델은 --model 옵션으로 정합니다" >&2
+    fi
+}
+
+drop_model_flags
+echo "모델: ${model}" >&2
+
 permission_args=()
 parent_claude_pid="$(find_parent_claude_pid)"
 
@@ -205,10 +248,10 @@ fi
 # --add-dir 처럼 값을 여러 개 받는 플래그가 첫 지시를 먹지 않도록 -- 로 끊는다
 if [[ -n "${resume_id}" ]]; then
     prompt="child-session 자식 세션 ${name} 을 후속 문의로 다시 열었습니다. 부모는 ${parent_address} 입니다 (보고할 때 이 주소 그대로). ${child_rules} 와 브리프 ${brief_path} 를 다시 읽고 따르세요.${extra:+ ${extra}}"
-    claude_args=(claude --resume "${resume_id}" -n "${name}" ${flags[@]+"${flags[@]}"} ${permission_args[@]+"${permission_args[@]}"} -- "${prompt}")
+    claude_args=(claude --resume "${resume_id}" -n "${name}" --model "${model}" ${flags[@]+"${flags[@]}"} ${permission_args[@]+"${permission_args[@]}"} -- "${prompt}")
 else
     prompt="child-session 자식 세션 ${name} 입니다. 부모는 ${parent_address} 입니다 (보고할 때 이 주소 그대로). 먼저 ${child_rules} 와 브리프 ${brief_path} 를 읽고 따르세요.${extra:+ ${extra}}"
-    claude_args=(claude -n "${name}" ${flags[@]+"${flags[@]}"} ${permission_args[@]+"${permission_args[@]}"} -- "${prompt}")
+    claude_args=(claude -n "${name}" --model "${model}" ${flags[@]+"${flags[@]}"} ${permission_args[@]+"${permission_args[@]}"} -- "${prompt}")
 fi
 
 cmd="$(printf '%q ' "${claude_args[@]}"); exec ${SHELL:-/bin/sh}"

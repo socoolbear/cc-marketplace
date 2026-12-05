@@ -2,6 +2,15 @@
 
 최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절.
 
+## 2026-12-05 — task-intake 태스크 세션을 Fable 로 (2.18.0)
+
+자료: 사용자 결정 (2026-12-05, 대화형으로 연 메인 세션 · 태스크 세션은 Fable). 공식 문서 https://code.claude.com/docs/en/model-config (`fable` 별칭).
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | 실행 명령에 `--model fable` | 태스크 세션은 요구 해석 · 원인 분석 · 계획을 맡는 메인 세션이다. tmux 가 이 명령을 비대화형 셸로 돌려 `.zshrc` 의 `claude` 감싸기 함수가 실리지 않으므로 명령에 직접 씀. settings `model` 은 `claude -p` · SDK 세션이 쓰므로 그대로 | — |
+| 기록 | 다른 세션 실행 지점 점검 | `taskspace.sh` 에는 claude 실행이 없고, 세션 일괄 재시작은 sessions 2.0.0 에서 삭제됨 | — |
+
 ## 2026-12-04 — `commit` 명령 · 결정 질문 기록을 워크스페이스 커밋에 함께 (2.16.0, 리뷰 반영 2.17.0)
 
 자료: task-001 결정 질문 기록 (workstyle 기록 훅이 `.decide/log/` 에 씀, 사용자 결정 — taskspace 가 notes.md 를 올릴 때 함께). 시험 중 확인: 8절이 안내하던 `git add -A -- tasks/<ID> archive/<ID> tasks/INDEX.md` 는 `archive/<ID>` 처럼 없는 경로가 하나라도 있으면 통째로 실패한다 (`pathspec did not match`).

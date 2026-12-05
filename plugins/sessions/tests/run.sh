@@ -105,10 +105,30 @@ expectHas "child 재개: bypass 부모 → 자식 bypass" "--dangerously-skip-pe
 expectLacks "child 재개: --flag 의 --permission-mode=auto 는 버림" "--permission-mode=auto"
 
 startParent --permission-mode plan -- "hi"
-runSpawn "${CHILD_SPAWN}" "${childArgs[@]}" --flag --model --flag opus --flag --dangerously-skip-permissions
+runSpawn "${CHILD_SPAWN}" "${childArgs[@]}" --flag --add-dir --flag /tmp/extra --flag --dangerously-skip-permissions
 expectHas "child: plan 부모 → 자식 --permission-mode plan" "--permission-mode plan"
-expectHas "child: 권한 아닌 --flag 는 그대로" "--model opus"
+expectHas "child: 권한 아닌 --flag 는 그대로" "--add-dir /tmp/extra"
 expectLacks "child: --flag 의 bypass 는 버림" "--dangerously-skip-permissions"
+
+# 모델 — 부모의 --model 은 물려주지 않고 --model 옵션 (기본 opus) 으로만 정한다
+startParent --model fable -- "hi"
+runSpawn "${CHILD_SPAWN}" "${childArgs[@]}"
+expectHas "child: 모델 기본 opus" "--model opus"
+expectLacks "child: fable 부모의 모델을 물려주지 않음" "fable"
+
+runSpawn "${CHILD_SPAWN}" "${childArgs[@]}" --model fable
+expectHas "child: --model fable 지정" "--model fable"
+
+runSpawn "${CHILD_SPAWN}" "${childArgs[@]}" --flag --model --flag fable
+expectHas "child: --flag 의 --model 은 버리고 기본 opus" "--model opus"
+expectLacks "child: --flag 의 --model fable 은 버림" "fable"
+
+runSpawn "${CHILD_SPAWN}" "${childArgs[@]}" --model sonnet --flag --model=fable
+expectHas "child: --flag 의 --model= 꼴도 버림, --model 옵션 따름" "--model sonnet"
+expectLacks "child: --flag 의 --model=fable 은 버림" "fable"
+
+runSpawn "${CHILD_SPAWN}" "${childArgs[@]}" --resume "${SESSION_ID}" --model fable
+expectHas "child 재개: --model 옵션으로 띄움" "--model fable"
 
 startParent -- "x --dangerously-skip-permissions --permission-mode auto"
 runSpawn "${CHILD_SPAWN}" "${childArgs[@]}"
