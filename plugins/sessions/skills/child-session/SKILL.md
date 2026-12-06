@@ -55,7 +55,7 @@ description: 태스크를 흐름별로 나눠, 브리프 파일을 받아 일하
    - **권한 플래그는 넘기지 않는다.** 스크립트가 띄우는 순간 부모 claude 프로세스의 실행 인자에서 `--dangerously-skip-permissions`·`--allow-dangerously-skip-permissions`·`--permission-mode` 를 읽어 붙이고, `--flag` 로 들어온 권한 플래그는 버린다 (예전에 읽은 값을 대화에서 옮겨 쓰면 부모가 모드를 바꿔 다시 뜬 뒤에도 낡은 값이 남았다). 부모 실행 인자에 없으면 붙이지 않아 settings 기본값을 따른다. 읽은 값은 stderr `권한 플래그:` 줄에 나온다.
    - 프로젝트 규칙에 세션 실행 명령이 있으면 그 명령의 환경변수는 `--env <이름>`, 권한 외 플래그는 `--flag <인자>` 로 그대로 넘긴다 (`-n`·첫 지시 자리는 뺀다). 값은 이 세션의 현재 환경에서 읽힌다.
    - 규칙이 없으면 `ps -o args= -p "$CLAUDE_PID"` 에서 `--add-dir` 만 골라 넘긴다.
-   - **모델은 `--model <별칭>` 으로 브리프의 「모델」 을 준다** (주지 않으면 `opus`). 부모의 `--model` 은 물려주지 않고, `--flag` 로 들어온 `--model` 은 버린다 — 대화형 메인 세션이 Fable 이어도 구현 자식은 Opus 로 뜨게. 정한 값은 stderr `모델:` 줄에 나온다.
+   - **모델은 `--model <별칭>` 으로 브리프의 「모델」 을 준다** (주지 않으면 `opus`). 부모의 `--model` 은 물려주지 않고, `--flag` 로 들어온 `--model` 은 버린다 — 대화형 메인 세션이 Fable 이어도 구현 자식은 Opus 로 뜨게. 정한 값은 stderr `모델:` 줄에 나온다. Fable 쉼 (사용자가 Fable 재충전을 기다리며 `fable off` 로 켠 스위치 파일 `${XDG_STATE_HOME:-~/.local/state}/claude/fable-paused-until`, 경로는 `CLAUDE_FABLE_PAUSE_FILE` 로 덮음) 이 켜져 있으면 fable 을 opus 로 바꾸고 stderr 에 알린다 — 그 줄을 사용자에게 전한다.
    - **세션 링크 `STATUSLINE_LINK_URL`** (status line 의 Cmd+클릭 링크 — 원문 Slack 쓰레드 · 이슈 주소) 는 환경 변수라 실행 중인 세션에는 나중에 넣을 수 없다. 부모 환경에 있으면 스크립트가 `--env` 없이도 자식에 넘긴다. 자식에 다른 링크를 주려면 그 값으로 바꿔 실행한다 (`STATUSLINE_LINK_URL=<링크> bash $SPAWN …`).
    - 값이 있는 플래그는 `--flag --add-dir --flag <경로>` 처럼 인자마다 `--flag` 를 붙인다. 넘길 명령을 미리 보려면 `--dry-run`.
 4. **첫 지시:** 스크립트가 만든다 (자식 이름, 부모 주소, child.md·브리프 절대 경로). 덧붙일 말이 있으면 `--` 뒤에 짧게 (glob `*` 금지, 브랜치명은 전체) — 내용은 브리프에 쓴다.

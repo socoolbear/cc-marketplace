@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh) 과 결정 질문 기록 (tests/test_decide.py).
+# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh), 결정 질문 기록 (tests/test_decide.py), Fable 쉼 자동 켜기 (tests/test_fable_pause.py).
 #
 #   bash tests/run.sh
 
@@ -208,6 +208,17 @@ fi
 [[ -x "${PLUGIN_ROOT}/bin/decide-report" && -x "${PLUGIN_ROOT}/hooks/record-decision.sh" ]]; check "결정 기록: 실행 권한"
 jq -e '.hooks.PreToolUse[0].matcher == "AskUserQuestion" and .hooks.PostToolUse[0].matcher == "AskUserQuestion" and (.hooks.UserPromptSubmit | length) == 1' \
   "${PLUGIN_ROOT}/hooks/hooks.json" >/dev/null; check "결정 기록: hooks.json 등록"
+
+# 14. Fable 쉼 자동 켜기 훅 (합성 대화 기록, tests/test_fable_pause.py)
+if command -v python3 >/dev/null 2>&1; then
+  OUT=$(python3 "${PLUGIN_ROOT}/tests/test_fable_pause.py" 2>&1)
+  RC=$?
+  [[ ${RC} -eq 0 ]] && ok "Fable 쉼: $(tail -3 <<<"${OUT}" | grep -m1 '^Ran')" || fail "Fable 쉼" "${OUT}"
+else
+  fail "Fable 쉼" "python3 없음"
+fi
+[[ -x "${PLUGIN_ROOT}/hooks/fable-pause-on-limit.sh" ]]; check "Fable 쉼: 실행 권한"
+jq -e '.hooks.StopFailure[0].matcher == "rate_limit|billing_error"' "${PLUGIN_ROOT}/hooks/hooks.json" >/dev/null; check "Fable 쉼: hooks.json 등록"
 
 echo
 echo "통과 ${passed} · 실패 ${failed}"

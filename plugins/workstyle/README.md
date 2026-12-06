@@ -8,6 +8,7 @@
 | 규칙 `rules/coding-style.md` | 코딩 스타일 기본값. `paths:` 로 코드 파일을 읽거나 고칠 때만 실린다 |
 | 규칙 복사 `hooks/install-rules.sh` (SessionStart) | `rules/` 를 `<설정 폴더>/rules/workstyle/` 로 복사한다 (설정 폴더는 `CLAUDE_CONFIG_DIR`, 없으면 `~/.claude`) |
 | 결정 질문 기록 `hooks/record-decision.sh` (PreToolUse · PostToolUse 의 AskUserQuestion, UserPromptSubmit) | 질문 · 선택지 · 추천 · 답을 워크스페이스 repo 의 `.decide/log/` 에 남긴다. 막지 않는다 |
+| Fable 쉼 자동 켜기 `hooks/fable-pause-on-limit.sh` (StopFailure 의 `rate_limit` · `billing_error`) | Fable 세션의 턴이 한도 오류로 끝나면 Fable 쉼 스위치 파일 (`$CLAUDE_FABLE_PAUSE_FILE`, 기본 `${XDG_STATE_HOME:-~/.local/state}/claude/fable-paused-until`, 첫 줄 끝나는 epoch 초) 을 지금 + 5시간 (`CLAUDE_FABLE_PAUSE_AUTO_HOURS`) 으로 켠다. 이 파일을 읽는 실행 명령 (sessions `spawn.sh` · taskspace task-intake · 사용자 셸의 `claude` 함수) 이 그동안 fable 대신 opus 로 띄운다. 세션 모델은 대화 기록의 마지막 답에서 읽고 (훅 입력에 모델이 없다), 켠 일은 옆 `fable-pause.log` 에 남긴다. 막지 않는다 |
 | 리포트 `bin/decide-report` · 조건 틀 `bin/decide_gates/` | 쌓인 기록의 주간 집계와, 조건 (gate) 을 기록에 그림자로 돌려 "자동이었으면 맞았나" 를 센다 |
 | 에이전트 `workstyle:impl-dev` | 정해진 구현을 Opus 로 맡기는 통로 — Fable 세션이 구현을 넘길 때 · 파일이 겹치지 않는 병렬 구현. 대량 반복은 호출 때 `model: "sonnet"` |
 

@@ -89,6 +89,24 @@ if [[ ! "${model}" =~ ${model_pattern} ]]; then
     exit 2
 fi
 
+# Fable 쉼 — 사용자가 Fable 재충전을 기다리는 동안 켜 두는 스위치 파일 (첫 줄: 끝나는 epoch 초).
+# 켜져 있으면 끝나는 epoch 초를 출력하고 0. 파일이 없거나 · 지난 시각이거나 · 깨졌으면 꺼짐 (1)
+fable_paused_until() {
+    local pause_file="${CLAUDE_FABLE_PAUSE_FILE:-${XDG_STATE_HOME:-${HOME}/.local/state}/claude/fable-paused-until}"
+    local until=""
+
+    [[ -r "${pause_file}" ]] || return 1
+    { IFS= read -r until || [[ -n "${until}" ]]; } < "${pause_file}" 2>/dev/null || return 1
+    [[ "${until}" =~ ^[0-9]+$ ]] || return 1
+    (( until > $(date +%s) )) || return 1
+    echo "${until}"
+}
+
+if [[ "${model}" == *fable* ]] && paused_until="$(fable_paused_until)"; then
+    echo "Fable 쉼 ($(date -r "${paused_until}" '+%H:%M' 2>/dev/null || date -d "@${paused_until}" '+%H:%M') 까지) — ${model} 대신 opus 로 띄웁니다 · 끝내려면 fable on" >&2
+    model="opus"
+fi
+
 if [[ ! "${suffix}" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
     echo "접미사는 영문 소문자·숫자·- 만 씁니다: ${suffix}" >&2
     exit 2

@@ -2,6 +2,15 @@
 
 최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절.
 
+## 2026-12-06 — task-intake 태스크 세션 모델을 Fable 쉼에 맞춤 (2.19.0)
+
+자료: 사용자 요청 (2026-12-06 — Fable 소진이 빨라 재충전 동안 Opus 로 돌릴 일이 잦다), 공식 문서 https://code.claude.com/docs/en/hooks (StopFailure — matcher `rate_limit` · `billing_error` 등, 입력에 오류 종류만 있고 모델 · 재충전 시각은 없음, 출력 · 종료 코드 무시) · https://code.claude.com/docs/en/model-config (`fallbackModel` 은 과부하 · 가용성 오류에만, rate-limit · billing 은 전환하지 않음).
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | `task-intake/scripts/session-model.sh` — 보통 `fable`, Fable 쉼 스위치 파일이 앞으로의 시각이면 `opus` + stderr 알림. 실행 명령이 `--model ${model}` 로 받음 | tmux 가 실행 명령을 비대화형 셸로 돌려 사용자 셸 함수가 실리지 않으므로 플러그인이 파일을 직접 읽는다 | Claude Code 가 사용량 한도에 모델 전환을 공식으로 지원하면 |
+| 기록 | `tests/run.sh` 5건 (없음 · 켜짐 · 알림 · 지난 시각 · 깨짐) | 셸 판정 | — |
+
 ## 2026-12-05 — task-intake 태스크 세션을 Fable 로 (2.18.0)
 
 자료: 사용자 결정 (2026-12-05, 대화형으로 연 메인 세션 · 태스크 세션은 Fable). 공식 문서 https://code.claude.com/docs/en/model-config (`fable` 별칭).

@@ -2,6 +2,16 @@
 
 최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절.
 
+## 2026-12-06 — Fable 쉼이면 fable 자식을 opus 로 (2.3.0)
+
+자료: 사용자 요청 (2026-12-06 — Fable 소진이 빨라 재충전 동안 Opus 로 돌릴 일이 잦다), 공식 문서 https://code.claude.com/docs/en/hooks (StopFailure — matcher `rate_limit` · `billing_error` 등, 입력에 오류 종류만 있고 모델 · 재충전 시각은 없음, 출력 · 종료 코드 무시) · https://code.claude.com/docs/en/model-config (`fallbackModel` 은 과부하 · 가용성 오류에만, rate-limit · billing 은 전환하지 않음).
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | `spawn.sh` 가 Fable 쉼 스위치 파일 (`$CLAUDE_FABLE_PAUSE_FILE`, 기본 `${XDG_STATE_HOME:-~/.local/state}/claude/fable-paused-until`, 첫 줄 끝나는 epoch 초) 이 앞으로의 시각이면 `--model` 의 fable 을 opus 로 바꾸고 stderr 에 알림 | 해석형 자식 (브리프 「모델: fable」) 이 Fable 한도에 막혀 못 뜨는 일을 사용자 명령 하나 (`fable off`) 로 피한다. 재개도 같은 명령이라 함께 적용 | Claude Code 가 사용량 한도에 모델 전환을 공식으로 지원하면 |
+| 반영 | 파일을 직접 읽음 (dotfiles 명령에 기대지 않음) | 플러그인은 공개 · 단독 설치. 없거나 깨졌으면 꺼짐 | — |
+| 기록 | eval 추가 안 함, `tests/run.sh` 5건 (켜짐 · 재개 · sonnet 그대로 · 지난 시각 · 깨짐) | 셸 판정 | — |
+
 ## 2026-12-05 — 자식 세션 모델을 브리프가 정함 (2.2.0)
 
 자료: 사용자 결정 (2026-12-05, 기준 "해석은 Fable · 실행은 Opus · 기계적 대량 반복은 Sonnet"). 14일 실측에서 대화형 세션 215개 중 207개가 Opus 였고 하위 세션도 부모 모델을 그대로 따라갔다. 공식 문서 https://code.claude.com/docs/en/model-config (재개는 저장된 모델 유지, `--model` 을 주면 그 값) · https://code.claude.com/docs/en/sub-agents (서브에이전트 모델 결정 순서).

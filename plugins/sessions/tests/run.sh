@@ -19,6 +19,8 @@ trap '[[ -n "${PARENT_PID}" ]] && kill "${PARENT_PID}" 2>/dev/null; rm -rf "${WO
 
 readonly FAKE_CLAUDE="${WORK}/bin/claude"
 readonly SESSION_ID="11111111-2222-3333-4444-555555555555"
+# Fable 쉼 스위치 파일 — 시험마다 이 경로에 쓰고 지운다 (실제 사용자 파일을 읽지 않게)
+readonly PAUSE_FILE="${WORK}/state/fable-paused-until"
 
 mkdir -p "${WORK}/bin" "${WORK}/home/.claude/projects/p"
 ln -s /bin/bash "${FAKE_CLAUDE}"
@@ -60,7 +62,7 @@ runSpawn() {
   local script="$1"
   shift
 
-  OUT="$(env -u TMUX -u TMUX_PANE HC_TERMINAL_ID=t0 HOME="${WORK}/home" CLAUDE_PID="${PARENT_PID}" \
+  OUT="$(env -u TMUX -u TMUX_PANE -u XDG_STATE_HOME HC_TERMINAL_ID=t0 HOME="${WORK}/home" CLAUDE_PID="${PARENT_PID}" CLAUDE_FABLE_PAUSE_FILE="${PAUSE_FILE}" \
     CLAUDE_CODE_SESSION_ID="${SESSION_ID}" bash "${script}" --dry-run "$@" 2>/dev/null)"
   OUT="${OUT%% -- *}"
 }
@@ -129,6 +131,23 @@ expectLacks "child: --flag 의 --model=fable 은 버림" "fable"
 
 runSpawn "${CHILD_SPAWN}" "${childArgs[@]}" --resume "${SESSION_ID}" --model fable
 expectHas "child 재개: --model 옵션으로 띄움" "--model fable"
+
+# Fable 쉼 — 스위치 파일이 앞으로의 시각이면 fable 만 opus 로, 지난 시각 · 깨진 파일은 그대로
+mkdir -p "$(dirname "${PAUSE_FILE}")"
+printf '%s\nmanual\n' "$(( $(date +%s) + 600 ))" > "${PAUSE_FILE}"
+runSpawn "${CHILD_SPAWN}" "${childArgs[@]}" --model fable
+expectHas "child: Fable 쉼이면 fable 대신 opus" "--model opus"
+runSpawn "${CHILD_SPAWN}" "${childArgs[@]}" --resume "${SESSION_ID}" --model fable
+expectHas "child 재개: Fable 쉼이면 opus" "--model opus"
+runSpawn "${CHILD_SPAWN}" "${childArgs[@]}" --model sonnet
+expectHas "child: Fable 쉼이어도 sonnet 은 그대로" "--model sonnet"
+printf '%s' "$(( $(date +%s) - 5 ))" > "${PAUSE_FILE}"
+runSpawn "${CHILD_SPAWN}" "${childArgs[@]}" --model fable
+expectHas "child: 쉼이 지난 시각이면 fable 그대로" "--model fable"
+echo "garbage" > "${PAUSE_FILE}"
+runSpawn "${CHILD_SPAWN}" "${childArgs[@]}" --model fable
+expectHas "child: 스위치 파일이 깨졌으면 fable 그대로" "--model fable"
+rm -f "${PAUSE_FILE}"
 
 startParent -- "x --dangerously-skip-permissions --permission-mode auto"
 runSpawn "${CHILD_SPAWN}" "${childArgs[@]}"

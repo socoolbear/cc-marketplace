@@ -2,6 +2,19 @@
 
 최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절. 이 플러그인은 `version` 이 없어 회차를 날짜로 적는다.
 
+## 2026-12-06 — Fable 쉼 자동 켜기 훅 · 규칙 한 줄
+
+자료: 사용자 요청 (2026-12-06 — Fable 소진이 빨라 재충전 동안 Opus 로 돌릴 일이 잦다), 공식 문서 https://code.claude.com/docs/en/hooks (StopFailure — matcher `rate_limit` · `billing_error` 등, 입력에 오류 종류만 있고 모델 · 재충전 시각은 없음, 출력 · 종료 코드 무시) · https://code.claude.com/docs/en/model-config (`fallbackModel` 은 과부하 · 가용성 오류에만, rate-limit · billing 은 전환하지 않음).
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | StopFailure (`rate_limit\|billing_error`) 훅 — 세션 모델이 fable 이면 스위치 파일을 지금 + 5시간으로 켬 (더 늦게 켜져 있으면 그대로), 옆 `fable-pause.log` 에 한 줄 | 문서에 사용량 한도로 턴이 끝날 때 도는 이벤트가 있다. 막지 않음 (출력 무시 · 언제나 0) | 실제 Fable 소진 때 `fable-pause.log` 의 error 값이 둘 밖이면 matcher 를 넓힌다 |
+| 반영 | 모델은 대화 기록의 마지막 실제 답 (`<synthetic>` 제외), 답이 없으면 조상 claude 프로세스의 `--model` | 훅 입력에 모델이 없다 (문서: SessionStart 만 `model` 을 받을 수 있음) | 훅 입력에 모델이 생기면 그것만 |
+| 반영 | 재충전 시각은 5시간 고정 (`CLAUDE_FABLE_PAUSE_AUTO_HOURS`) | 훅 입력 · 오류 문구에 재충전 시각이 없다. status line 의 `rate_limits.five_hour.resets_at` 은 요금제 한도 창이라 Fable 사용 크레딧과 같다는 근거가 없다 | Fable 한도의 재충전 시각을 얻을 길이 생기면 |
+| 기각 | `fallbackModel` / `--fallback-model` 로 대신 | 문서: rate-limit · billing 오류는 전환하지 않는다 | 문서가 바뀌면 |
+| 반영 | core.md — Fable 쉼이거나 한도 오류면 Fable 서브에이전트를 opus 로, 떠 있는 Fable 세션은 `/model opus` · `fable off` 를 알림 | 계획 검증의 `model: "fable"` 서브에이전트는 실행 명령이 아니라 모델이 고르므로 규칙으로 | — |
+| 기록 | eval 추가 안 함, `tests/test_fable_pause.py` 9건 | 훅은 셸 · 파이썬 판정 | — |
+
 ## 2026-12-05 — 역할별 모델 나눔 규칙 · impl-dev 를 Opus 구현 통로로
 
 자료: 사용자 결정 (2026-12-05, 기준 "해석은 Fable · 실행은 Opus · 기계적 대량 반복은 Sonnet"). 14일 실측 — 대화형 세션 215개 중 Opus 207, 하위 세션 · general-purpose 도 Opus 를 따라감 (모델 지정은 impl-dev 뿐). 공식 문서 https://code.claude.com/docs/en/sub-agents (호출 `model` > 정의 frontmatter > `CLAUDE_CODE_SUBAGENT_MODEL` > 띄운 세션 모델).
