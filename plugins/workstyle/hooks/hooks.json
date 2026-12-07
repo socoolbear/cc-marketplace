@@ -1,5 +1,5 @@
 {
-  "description": "규칙 복사 — 세션 시작 때 이 플러그인의 rules/ 를 사용자 규칙 폴더 (<설정 폴더>/rules/workstyle/) 로 복사한다. 결정 질문 기록 — AskUserQuestion 의 질문 · 선택지 · 추천 · 답을 워크스페이스 repo 의 .decide/log/ 에 남긴다 (막지 않음). Fable 쉼 자동 켜기 — Fable 세션의 턴이 한도 오류 (StopFailure 의 rate_limit · billing_error) 로 끝나면 Fable 쉼 스위치 파일을 켜 새 세션이 Opus 로 뜨게 한다 (막지 않음)",
+  "description": "규칙 복사 — 세션 시작 때 이 플러그인의 rules/ 를 사용자 규칙 폴더 (<설정 폴더>/rules/workstyle/) 로 복사한다. 결정 질문 기록 — AskUserQuestion 의 질문 · 선택지 · 추천 · 답을 워크스페이스 repo 의 .decide/log/ 에 남긴다 (막지 않음). Fable 쉼 자동 켜기 — Fable 세션의 턴이 한도 오류 (StopFailure 의 rate_limit · billing_error) 로 끝나면 Fable 쉼 스위치 파일을 켜 새 세션이 Opus 로 뜨게 한다 (막지 않음). 안전 훅 실행기 확인 — cc-safety-net 이 켜져 있는데 세션의 PATH 에 node 가 없으면 모든 도구 호출을 막는다 (그대로 두면 안전 훅이 127 로 끝나 검사 없이 통과한다)",
   "hooks": {
     "SessionStart": [
       {
@@ -19,6 +19,15 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/record-decision.sh\" pre",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/require-safety-runtime.sh\"",
             "timeout": 5
           }
         ]

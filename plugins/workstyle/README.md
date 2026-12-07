@@ -9,6 +9,7 @@
 | 규칙 복사 `hooks/install-rules.sh` (SessionStart) | `rules/` 를 `<설정 폴더>/rules/workstyle/` 로 복사한다 (설정 폴더는 `CLAUDE_CONFIG_DIR`, 없으면 `~/.claude`) |
 | 결정 질문 기록 `hooks/record-decision.sh` (PreToolUse · PostToolUse 의 AskUserQuestion, UserPromptSubmit) | 질문 · 선택지 · 추천 · 답을 워크스페이스 repo 의 `.decide/log/` 에 남긴다. 막지 않는다 |
 | Fable 쉼 자동 켜기 `hooks/fable-pause-on-limit.sh` (StopFailure 의 `rate_limit` · `billing_error`) | Fable 세션의 턴이 한도 오류로 끝나면 Fable 쉼 스위치 파일 (`$CLAUDE_FABLE_PAUSE_FILE`, 기본 `${XDG_STATE_HOME:-~/.local/state}/claude/fable-paused-until`, 첫 줄 끝나는 epoch 초) 을 지금 + 5시간 (`CLAUDE_FABLE_PAUSE_AUTO_HOURS`) 으로 켠다. 이 파일을 읽는 실행 명령 (sessions `spawn.sh` · taskspace task-intake · 사용자 셸의 `claude` 함수) 이 그동안 fable 대신 opus 로 띄운다. 세션 모델은 대화 기록의 마지막 답에서 읽고 (훅 입력에 모델이 없다), 켠 일은 옆 `fable-pause.log` 에 남긴다. 막지 않는다 |
+| 안전 훅 실행기 확인 `hooks/require-safety-runtime.sh` (PreToolUse 의 모든 도구) | cc-safety-net 이 켜져 있는데 세션의 PATH 에 node 가 없으면 도구 호출을 막는다 (종료 코드 2, 이유는 Claude 에게). 그대로 두면 안전 훅이 `node: command not found` 로 끝나 검사 없이 통과한다. 아래 「안전 훅 실행기 확인」 |
 | 리포트 `bin/decide-report` · 조건 틀 `bin/decide_gates/` | 쌓인 기록의 주간 집계와, 조건 (gate) 을 기록에 그림자로 돌려 "자동이었으면 맞았나" 를 센다 |
 | 에이전트 `workstyle:impl-dev` | 정해진 구현을 Opus 로 맡기는 통로 — 메인 세션의 수정 (한 줄이라도) · 하위 세션의 파일 둘 이상 · 새 코드 구현 · 파일이 겹치지 않는 병렬 구현. 대량 반복은 호출 때 `model: "sonnet"` |
 
@@ -58,6 +59,15 @@ python3 <설치본>/bin/decide-report [~/code/워크스페이스 …] [--weeks 8
 | `risk-words` | 운영 · prod · DDL · 삭제 · 권한 · 비밀 · 청구 · 공유 같은 낱말이 있으면 질문. 잘못 걸린 비율 (번호가 ①②⑦ 이 아닌데 걸린 것) 과 걸린 낱말을 리포트가 보입니다 |
 | `has-recommendation` | 하나만 고르는 질문에 추천이 하나면 자동 찬성 |
 | `self-consistency` | 같은 엔진에 n 번 물어 m 번 추천과 같으면 찬성. 기본 꺼짐 — 켜도 `--engine` 을 줄 때만 오프라인으로 `claude -p` 를 부르고 결과를 `~/.local/state/decide/cache/` 에 둡니다 (지시문 `prompts/self-consistency.md`) |
+
+## 안전 훅 실행기 확인
+
+파괴적 명령을 막는 cc-safety-net 의 훅은 PATH 의 `node` 로 모든 도구 호출에 돕니다. 세션을 띄운 PATH 에 node 가 없으면 그 훅은 127 로 끝나고, Claude Code 는 이것을 막지 않는 오류로 보고 검사 없이 통과시킵니다. bypass 권한 모드 세션은 이 훅에 기대므로, 이 훅이 그 경우를 막는 마지막 장치입니다.
+
+- **판정**: `<설정 폴더>/settings.json` 에 `"cc-safety-net@…": true` 가 있고 `command -v node` 가 실패하면 막습니다. 그 밖에는 출력 없이 통과합니다. 꺼 둔 장비 · 설치 안 한 장비에서는 아무것도 하지 않습니다
+- **비용**: 도구 호출마다 `/bin/sh` 한 번과 설정 파일 한 번 읽기 (300줄 설정에서 프로세스 시작까지 약 10 ms). sh 내장 명령만 써서 PATH 가 비어도 돕니다 (node · jq · bash · grep 에 기대지 않고, 훅 명령도 `/bin/sh` 절대 경로로 부릅니다)
+- **오탐**: node 가 있는 정상 세션은 영향이 없습니다. 막히는 것은 node 가 정말 없는 세션뿐이고, 그 세션은 막지 않아도 안전 검사가 꺼진 상태입니다
+- **탈출구**: node 가 있는 PATH (대화형 셸) 로 세션을 다시 열거나 이 플러그인을 끕니다. 우회 환경 변수는 두지 않습니다
 
 ## 시험
 

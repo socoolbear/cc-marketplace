@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh), 결정 질문 기록 (tests/test_decide.py), Fable 쉼 자동 켜기 (tests/test_fable_pause.py).
+# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh), 결정 질문 기록 (tests/test_decide.py), Fable 쉼 자동 켜기 (tests/test_fable_pause.py), 안전 훅 실행기 확인 (가짜 설정 폴더 · PATH 로 hooks/require-safety-runtime.sh).
 #
 #   bash tests/run.sh
 
@@ -219,6 +219,64 @@ else
 fi
 [[ -x "${PLUGIN_ROOT}/hooks/fable-pause-on-limit.sh" ]]; check "Fable 쉼: 실행 권한"
 jq -e '.hooks.StopFailure[0].matcher == "rate_limit|billing_error"' "${PLUGIN_ROOT}/hooks/hooks.json" >/dev/null; check "Fable 쉼: hooks.json 등록"
+
+# 15. 안전 훅 실행기 확인 — cc-safety-net 이 켜져 있는데 node 를 못 찾을 때만 막는다
+SAFETY_HOOK="${PLUGIN_ROOT}/hooks/require-safety-runtime.sh"
+NODE_BIN="${WORK}/safety/node-bin"
+mkdir -p "${NODE_BIN}"
+printf '#!/bin/sh\nexit 0\n' >"${NODE_BIN}/node"
+chmod +x "${NODE_BIN}/node"
+
+# makeSafetyCase <이름> [settings.json 내용] — 설정 폴더를 만들고 SAFETY_CONFIG 를 채운다. 내용을 주지 않으면 settings.json 을 두지 않는다
+makeSafetyCase() {
+  SAFETY_CONFIG="${WORK}/safety/$1"
+
+  mkdir -p "${SAFETY_CONFIG}"
+  (( $# < 2 )) || printf '%s\n' "$2" >"${SAFETY_CONFIG}/settings.json"
+}
+
+# runSafetyHook <PATH> — 훅을 /bin/sh 로 돌려 종료 코드 RC, stdout 은 OUT, stderr 는 ERR 에 담는다
+runSafetyHook() {
+  env -i PATH="$1" HOME="${WORK}/home" CLAUDE_CONFIG_DIR="${SAFETY_CONFIG}" CLAUDE_PLUGIN_ROOT="${PLUGIN_ROOT}" \
+    /bin/sh "${SAFETY_HOOK}" </dev/null >"${WORK}/safety/out" 2>"${WORK}/safety/err"
+  RC=$?
+  OUT=$(cat "${WORK}/safety/out")
+  ERR=$(cat "${WORK}/safety/err")
+}
+
+readonly SAFETY_ON='{
+  "enabledPlugins": {
+    "workstyle@mk": true,
+    "cc-safety-net@mk": true
+  }
+}'
+
+makeSafetyCase on "${SAFETY_ON}"
+runSafetyHook "/usr/bin:/bin"
+[[ ${RC} -eq 2 && -z "${OUT}" ]]; check "안전 훅: 켜짐 · node 없음 → 종료 코드 2"
+[[ "${ERR}" == *"node 를 찾지 못해"* && "${ERR}" == *"PATH 앞부분: /usr/bin:/bin"* && "${ERR}" == *"다시 열거나"* ]]; check "안전 훅: 켜짐 · node 없음 → stderr 에 이유 · PATH · 해결"
+runSafetyHook "${NODE_BIN}:/usr/bin:/bin"
+[[ ${RC} -eq 0 && -z "${OUT}" && -z "${ERR}" ]]; check "안전 훅: 켜짐 · node 있음 → 통과 · 출력 없음"
+runSafetyHook ""
+[[ ${RC} -eq 2 && "${ERR}" == *"PATH 앞부분: (비어 있음)"* ]]; check "안전 훅: 켜짐 · PATH 비어 있음 → 종료 코드 2"
+runSafetyHook "/a:/b:/c:/d:/e:/f:/g"
+[[ "${ERR}" == *"PATH 앞부분: /a:/b:/c:/d:/e:…"* ]]; check "안전 훅: PATH 는 앞 5개만"
+
+makeSafetyCase absent '{"enabledPlugins": {"workstyle@mk": true}}'
+runSafetyHook "/usr/bin:/bin"
+[[ ${RC} -eq 0 && -z "${OUT}" && -z "${ERR}" ]]; check "안전 훅: settings 에 cc-safety-net 없음 → 통과"
+
+makeSafetyCase off '{"enabledPlugins":{"cc-safety-net@mk":false,"other@mk":true}}'
+runSafetyHook "/usr/bin:/bin"
+[[ ${RC} -eq 0 && -z "${ERR}" ]]; check "안전 훅: 꺼짐 (한 줄 JSON, 다른 키가 true) → 통과"
+
+makeSafetyCase nosettings
+runSafetyHook "/usr/bin:/bin"
+[[ ${RC} -eq 0 && -z "${OUT}" && -z "${ERR}" ]]; check "안전 훅: settings.json 없음 → 통과"
+
+[[ -x "${SAFETY_HOOK}" ]]; check "안전 훅: 실행 권한"
+jq -e '.hooks.PreToolUse | map(select(has("matcher") | not) | .hooks[] | select(.command == "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/require-safety-runtime.sh\"" and .timeout == 5)) | length == 1' \
+  "${PLUGIN_ROOT}/hooks/hooks.json" >/dev/null; check "안전 훅: hooks.json 등록 (모든 도구, /bin/sh)"
 
 echo
 echo "통과 ${passed} · 실패 ${failed}"
