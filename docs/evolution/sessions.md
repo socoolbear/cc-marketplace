@@ -8,7 +8,7 @@
 
 | 판정 | 항목 | 근거 | 재검토 조건 |
 |---|---|---|---|
-| 반영 | 0절 모델 줄 — 서브에이전트 · 팀원 기본 Opus (settings env `CLAUDE_CODE_SUBAGENT_MODEL=opus`, 없으면 호출에 `model: "opus"`), 해석이 핵심인 분석 · 반박 검토만 `model: "fable"`, Fable 세션의 실행 일에는 fork 대신 서브에이전트. 앞 회차의 "메인의 탐색은 `model: \"opus\"`" 를 대체 | 사용자 결정. 탐색만 막아서는 팀원 · 범용 서브에이전트 · fork 누수가 남는다. env 는 dotfiles settings 에서 넣는다 (이 저장소 밖) | 12-10 재측정에서 Fable 출력 중 서브에이전트 · 팀원 몫이 줄지 않으면 |
+| 반영 | 0절 모델 줄 — 서브에이전트 · 팀원 기본 Opus (settings env `CLAUDE_CODE_SUBAGENT_MODEL=opus`, 없으면 호출에 `model: "opus"`), 해석이 핵심인 분석 · 반박 검토만 `model: "fable"`, Fable 세션의 실행 일에는 fork 대신 서브에이전트. 앞 회차의 "메인의 탐색은 `model: "opus"`" 를 대체 | 사용자 결정. 탐색만 막아서는 팀원 · 범용 서브에이전트 · fork 누수가 남는다. env 는 dotfiles settings 에서 넣는다 (이 저장소 밖) | 12-10 재측정에서 Fable 출력 중 서브에이전트 · 팀원 몫이 줄지 않으면 |
 | 반영 | 「왜」 줄 — "메인이 띄우면 Fable" 을 "정하지 않으면 띄운 세션 모델을 물려받음 (44%)" 으로 | 위 측정 | — |
 | 기록 | eval 추가 안 함 | 규약 문장만 바뀜 | — |
 
