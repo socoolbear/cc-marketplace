@@ -1,6 +1,6 @@
 ---
 name: taskspace
-description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두고, 이슈 단위 TASK-ID 로 `tasks/<TASK-ID>/` 아래에 repo 별 worktree 와 영구 보존 notes.md 를 격리해 관리하는 taskspace 워크스페이스 전용 스킬. "taskspace", "TASK-ID 로 작업 시작", "bare 저장소 등록", "tasks/ 아래에 worktree", "taskspace 워크스페이스 최초 세팅", "태스크 워크스페이스 정리 (done)", "태스크 보류 (hold)", "태스크 폐기 (abandon)", "보류·폐기한 태스크 재개 (resume)", "태스크 worktree 에 최신 main 반영 (sync)", "taskspace 목록", "태스크 색인 (index)", "지난 태스크 찾기", "끝난 태스크를 archive/ 로 옮기기", "스킬 업데이트 반영 (upgrade)", "팀 이동·업무 방식 변경으로 새 워크스페이스 만들기·태스크 이관", "워크스페이스를 새 버전 구조로", "기존 체크아웃의 gitignore 된 로컬 파일을 .local/ 로 가져오기 (migrate)", ".env·키·참조 소스처럼 gitignore 된 필수 파일 공유" 같은 요청에 사용한다. 오류·알림 원문이나 Slack·Notion·Jira 링크를 맡을 태스크와 세션으로 보내 달라는 요청은 `task-intake` 다.
+description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두고, 이슈 단위 TASK-ID 로 `tasks/<TASK-ID>/` 아래에 repo 별 worktree 와 영구 보존 notes.md 를 격리해 관리하는 taskspace 워크스페이스 전용 스킬. "taskspace", "TASK-ID 로 작업 시작", "bare 저장소 등록", "tasks/ 아래에 worktree", "taskspace 워크스페이스 최초 세팅", "태스크 워크스페이스 정리 (done)", "태스크 보류 (hold)", "태스크 폐기 (abandon)", "보류·폐기한 태스크 재개 (resume)", "태스크 worktree 에 최신 main 반영 (sync)", "taskspace 목록", "태스크 색인 (index)", "지난 태스크 찾기", "끝난 태스크를 archive/ 로 옮기기", "스킬 업데이트 반영 (upgrade)", "팀 이동·업무 방식 변경으로 새 워크스페이스 만들기·태스크 이관", "워크스페이스를 새 버전 구조로", "기존 체크아웃의 gitignore 된 로컬 파일을 .local/ 로 가져오기 (migrate)", ".env·키·참조 소스처럼 gitignore 된 필수 파일 공유", "이 태스크 다른 장비로 옮길게", "집에서 이어갈게", "옮겨 온 태스크 이어받아줘", "handoff" 같은 요청에 사용한다. 오류·알림 원문이나 Slack·Notion·Jira 링크를 맡을 태스크와 세션으로 보내 달라는 요청은 `task-intake` 다.
 ---
 
 # taskspace — bare 저장소 + tasks/<TASK-ID>/ 격리 작업 환경
@@ -18,6 +18,7 @@ description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두
 ├── repos.txt                    # 추적 — 등록한 repo 목록 (다른 머신 복원용)
 ├── requires.txt                 # 추적 — 선택. 장비에 있어야 하는 플러그인·경로 선언 (9-1절. 묶는 상위 repo 의 꼭대기에 둬도 된다)
 ├── .decide/log/                 # 추적 — 결정 질문 기록 (workstyle 기록 훅이 세션마다 <날짜>-<세션>.jsonl 로 씀, commit 이 함께 올림)
+├── .handoff/<TASK-ID>/          # 추적 — 다른 장비로 옮기는 중일 때만 (manifest.md · pause/ · prompts/). handoff unpack 이 지운다 (8-1절)
 ├── .bares/<repo>.git/           # ignore — bare 저장소
 ├── .local/<repo>/<상대경로>      # ignore — 비밀·참조 자료·개인 설정의 원본 (파일·디렉토리·외부 위치로의 심링크)
 ├── shared/                      # ignore — repo 밖에서도 의미 있는 자료 (배포 로그, QA 자료 등). notes.md 에서 경로로 참조
@@ -272,10 +273,24 @@ $TS repos   # .bares/*.git 목록: 이름 · 기본 브랜치 · 열린 worktree
 워크스페이스 repo 는 notes.md·INDEX.md 같은 기록만 담는다. 배포가 걸려 있지 않고 되돌리기 쉬워서 사용자에게 묻지 않는다 — "커밋할까요?" 로 멈추거나 보고에 "미커밋" 으로 남기지 않는다.
 
 - **언제**: 태스크 상태가 바뀐 직후 (`new`·`done`·`hold`·`abandon`·`resume`·`upgrade` 로 notes.md 이동이나 INDEX.md 갱신이 생겼을 때), 작업 단계를 마치고 보고하기 직전 (notes.md 에 쓴 것이 있을 때), 세션을 닫기 전
-- **어떻게**: `$TS commit <ID> -m "<ID> <한 일>"` — 이 태스크의 기록 (`tasks/<ID>` · `archive/<ID>` · `tasks/INDEX.md`) 과 결정 질문 기록 `.decide/log/` 중 바뀐 경로만 지정해 커밋하고, 원격이 있으면 push 한다. 원격이 앞서 거절되면 가져와 합친 뒤 다시 push 한다 — stash 를 쓰지 않아 다른 세션의 미커밋 notes.md 를 건드리지 않고, 자동으로 못 합치면 되돌리고 멈춘다 (커밋은 로컬에 남음). 원격이 없으면 커밋만 한다. 손으로 할 때도 같은 경로만 지정한다 — 경로 없는 `git add -A`·`git commit -a`, `pull --autostash` 는 쓰지 않는다 (다른 세션이 쓰고 있는 notes.md 가 섞이거나 충돌 표식이 박힌다). 없는 경로를 `git add` 에 넘기면 전체가 실패하니 있는 것만 넘긴다
+- **어떻게**: `$TS commit <ID> -m "<ID> <한 일>"` — 이 태스크의 기록 (`tasks/<ID>` · `archive/<ID>` · `tasks/INDEX.md` · manifest.md 가 있는 `.handoff/<ID>`) 과 결정 질문 기록 `.decide/log/` 중 바뀐 경로만 지정해 커밋하고, 원격이 있으면 push 한다. 원격이 앞서 거절되면 가져와 합친 뒤 다시 push 한다 — stash 를 쓰지 않아 다른 세션의 미커밋 notes.md 를 건드리지 않고, 자동으로 못 합치면 되돌리고 멈춘다 (커밋은 로컬에 남음). 원격이 없으면 커밋만 한다. 손으로 할 때도 같은 경로만 지정한다 — 경로 없는 `git add -A`·`git commit -a`, `pull --autostash` 는 쓰지 않는다 (다른 세션이 쓰고 있는 notes.md 가 섞이거나 충돌 표식이 박힌다). 없는 경로를 `git add` 에 넘기면 전체가 실패하니 있는 것만 넘긴다
 - **결정 질문 기록**: `.decide/log/<날짜>-<세션>.jsonl` 은 workstyle 플러그인의 기록 훅이 세션마다 따로 쓰는 파일이다 (훅은 git 을 쓰지 않는다). 세션마다 파일이 달라 충돌이 없고, 어느 태스크의 커밋에 실려도 된다 — 회사 일 기록이 그 회사 워크스페이스 repo 밖으로 나가지 않게 여기서 함께 올린다
 - **메시지**: `<TASK-ID> <한 일>` 한 줄. 워크스페이스에 커밋 관례가 있으면 그쪽을 따른다
 - 워크스페이스의 `CLAUDE.md` 가 다르게 정했으면 그쪽을 따른다
+
+## 8-1. 다른 장비로 옮겨 이어가기 (handoff)
+
+"이 태스크 다른 장비로 옮길게", "집에서 이어갈게" (떠나는 장비) · "`<ID>` 옮겨 온 태스크 이어받아줘" (도착 장비) 에 쓴다. 같은 장비에서 세션만 닫았다 다시 여는 것은 restart-sessions 스킬이다.
+
+```bash
+$TS handoff pack   <TASK-ID> --main <메인 세션 이름> [--skip <디렉토리>]... [--exclude <디렉토리>:<경로>]... [--include-large] [--allow-secrets] [--dry-run]
+$TS handoff unpack <TASK-ID> [--dry-run]
+```
+
+- 떠나는 장비는 태스크의 메인 세션이 묶음의 세션을 멈추고 기록을 `.handoff/<ID>/pause/` 에 모은 뒤 `pack` 한다. 도착 장비는 아무 세션이 `unpack` 하고 메인 세션을 새 대화로 띄운다 — 절차 · 첫 지시 · 출력 키 · manifest 형식은 [references/handoff.md](references/handoff.md)
+- 대화 기록은 옮기지 않는다. **기록에 적힌 사전 승인은 도착 장비에서 승인이 아니다** — 이어받은 메인이 다시 묻는다
+- 종료코드 6 은 멈춤이다 — 출력의 사유를 풀고 그대로 다시 실행한다 (끝난 것은 넘어간다)
+- `.handoff/<ID>` 가 남은 태스크를 `done`·`hold`·`abandon` 하면 알린다 (pack 만 하고 받지 않음)
 
 ## 9. upgrade — 플러그인 업데이트 후 반영
 

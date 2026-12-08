@@ -2,6 +2,19 @@
 
 최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절.
 
+## 2026-12-08 — 다른 장비로 옮겨 이어가기 (handoff pack · unpack) (2.20.0)
+
+자료: 사용자 요청 ("다른 장비로 옮기는 경우도 만들어줘"), 구현 명세는 독립 반박 검토 (BLOCKER 5 · MAJOR 11) 를 반영한 것. sessions 2.11.0 의 멈춘 지점 기록 「장비 이동일 때 더 쓰는 칸」 과 짝.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | `handoff pack` — 커밋 안 한 변경 (추적 안 된 파일 포함) 을 임시 index 로 HEAD 위 임시 커밋으로 만들어 (진짜 HEAD · index · 작업 폴더는 그대로) 코드 원격 `refs/handoff/<ID>/<디렉토리>` 에 덮어쓰기, 태스크 브랜치는 push 하지 않음. 순서 고정: 로컬 검사 전부 → 원격 쓰기 → 워크스페이스 커밋 (`.handoff/<ID>/` — manifest 는 마지막) → 작업 폴더 stash | 반박 검토: WIP 커밋을 HEAD 에 만들었다 되돌리면 중간에 끊길 때 브랜치가 더럽혀지고, 태스크 브랜치 push 는 리뷰 · CI 를 일으킨다. 검사에서 멈추면 어디에도 쓰지 않아 다시 실행이 안전 | 임시 ref 가 원격에 남거나 호스트가 `refs/handoff/*` 를 거절하는 사례가 생기면 `git bundle` 로 싣는 꼴로 |
+| 반영 | 비밀 값 검사 — gitleaks 가 있으면 그것 (파일 · 줄만 내는 틀, `--redact`), 없거나 실패하면 내장 꼴 (클라우드 키 · 토큰 · 개인키 머리 · JWT · 접속 문자열 · password/secret/token 대입). 임시 커밋 · pause 기록은 멈춤 (`--allow-secrets` 는 사용자가 줄을 본 뒤만), 실어 갈 기록 md 는 그 파일만 뺌. 값은 출력하지 않음 | 커밋 안 한 변경은 리뷰 없이 원격에 올라간다 | 비밀 값 검사가 실제 유출을 놓친 사례가 생기면 추적 안 된 파일을 기본 제외로 |
+| 반영 | 싣지 않음 (이름만 manifest): 1MB 넘는 파일 · `--exclude` 경로 · submodule · md 가 아닌 스크래치 · 256KB 넘는 md · `.local/` 내용 · 태스크 전용 실파일 · `.bares` 밖 worktree (깨끗하고 원격에 있으면 목록만, 아니면 멈춤 — `--skip`) | 대화 기록 · 비밀 · 큰 산출물을 워크스페이스 repo 에 올리지 않음 | — |
+| 반영 | `handoff unpack` — bare 가 없으면 manifest URL 만 등록, ref 해시 확인, worktree 를 `new` 로 세우거나 (로컬 브랜치는 fast-forward 일 때만 옮김) 깨끗한 worktree 를 ff, `reset --keep <임시 커밋>` → `reset --mixed <HEAD>` 로 풂, 트리 비교로 확인. 하나라도 멈추면 기록을 풀지 않고 종료코드 6 (다시 실행하면 끝난 것은 넘어감). 다 되면 기록을 `.prompts/` 로 복사하며 루트 → 홈 접두사를 이 장비 경로로, 원격 ref · `.handoff/<ID>` 삭제 | 반박 검토: 도착 쪽 로컬 브랜치 · 작업 폴더를 덮어쓰지 않게 | — |
+| 반영 | 기존 명령: `commit` 은 manifest 가 있거나 이미 추적 중일 때만 `.handoff/<ID>` 를 올림, `done`·`hold`·`abandon` 은 `.handoff/<ID>` 가 남았으면 알림, `new` 는 `archive/<ID>/notes.md` 가 있을 때만 막음 (첨부만 남은 archive 와 `resume` 이 서로 막던 것) | 검사에서 멈춘 pack 의 pause 기록이 정기 커밋에 딸려 올라가지 않게 | — |
+| 기록 | `tests/run.sh` handoff 88건 — 왕복 (다른 루트 · 홈) · 같은 장비 · push 거절 뒤 다시 · 병합 중 · 떠 있는 HEAD · `.bares` 밖 worktree · 도착 쪽 더러움 · 갈라진 로컬 브랜치 · 비밀 값 셋 (gitleaks 가 있으면 그것도) · 큰 파일 · jsonl · 두 번 pack · `--dry-run`. 원격은 모두 file:// | 실제 GitHub 가 `refs/handoff/*` 를 받는지는 시험하지 않음 | 30일간 0회 쓰면 뺌 |
+
 ## 2026-12-06 — task-intake 태스크 세션 모델을 Fable 쉼에 맞춤 (2.19.0)
 
 자료: 사용자 요청 (2026-12-06 — Fable 소진이 빨라 재충전 동안 Opus 로 돌릴 일이 잦다), 공식 문서 https://code.claude.com/docs/en/hooks (StopFailure — matcher `rate_limit` · `billing_error` 등, 입력에 오류 종류만 있고 모델 · 재충전 시각은 없음, 출력 · 종료 코드 무시) · https://code.claude.com/docs/en/model-config (`fallbackModel` 은 과부하 · 가용성 오류에만, rate-limit · billing 은 전환하지 않음).

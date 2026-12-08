@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# taskspace 시험 — 세션 시작 점검 (check) 과 요구 선언 (requires.txt · requires 명령).
+# taskspace 시험 — 세션 시작 점검 (check) 과 요구 선언 (requires.txt · requires 명령), commit, 다른 장비로 옮기기 (handoff).
 # 격리한 임시 폴더 안에 워크스페이스 · 가짜 HOME · 가짜 설치 기록 · 가짜 claude 를 만들어 돌린다.
 # 실제 워크스페이스 · 설정 폴더는 건드리지 않는다. 스크립트는 /bin/bash (macOS 기본 3.2) 로 돌려 호환을 함께 본다.
 #
@@ -78,7 +78,7 @@ runTs() {
 
   (
     cd "${cwd}" || exit 99
-    env -u TASKSPACE_ROOT HOME="${FAKE_HOME}" CLAUDE_CONFIG_DIR="${FAKE_CONFIG}" \
+    env -u TASKSPACE_ROOT -u STATUSLINE_LINK_URL HOME="${TEST_HOME:-${FAKE_HOME}}" CLAUDE_CONFIG_DIR="${FAKE_CONFIG}" \
       PATH="${TEST_PATH:-${FAKE_BIN}:${JQ_DIR}:/usr/bin:/bin}" \
       TASKSPACE_REQUIRES_SKIP="${TEST_SKIP:-}" FAKE_CLAUDE_MODE="${FAKE_CLAUDE_MODE:-ok}" \
       /bin/bash "${TS}" "$@"
@@ -618,6 +618,373 @@ testCommitEdges() {
   checkLacks "commit: 합치기로 넘어가지 않음" "합치지 못했습니다" "${out}"
 }
 
+# ---------------------------------------------------------------- handoff (다른 장비로 옮기기)
+# 원격은 모두 sandbox 안의 file:// 저장소. 떠나는 쪽 · 도착 쪽 워크스페이스는 루트 · 홈 경로가 다르다
+
+readonly HO="${SANDBOX}/handoff"
+
+# 전역 git 설정 (서명 등) 에 걸리지 않게 시험 전용 설정만 쓴다. handoff 시험이 마지막이라 export 가 앞 시험에 닿지 않는다
+hoGitConfig() {
+  mkdir -p "${HO}"
+  export GIT_CONFIG_GLOBAL="${HO}/gitconfig" GIT_CONFIG_NOSYSTEM=1
+  git config -f "${GIT_CONFIG_GLOBAL}" user.name t
+  git config -f "${GIT_CONFIG_GLOBAL}" user.email t@example.com
+  git config -f "${GIT_CONFIG_GLOBAL}" commit.gpgsign false
+  git config -f "${GIT_CONFIG_GLOBAL}" tag.gpgsign false
+  git config -f "${GIT_CONFIG_GLOBAL}" init.defaultBranch main
+}
+
+# hoRemote <bare 경로> — 파일 하나를 커밋한 main 이 있는 원격
+hoRemote() {
+  local bare="$1" seed="$1.seed"
+
+  git init -q --bare "${bare}"
+  git init -q "${seed}"
+  echo "base" >"${seed}/a.txt"
+  git -C "${seed}" add -A && git -C "${seed}" commit -qm base
+  git -C "${seed}" push -q "${bare}" HEAD:main 2>/dev/null
+  rm -rf "${seed}"
+}
+
+# hoInit <이름> — ${HO}/<이름>/ 아래에 원격 (ws · code · lib) 과 떠나는 쪽 워크스페이스 left 를 만들고 태스크 H-1 (code · lib) 을 연다.
+# 도착 쪽은 hoClone 으로 만든다
+hoInit() {
+  local base="${HO}/$1"
+
+  mkdir -p "${base}/remotes" "${base}/home-left" "${base}/home-right"
+  git init -q --bare "${base}/remotes/ws.git"
+  hoRemote "${base}/remotes/code.git"
+  hoRemote "${base}/remotes/lib.git"
+  git init -q "${base}/left"
+  runTs "${base}/left" init >/dev/null 2>&1
+  git -C "${base}/left" add -A && git -C "${base}/left" commit -qm init
+  git -C "${base}/left" remote add origin "file://${base}/remotes/ws.git"
+  git -C "${base}/left" push -q -u origin HEAD 2>/dev/null
+  runTs "${base}/left" add "file://${base}/remotes/code.git" "file://${base}/remotes/lib.git" >/dev/null 2>&1
+  runTs "${base}/left" new H-1 code=feature/h1 lib=feature/h1 >/dev/null 2>&1
+  runTs "${base}/left" commit H-1 -m "H-1 시작" >/dev/null 2>&1
+}
+
+# hoClone <이름> <폴더> — 같은 워크스페이스 원격을 다른 루트 경로에 받는다 (다른 장비)
+hoClone() {
+  git clone -q "file://${HO}/$1/remotes/ws.git" "${HO}/$1/$2" 2>/dev/null
+}
+
+# hoPause <루트> [내용] — 메인 세션 main 의 멈춘 지점 기록
+hoPause() {
+  mkdir -p "$1/.handoff/H-1/pause"
+  printf '%s\n' "${2:-# main 멈춘 지점 — 작업 폴더: $1/tasks/H-1/code}" >"$1/.handoff/H-1/pause/main.md"
+}
+
+# hoState <worktree> — HEAD · 커밋 안 한 변경 · 추적 안 된 파일 내용을 한 덩어리로 (두 장비를 비교할 때). 싣지 않는 big.bin 은 뺀다
+hoState() {
+  (
+    cd "$1" || exit 1
+    git rev-parse HEAD
+    git diff HEAD --no-color
+    git ls-files --others --exclude-standard -z | sort -z | xargs -0 shasum 2>/dev/null | grep -v ' big\.bin$'
+  )
+}
+
+# 기본 왕복 — 떠나는 쪽 (push 안 한 커밋 + 고친 파일 + 추적 안 된 파일) → 도착 쪽 → 더 고친 뒤 되돌아옴
+testHandoffRoundTrip() {
+  local base="${HO}/trip" left right code before out manifest rc
+
+  hoInit trip
+  left="${base}/left"
+  code="${left}/tasks/H-1/code"
+  echo "push 안 한 커밋" >"${code}/c1.txt"
+  git -C "${code}" add -A && git -C "${code}" commit -qm c1
+  echo "lib 커밋" >"${left}/tasks/H-1/lib/l1.txt"
+  git -C "${left}/tasks/H-1/lib" add -A && git -C "${left}/tasks/H-1/lib" commit -qm l1
+  echo "고침" >>"${code}/a.txt"
+  echo "새 파일" >"${code}/new.txt"
+  head -c 1200000 /dev/zero >"${code}/big.bin"
+  printf '# 브리프\n작업 폴더: %s\n메모: %s/memo.md\n' "${code}" "${base}/home-left" >"${code}/.prompts/brief.md"
+  echo '{"log": 1}' >"${code}/.prompts/run.jsonl"
+  mkdir -p "${left}/tasks/H-1/.prompts"
+  echo "# 계획" >"${left}/tasks/H-1/.prompts/plan.md"
+  hoPause "${left}"
+  before="$(hoState "${code}")"
+
+  # --dry-run 은 아무것도 바꾸지 않는다
+  out="$(TEST_HOME="${base}/home-left" runTs "${left}" handoff pack H-1 --main main --dry-run 2>&1)"
+  rc=$?
+  check "handoff dry-run: 종료코드 0" "0" "${rc}"
+  checkContains "handoff dry-run: 추적 안 된 파일 목록" "추적 안 된 파일: new.txt" "${out}"
+  checkContains "handoff dry-run: 큰 파일은 안 실음" "large code/big.bin" "${out}"
+  checkContains "handoff dry-run: 실을 기록" "prompts/code/brief.md" "${out}"
+  check "handoff dry-run: 작업 폴더 그대로" "${before}" "$(hoState "${code}")"
+  check "handoff dry-run: 원격 ref 없음" "" "$(git ls-remote "${base}/remotes/code.git" 'refs/handoff/*')"
+  check "handoff dry-run: manifest 없음" "없음" "$([[ -e "${left}/.handoff/H-1/manifest.md" ]] && echo 있음 || echo 없음)"
+  check "handoff dry-run: stash 없음" "" "$(git -C "${code}" stash list)"
+
+  out="$(TEST_HOME="${base}/home-left" runTs "${left}" handoff pack H-1 --main main 2>&1)"
+  rc=$?
+  check "handoff pack: 종료코드 0" "0" "${rc}"
+  checkContains "handoff pack: 임시 ref (push 안 한 브랜치)" "refs/handoff/H-1/code" "$(git ls-remote "${base}/remotes/code.git")"
+  checkContains "handoff pack: 깨끗해도 원격에 없는 HEAD 는 ref 로" "refs/handoff/H-1/lib" "$(git ls-remote "${base}/remotes/lib.git")"
+  check "handoff pack: 태스크 브랜치는 push 하지 않음" "" "$(git ls-remote "${base}/remotes/code.git" refs/heads/feature/h1)"
+  check "handoff pack: 작업 폴더를 비움" "" "$(git -C "${code}" status --porcelain)"
+  checkContains "handoff pack: stash 에 사본" "handoff H-1" "$(git -C "${code}" stash list)"
+  manifest="$(git --git-dir="${base}/remotes/ws.git" show main:.handoff/H-1/manifest.md 2>/dev/null)"
+  checkContains "handoff pack: manifest push" "main_session: main" "${manifest}"
+  checkContains "handoff pack: 큰 파일은 manifest 에" "not_carried: large code/big.bin" "${manifest}"
+  checkContains "handoff pack: jsonl 은 manifest 에" "not_carried: record code/run.jsonl" "${manifest}"
+  check "handoff pack: 커밋 메시지" "H-1 다른 장비로 옮김" "$(git --git-dir="${base}/remotes/ws.git" log -1 --format=%s main)"
+
+  out="$(TEST_HOME="${base}/home-left" runTs "${left}" handoff pack H-1 --main main 2>&1)"
+  rc=$?
+  check "handoff pack 두 번: 종료코드 6" "6" "${rc}"
+  checkContains "handoff pack 두 번: 받지 않은 pack 알림" "handoff unpack H-1" "${out}"
+
+  # 도착 쪽 — 다른 루트 · 다른 홈
+  hoClone trip right
+  right="${base}/right"
+  out="$(TEST_HOME="${base}/home-right" runTs "${right}" handoff unpack H-1 2>"${HO}/err")"
+  rc=$?
+  check "handoff unpack: 종료코드 0" "0" "${rc}"
+  check "handoff unpack: 같은 HEAD · 같은 변경" "${before}" "$(hoState "${right}/tasks/H-1/code")"
+  check "handoff unpack: lib 도 같은 HEAD" "$(git -C "${left}/tasks/H-1/lib" rev-parse HEAD)" "$(git -C "${right}/tasks/H-1/lib" rev-parse HEAD)"
+  check "handoff unpack: 큰 파일은 오지 않음" "없음" "$([[ -e "${right}/tasks/H-1/code/big.bin" ]] && echo 있음 || echo 없음)"
+  checkContains "handoff unpack: 기록 복원 · 루트 치환" "작업 폴더: ${right}/tasks/H-1/code" "$(cat "${right}/tasks/H-1/code/.prompts/brief.md")"
+  checkContains "handoff unpack: 홈 치환" "메모: ${base}/home-right/memo.md" "$(cat "${right}/tasks/H-1/code/.prompts/brief.md")"
+  check "handoff unpack: 태스크 기록 복원" "# 계획" "$(cat "${right}/tasks/H-1/.prompts/plan.md" 2>/dev/null)"
+  checkContains "handoff unpack: 멈춘 지점 기록 (치환)" "${right}/tasks/H-1/code" "$(cat "${right}"/tasks/H-1/.prompts/handoff-*/pause/main.md 2>/dev/null)"
+  check "handoff unpack: 임시 ref 지움" "" "$(git ls-remote "${base}/remotes/code.git" 'refs/handoff/*')$(git ls-remote "${base}/remotes/lib.git" 'refs/handoff/*')"
+  check "handoff unpack: .handoff/H-1 지움 (원격)" "없음" "$(git --git-dir="${base}/remotes/ws.git" cat-file -e main:.handoff/H-1 2>/dev/null && echo 있음 || echo 없음)"
+  checkContains "handoff unpack: 출력 main_session" "main_session: main" "${out}"
+  checkContains "handoff unpack: 출력 안 실음" "not_carried: large code/big.bin" "${out}"
+  checkLacks "handoff unpack: 도착 쪽에 handoff stash 없음" "stash:" "${out}"
+
+  # 도착 쪽에서 더 고친 뒤 되돌아옴 — 떠났던 쪽은 작업 폴더가 비워져 있어 통과
+  echo "도착 쪽에서 고침" >>"${right}/tasks/H-1/code/a.txt"
+  git -C "${right}/tasks/H-1/code" add -A && git -C "${right}/tasks/H-1/code" commit -qm c2
+  echo "도착 쪽 미커밋" >"${right}/tasks/H-1/code/later.txt"
+  hoPause "${right}"
+  before="$(hoState "${right}/tasks/H-1/code")"
+  TEST_HOME="${base}/home-right" runTs "${right}" handoff pack H-1 --main main >/dev/null 2>&1
+  rc=$?
+  check "handoff 되돌아감 pack: 종료코드 0" "0" "${rc}"
+  out="$(TEST_HOME="${base}/home-left" runTs "${left}" handoff unpack H-1 2>"${HO}/err")"
+  rc=$?
+  check "handoff 되돌아옴 unpack: 종료코드 0" "0" "${rc}"
+  check "handoff 되돌아옴 unpack: 같은 HEAD · 같은 변경" "${before}" "$(hoState "${code}")"
+  checkContains "handoff 되돌아옴 unpack: 이 장비 stash 를 알림" "stash: code" "${out}"
+}
+
+# 떠난 쪽에서 마음을 바꿔 같은 장비에서 unpack
+testHandoffSameMachine() {
+  local base="${HO}/same" left code before rc
+
+  hoInit same
+  left="${base}/left"
+  code="${left}/tasks/H-1/code"
+  echo "고침" >>"${code}/a.txt"
+  echo "새 파일" >"${code}/new.txt"
+  hoPause "${left}"
+  before="$(hoState "${code}")"
+  runTs "${left}" handoff pack H-1 --main main >/dev/null 2>&1
+  runTs "${left}" handoff unpack H-1 >/dev/null 2>&1
+  rc=$?
+  check "handoff 같은 장비 unpack: 종료코드 0" "0" "${rc}"
+  check "handoff 같은 장비 unpack: 변경이 돌아옴" "${before}" "$(hoState "${code}")"
+  check "handoff 같은 장비 unpack: .handoff 지움" "없음" "$([[ -e "${left}/.handoff/H-1" ]] && echo 있음 || echo 없음)"
+}
+
+# push 가 거절되면 워크스페이스 · 작업 폴더 · 태스크 브랜치가 그대로고, 원인을 푼 뒤 다시 실행하면 된다
+testHandoffPushFail() {
+  local base="${HO}/pf" left code before ws_head rc out
+
+  hoInit pf
+  left="${base}/left"
+  code="${left}/tasks/H-1/code"
+  printf '#!/bin/sh\necho "handoff ref 거절 (시험)" >&2\nexit 1\n' >"${base}/remotes/code.git/hooks/pre-receive"
+  chmod +x "${base}/remotes/code.git/hooks/pre-receive"
+  echo "고침" >>"${code}/a.txt"
+  hoPause "${left}"
+  before="$(hoState "${code}")"
+  ws_head="$(git -C "${left}" rev-parse HEAD)"
+  out="$(runTs "${left}" handoff pack H-1 --main main 2>&1)"
+  rc=$?
+  check "handoff push 실패: 종료코드 6" "6" "${rc}"
+  checkContains "handoff push 실패: 원인을 그대로" "handoff ref 거절 (시험)" "${out}"
+  check "handoff push 실패: 작업 폴더 그대로" "${before}" "$(hoState "${code}")"
+  check "handoff push 실패: 브랜치 그대로" "feature/h1" "$(git -C "${code}" symbolic-ref --short HEAD)"
+  check "handoff push 실패: stash 없음" "" "$(git -C "${code}" stash list)"
+  check "handoff push 실패: 워크스페이스 커밋 없음" "${ws_head}" "$(git -C "${left}" rev-parse HEAD)"
+  check "handoff push 실패: manifest 없음" "없음" "$([[ -e "${left}/.handoff/H-1/manifest.md" ]] && echo 있음 || echo 없음)"
+  rm -f "${base}/remotes/code.git/hooks/pre-receive"
+  runTs "${left}" handoff pack H-1 --main main >/dev/null 2>&1
+  rc=$?
+  check "handoff push 실패 뒤 다시: 종료코드 0" "0" "${rc}"
+}
+
+# 병합 중 · 떠 있는 HEAD · .bares 밖 worktree — 멈추고 아무것도 바꾸지 않는다
+testHandoffBlocked() {
+  local base="${HO}/blk" left code ext before rc out
+
+  hoInit blk
+  left="${base}/left"
+  code="${left}/tasks/H-1/code"
+  hoPause "${left}"
+
+  git -C "${code}" checkout -q -b side
+  echo "옆" >"${code}/side.txt"
+  git -C "${code}" add -A && git -C "${code}" commit -qm side
+  git -C "${code}" checkout -q feature/h1
+  git -C "${code}" merge -q --no-commit --no-ff side >/dev/null 2>&1
+  before="$(hoState "${code}")"
+  out="$(runTs "${left}" handoff pack H-1 --main main 2>&1)"
+  rc=$?
+  check "handoff 병합 중: 종료코드 6" "6" "${rc}"
+  checkContains "handoff 병합 중: 사유" "[in-progress] [code]" "${out}"
+  check "handoff 병합 중: 작업 폴더 그대로" "${before}" "$(hoState "${code}")"
+  check "handoff 병합 중: 원격 ref 없음" "" "$(git ls-remote "${base}/remotes/code.git" 'refs/handoff/*')"
+  git -C "${code}" merge --abort
+
+  git -C "${code}" checkout -q --detach
+  out="$(runTs "${left}" handoff pack H-1 --main main 2>&1)"
+  rc=$?
+  check "handoff 떠 있는 HEAD: 종료코드 6" "6" "${rc}"
+  checkContains "handoff 떠 있는 HEAD: 사유" "[detached] [code]" "${out}"
+  git -C "${code}" checkout -q feature/h1
+
+  # .bares 밖 repo 의 worktree
+  hoRemote "${base}/remotes/ext.git"
+  git clone -q "file://${base}/remotes/ext.git" "${base}/ext-main" 2>/dev/null
+  ext="${left}/tasks/H-1/ext"
+  git -C "${base}/ext-main" worktree add -q -b feature/ext "${ext}" origin/main 2>/dev/null
+  echo "더러움" >"${ext}/dirty.txt"
+  out="$(runTs "${left}" handoff pack H-1 --main main 2>&1)"
+  rc=$?
+  check "handoff .bares 밖 더러움: 종료코드 6" "6" "${rc}"
+  checkContains "handoff .bares 밖 더러움: 사유" "[manual] [ext]" "${out}"
+  out="$(runTs "${left}" handoff pack H-1 --main main --skip ext --dry-run 2>&1)"
+  rc=$?
+  check "handoff .bares 밖 --skip: 통과" "0" "${rc}"
+  rm -f "${ext}/dirty.txt"
+  runTs "${left}" handoff pack H-1 --main main >/dev/null 2>&1
+  rc=$?
+  check "handoff .bares 밖 깨끗함: 종료코드 0" "0" "${rc}"
+  checkContains "handoff .bares 밖 깨끗함: manifest 목록에만" "manual_worktree: dir=ext" "$(cat "${left}/.handoff/H-1/manifest.md")"
+}
+
+# 도착 쪽 작업 폴더가 더러우면 그 디렉토리만 멈추고, 다시 실행하면 이어진다. 로컬 브랜치가 갈라져 있으면 멈춘다
+testHandoffArrivalStops() {
+  local base="${HO}/arr" left right far bare_far rc out
+
+  hoInit arr
+  left="${base}/left"
+  echo "고침" >>"${left}/tasks/H-1/code/a.txt"
+  echo "lib 고침" >>"${left}/tasks/H-1/lib/a.txt"
+  hoPause "${left}"
+  runTs "${left}" handoff pack H-1 --main main >/dev/null 2>&1
+  hoClone arr right
+  right="${base}/right"
+  runTs "${right}" handoff unpack H-1 >/dev/null 2>&1
+  echo "도착 쪽" >>"${right}/tasks/H-1/code/a.txt"
+  hoPause "${right}"
+  runTs "${right}" handoff pack H-1 --main main >/dev/null 2>&1
+
+  # 로컬 브랜치가 갈라진 셋째 장비
+  hoClone arr far
+  far="${base}/far"
+  runTs "${far}" add "file://${base}/remotes/code.git" >/dev/null 2>&1
+  bare_far="${far}/.bares/code.git"
+  git -C "${bare_far}" branch feature/h1 "$(git -C "${bare_far}" commit-tree -p origin/main -m 갈라짐 'origin/main^{tree}')"
+  check "handoff 갈라진 로컬 브랜치: 시험 준비" "0" "$(git -C "${bare_far}" rev-parse -q --verify refs/heads/feature/h1 >/dev/null; echo $?)"
+  out="$(runTs "${far}" handoff unpack H-1 2>&1)"
+  rc=$?
+  check "handoff 갈라진 로컬 브랜치: 종료코드 6" "6" "${rc}"
+  checkContains "handoff 갈라진 로컬 브랜치: 사유" "stopped: code — 이 장비의 로컬 브랜치 feature/h1 가" "${out}"
+
+  # 떠났던 쪽 lib 작업 폴더가 더러움 — code 는 끝나고 lib 만 멈춘다
+  echo "남은 것" >"${left}/tasks/H-1/lib/dirt.txt"
+  out="$(runTs "${left}" handoff unpack H-1 2>&1)"
+  rc=$?
+  check "handoff 도착 쪽 더러움: 종료코드 6" "6" "${rc}"
+  checkContains "handoff 도착 쪽 더러움: lib 만 멈춤" "stopped: lib" "${out}"
+  checkLacks "handoff 도착 쪽 더러움: code 는 멈추지 않음" "stopped: code" "${out}"
+  check "handoff 도착 쪽 더러움: 기록은 아직" "있음" "$([[ -e "${left}/.handoff/H-1/manifest.md" ]] && echo 있음 || echo 없음)"
+  rm -f "${left}/tasks/H-1/lib/dirt.txt"
+  out="$(runTs "${left}" handoff unpack H-1 2>&1)"
+  rc=$?
+  check "handoff 도착 쪽 다시: 종료코드 0" "0" "${rc}"
+  checkContains "handoff 도착 쪽 다시: 끝난 것은 넘어감" "[code] 이미 풀린 상태" "${out}"
+  checkContains "handoff 도착 쪽 다시: 변경이 옴" "도착 쪽" "$(cat "${left}/tasks/H-1/code/a.txt")"
+}
+
+# 비밀 값 꼴 — 임시 커밋 · pause 는 멈추고, 기록 md 는 그 파일만 뺀다. 값은 출력하지 않는다
+testHandoffSecrets() {
+  local base="${HO}/sec" left code key token rc out gitleaks_dir
+
+  hoInit sec
+  left="${base}/left"
+  code="${left}/tasks/H-1/code"
+  # 저장소 안에 비밀 값 꼴이 그대로 남지 않게 조각을 이어 만든다
+  key="AK""IA""QZ7RT4WN7KS1PD6H"
+  token="gh""p_""Zq8Lm2Xv9Rt4Wn7Ks1Pd6Hy3Bc5Fg0Ju8Ea2"
+  hoPause "${left}"
+
+  printf 'region=x\naws_key = %s\n' "${key}" >"${code}/cfg.txt"
+  out="$(runTs "${left}" handoff pack H-1 --main main 2>&1)"
+  rc=$?
+  check "handoff 비밀 값 (임시 커밋): 종료코드 6" "6" "${rc}"
+  checkContains "handoff 비밀 값 (임시 커밋): 파일 · 줄" "[code] cfg.txt:2" "${out}"
+  checkLacks "handoff 비밀 값 (임시 커밋): 값은 출력하지 않음" "${key}" "${out}"
+  runTs "${left}" commit H-1 -m "정기 커밋" >/dev/null 2>&1
+  check "handoff 멈춘 뒤 commit: .handoff 를 올리지 않음" "" "$(git -C "${left}" ls-files .handoff)"
+
+  gitleaks_dir="$(dirname "$(command -v gitleaks 2>/dev/null || echo /없음/gitleaks)")"
+  if [[ -x "${gitleaks_dir}/gitleaks" ]]; then
+    printf 'region=x\ngithub_token = %s\n' "${token}" >"${code}/cfg.txt"
+    out="$(TEST_PATH="${FAKE_BIN}:${JQ_DIR}:${gitleaks_dir}:/usr/bin:/bin" runTs "${left}" handoff pack H-1 --main main 2>&1)"
+    rc=$?
+    check "handoff 비밀 값 (gitleaks): 종료코드 6" "6" "${rc}"
+    checkContains "handoff 비밀 값 (gitleaks): 파일 · 줄" "[code] cfg.txt:2" "${out}"
+    checkLacks "handoff 비밀 값 (gitleaks): 값은 출력하지 않음" "${token}" "${out}"
+  fi
+  rm -f "${code}/cfg.txt"
+
+  hoPause "${left}" "# main — 토큰: ${token}"
+  out="$(runTs "${left}" handoff pack H-1 --main main 2>&1)"
+  rc=$?
+  check "handoff 비밀 값 (pause): 종료코드 6" "6" "${rc}"
+  checkContains "handoff 비밀 값 (pause): 파일 · 줄" ".handoff/H-1/pause/main.md:1" "${out}"
+  checkLacks "handoff 비밀 값 (pause): 값은 출력하지 않음" "${token}" "${out}"
+  hoPause "${left}"
+
+  printf '# 메모\npassword: hunter2hunter2\n' >"${code}/.prompts/creds.md"
+  echo "# 깨끗한 메모" >"${code}/.prompts/clean.md"
+  out="$(runTs "${left}" handoff pack H-1 --main main 2>&1)"
+  rc=$?
+  check "handoff 비밀 값 (기록 md): 종료코드 0" "0" "${rc}"
+  checkLacks "handoff 비밀 값 (기록 md): 값은 출력하지 않음" "hunter2hunter2" "${out}"
+  checkContains "handoff 비밀 값 (기록 md): manifest 에 적힘" "not_carried: secret code/creds.md" "$(cat "${left}/.handoff/H-1/manifest.md")"
+  check "handoff 비밀 값 (기록 md): 그 파일만 빠짐" "code/clean.md" "$(cd "${left}/.handoff/H-1/prompts" && find code -type f)"
+}
+
+# 기존 명령 손보기 — usage, archive 에 첨부만 남은 태스크의 new, 받지 않은 pack 이 있을 때 hold 알림
+testHandoffCommands() {
+  local ws="${HO}/cmd" out rc
+
+  out="$(runTs "${SANDBOX}" handoff pack --help 2>&1)"
+  checkContains "handoff usage: pack" "handoff pack <TASK-ID> --main" "${out}"
+  checkContains "handoff usage: unpack" "handoff unpack <TASK-ID>" "${out}"
+  git init -q "${ws}"
+  runTs "${ws}" init >/dev/null 2>&1
+  mkdir -p "${ws}/archive/Z-1/attachments"
+  out="$(runTs "${ws}" new Z-1 2>&1)"
+  rc=$?
+  check "new: archive 에 첨부만 남았으면 막지 않음" "0" "${rc}"
+  checkLacks "new: archive 알림 없음" "archive 에 있는 태스크" "${out}"
+  runTs "${ws}" new Q-1 >/dev/null 2>&1
+  mkdir -p "${ws}/.handoff/Q-1/pause"
+  out="$(runTs "${ws}" hold Q-1 --reason 시험 2>&1)"
+  checkContains "hold: 받지 않은 pack 알림" "handoff unpack Q-1" "${out}"
+}
+
 setUp
 testNoDeclaration
 testPlugins
@@ -655,6 +1022,14 @@ testSpeed
 testCommit
 testCommitEdges
 testIntakeModel
+hoGitConfig
+testHandoffRoundTrip
+testHandoffSameMachine
+testHandoffPushFail
+testHandoffBlocked
+testHandoffArrivalStops
+testHandoffSecrets
+testHandoffCommands
 rm -f "${DECLARED}"
 
 echo

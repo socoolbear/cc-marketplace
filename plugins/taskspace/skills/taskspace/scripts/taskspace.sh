@@ -15,6 +15,7 @@
 #                           <!-- taskspace:begin/end --> 표식 안쪽만 upgrade 가 관리, 밖은 사용자 영역)
 #   ├── tasks/<ID>/         진행 중 — notes.md (추적) · attachments/ 원문 첨부 (ignore) · <repo>/ worktree (ignore) · <repo>/.prompts/ 스크래치 (info/exclude)
 #   ├── .decide/log/        결정 질문 기록 (추적 — workstyle 기록 훅이 세션마다 쓰고 commit 이 함께 올린다)
+#   ├── .handoff/<ID>/      다른 장비로 옮기는 중인 기록 (추적 — handoff pack 이 쓰고 unpack 이 지운다. manifest.md · pause/ · prompts/)
 #   └── archive/<ID>/       끝난 태스크 (완료·보류·폐기) — notes.md 등 추적 파일과 attachments/ (ignore), worktree 없음 (done/hold/abandon 이 이동)
 #
 # macOS 기본 bash 3.2 호환 (연관배열·mapfile 사용 금지, 빈 배열은 ${arr[@]+"${arr[@]}"}).
@@ -71,8 +72,15 @@ usage() {
   list                                       tasks/ 목록 (TITLE 은 notes.md 첫 줄). 끝에 archive 요약 · index 실행
   index                                      tasks/INDEX.md 재생성 (진행 중 · 보류 · 폐기 · 완료 섹션. new · done · list 끝에 자동 실행)
   commit <TASK-ID> [-m <메시지>]             워크스페이스 repo 에 이 태스크의 기록 (tasks/<ID> · archive/<ID> · tasks/INDEX.md ·
-                                             .decide/log 중 바뀐 것) 만 커밋하고 원격이 있으면 push (원격이 앞서면 합친 뒤 다시,
-                                             다른 세션의 미커밋 변경은 건드리지 않음)
+                                             .decide/log · manifest.md 가 있는 .handoff/<ID> 중 바뀐 것) 만 커밋하고 원격이 있으면 push
+                                             (원격이 앞서면 합친 뒤 다시, 다른 세션의 미커밋 변경은 건드리지 않음)
+  handoff pack <TASK-ID> --main <메인 세션 이름> [--skip <디렉토리>]... [--exclude <디렉토리>:<경로>]...
+               [--include-large] [--allow-secrets] [--dry-run]
+                                             다른 장비로 옮기기. 커밋 안 한 변경을 HEAD 위의 임시 커밋으로 만들어 코드 repo 원격의
+                                             refs/handoff/<ID>/<디렉토리> 에 올리고, 기록 (.prompts/ 의 md · .handoff/<ID>/pause/) 을
+                                             .handoff/<ID>/ 로 커밋 · push 한 뒤 작업 폴더를 stash 로 비운다
+  handoff unpack <TASK-ID> [--dry-run]       옮겨 온 태스크를 이 장비에 세운다 (같은 HEAD · 같은 커밋 안 한 변경 · 기록 복원).
+                                             다 되면 원격 임시 ref 와 .handoff/<ID> 를 지우고 커밋 · push
   upgrade                                    플러그인 업데이트를 워크스페이스에 반영 (멱등). 레거시 완료 태스크를
                                              done 경로로 archive/ 이전 + tasks/CLAUDE.md 표식 블록 최신화. 자동 실행 안 됨
   check                                      upgrade 가 필요하거나 requires.txt 의 필수 항목이 이 장비에 없으면 각각 한 줄로 출력
@@ -82,7 +90,7 @@ usage() {
 
 환경변수: TASKSPACE_ROOT (루트 고정) · TASKSPACE_REQUIRES_SKIP (요구 점검에서 뺄 대상을 공백으로 나눠 — requires.txt 에 적힌 글자 그대로, all 이면 전부)
 
-종료코드: 1 인자 오류 · 2 루트 없음 · 3 repo 미지정 · 4 done/hold/abandon 차단 · 5 sync 미완료
+종료코드: 1 인자 오류 · 2 루트 없음 · 3 repo 미지정 · 4 done/hold/abandon 차단 · 5 sync 미완료 · 6 handoff 멈춤 (출력의 사유를 풀고 다시)
 EOF
   exit 1
 }
@@ -984,7 +992,8 @@ cmd_new() {
   task_dir="${ROOT}/tasks/${id}"
   notes="${task_dir}/notes.md"
 
-  [[ -d "${ROOT}/archive/${id}" ]] \
+  # notes.md 로 본다 — 무시된 attachments/ 만 남은 archive/<ID>/ (다른 장비에서 재개된 태스크) 는 막지 않는다
+  [[ -f "${ROOT}/archive/${id}/notes.md" ]] \
     && die 1 "archive 에 있는 태스크입니다 (완료·보류·폐기) — resume ${id} 로 재개하세요"
 
   # 슬러그: 명시 > notes.md 계승. 한 태스크 안에서 브랜치 규칙이 둘이 되지 않게 불일치는 거부
@@ -1326,6 +1335,10 @@ run_finish() {
   case "$(pwd)/" in
     "${task_dir}/"*) die 4 "[cwd] 현재 디렉토리가 태스크 안입니다. 밖으로 나간 뒤 실행하세요: cd ${ROOT}" ;;
   esac
+
+  if [[ -e "${ROOT}/.handoff/${id}" ]]; then
+    log "⚠️  [handoff] .handoff/${id} 가 남아 있습니다 — 다른 장비로 옮기려고 싼 (pack) 기록을 아직 받지 않았습니다 (이 장비에서 이어가려면 handoff unpack ${id})"
+  fi
 
   local names name wt bare blocks=0 skipped="" files dirty_hint=""
   [[ "${mode}" == "done" ]] || dirty_hint=" — WIP 커밋 후 push 하세요"
@@ -2054,8 +2067,10 @@ up_to_date_with_upstream() {
 }
 
 # 워크스페이스 repo 에 이 태스크의 기록만 커밋 · push 한다 (8절 「워크스페이스 repo 커밋」).
-# 대상: tasks/<ID> · archive/<ID> · tasks/INDEX.md · .decide/log (결정 질문 기록) 중 무시되지 않고 바뀐 것만 —
-# 없는 경로 · git 이 모르는 경로를 commit 에 넘기면 전체가 실패하므로 걸러서 넘긴다. 다른 태스크의 notes.md 는 섞지 않는다
+# 대상: tasks/<ID> · archive/<ID> · tasks/INDEX.md · .decide/log (결정 질문 기록) · .handoff/<ID> 중 무시되지 않고 바뀐 것만 —
+# 없는 경로 · git 이 모르는 경로를 commit 에 넘기면 전체가 실패하므로 걸러서 넘긴다. 다른 태스크의 notes.md 는 섞지 않는다.
+# .handoff/<ID> 는 manifest.md 가 있거나 (pack 이 끝남) 이미 추적 중일 때만 (unpack 이 지운 것) — 검사에서 멈춘 pack 의
+# 기록 (세션들이 써 둔 pause/) 이 정기 커밋에 딸려 올라가지 않게
 cmd_commit() {
   [[ $# -ge 1 ]] || usage
   local id=$1 message=""
@@ -2072,9 +2087,13 @@ cmd_commit() {
   require_root
   [[ -n "${message}" ]] || message="${id} 기록"
 
-  local candidate paths=()
+  local candidate paths=() candidates=("tasks/${id}" "archive/${id}" "tasks/INDEX.md" ".decide/log")
 
-  for candidate in "tasks/${id}" "archive/${id}" "tasks/INDEX.md" ".decide/log"; do
+  if [[ -f "${ROOT}/.handoff/${id}/manifest.md" || -n "$(git -C "${ROOT}" ls-files -- ".handoff/${id}" 2>/dev/null)" ]]; then
+    candidates+=(".handoff/${id}")
+  fi
+
+  for candidate in "${candidates[@]}"; do
     git -C "${ROOT}" check-ignore -q -- "${candidate}" 2>/dev/null && continue
     git_retry git -C "${ROOT}" add -A -- "${candidate}" 2>/dev/null || true
     git -C "${ROOT}" diff --cached --quiet -- "${candidate}" 2>/dev/null || paths+=("${candidate}")
@@ -2106,6 +2125,922 @@ cmd_commit() {
   log "⬆️  push 완료 (원격 변경을 합친 뒤)"
 }
 
+# ---------------------------------------------------------------- handoff (다른 장비로 옮겨 이어가기)
+#
+# pack 은 태스크를 기록 (워크스페이스 repo 의 .handoff/<ID>/) 과 코드 (코드 repo 원격의 refs/handoff/<ID>/<디렉토리> —
+# 커밋 안 한 변경을 HEAD 위에 얹은 임시 커밋) 로 싣고, unpack 은 어느 장비에서든 그것을 풀어 같은 HEAD · 같은 커밋 안 한 변경 ·
+# 같은 기록으로 세운다. 절차와 manifest 형식은 references/handoff.md. 대화 기록 · .local/ 내용 · 큰 파일은 싣지 않는다.
+
+HANDOFF_FORMAT=1
+HANDOFF_LARGE_BYTES=1048576   # 이보다 큰 추가 · 변경 파일은 임시 커밋에서 뺀다 (--include-large 로 포함)
+HANDOFF_RECORD_BYTES=262144   # 실어 가는 기록 md 한 파일의 상한
+HANDOFF_SEP=$'\037'           # 줄 안 필드 구분 (경로 · 내용에 나오지 않는 제어 문자)
+HANDOFF_STAGE=""              # pack 이 기록을 모으는 저장소 밖 임시 폴더 (끝나면 EXIT 트랩이 지운다)
+# 내장 비밀 값 꼴 (gitleaks 가 없을 때) — AWS 키 · GitHub 토큰 · Slack 토큰 · Anthropic/OpenAI 키 · 개인키 머리 · JWT · scheme://user:pass@
+HANDOFF_SECRET_RE='(AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|xox[abposr]-[A-Za-z0-9-]{10,}|(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{32,}|-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|[A-Za-z][A-Za-z0-9+.-]*://[^/[:space:]:@]+:[^/[:space:]@]+@'
+# password · secret · token · api key 뒤에 = 또는 : 와 8자 이상 값 (대소문자 무시)
+HANDOFF_SECRET_KV_RE="(password|passwd|secret|token|api[_-]?key)[\"']?[[:space:]]*[:=][[:space:]]*[\"']?[^[:space:]\"']{8,}"
+
+# 이 플러그인의 버전 (plugin.json 의 "version"). 못 읽으면 빈 출력
+plugin_version() {
+  sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "${SCRIPT_DIR}/../../../.claude-plugin/plugin.json" 2>/dev/null | head -n 1
+}
+
+# 버전 <왼쪽> 이 <오른쪽> 보다 높으면 0 (점으로 나눈 숫자를 앞에서부터 비교, 숫자가 아닌 자리는 0)
+version_greater() {
+  local left_rest=$1 right_rest=$2 left_part right_part
+
+  while [[ -n "${left_rest}${right_rest}" ]]; do
+    left_part="${left_rest%%.*}"
+    right_part="${right_rest%%.*}"
+    if [[ "${left_rest}" == *.* ]]; then left_rest="${left_rest#*.}"; else left_rest=""; fi
+    if [[ "${right_rest}" == *.* ]]; then right_rest="${right_rest#*.}"; else right_rest=""; fi
+    [[ "${left_part}" =~ ^[0-9]+$ ]] || left_part=0
+    [[ "${right_part}" =~ ^[0-9]+$ ]] || right_part=0
+    [[ $((10#${left_part})) -gt $((10#${right_part})) ]] && return 0
+    [[ $((10#${left_part})) -lt $((10#${right_part})) ]] && return 1
+  done
+
+  return 1
+}
+
+# 파일 안의 <from> 을 모두 <to> 로 글자 그대로 바꾼다 (텍스트 파일만). 앞에서부터 잘라 붙여 바꾼 결과를 다시 훑지 않는다 —
+# ${var//a/b} 는 bash 3.2 에서 따옴표가 결과에 남고 5.2 에서는 & 가 찾은 글로 바뀐다
+replace_in_file() {
+  local file=$1 from=$2 to=$3 content out=""
+
+  [[ -f "${file}" && ! -L "${file}" ]] || return 0
+  grep -qIF -- "${from}" "${file}" 2>/dev/null || return 0
+
+  content="$(cat -- "${file}"; printf x)"
+  content="${content%x}"
+  while [[ "${content}" == *"${from}"* ]]; do
+    out="${out}${content%%"${from}"*}${to}"
+    content="${content#*"${from}"}"
+  done
+  printf '%s' "${out}${content}" > "${file}"
+}
+
+# 파일 크기 (바이트)
+file_bytes() {
+  wc -c < "$1" | tr -d ' '
+}
+
+# 사람이 읽는 크기 (KB 단위, 1KB 미만은 바이트)
+human_bytes() {
+  if [[ "$1" -lt 1024 ]]; then
+    printf '%sB\n' "$1"
+    return 0
+  fi
+
+  printf '%sKB\n' "$(( $1 / 1024 ))"
+}
+
+# gitleaks 로 본 결과를 '<파일>:<줄>' 로 한 줄씩. gitleaks 가 없거나 실패하면 1 (호출 쪽이 내장 꼴로 본다).
+# 값은 받지 않는다 (--redact, 보고는 파일 · 줄만 담는 틀)
+handoff_gitleaks() {
+  local rc=0
+
+  command -v gitleaks >/dev/null 2>&1 || return 1
+  printf '{{ range . }}{{ .File }}:{{ .StartLine }}\n{{ end }}' > "${HANDOFF_STAGE}/gitleaks.tpl"
+  rm -f -- "${HANDOFF_STAGE}/gitleaks.out"
+  gitleaks "$@" --no-banner --redact --exit-code 3 --log-level error --report-format template \
+    --report-template "${HANDOFF_STAGE}/gitleaks.tpl" --report-path "${HANDOFF_STAGE}/gitleaks.out" >/dev/null 2>&1 || rc=$?
+  [[ "${rc}" -eq 0 || "${rc}" -eq 3 ]] || return 1
+  cat -- "${HANDOFF_STAGE}/gitleaks.out" 2>/dev/null || true
+}
+
+# 파일 하나에서 내장 비밀 값 꼴이 든 줄 번호를 한 줄씩 (값은 내지 않는다)
+builtin_secret_lines() {
+  {
+    grep -nIE -e "${HANDOFF_SECRET_RE}" -- "$1" 2>/dev/null || true
+    grep -niIE -e "${HANDOFF_SECRET_KV_RE}" -- "$1" 2>/dev/null || true
+  } | cut -d: -f1 | sort -un
+}
+
+# 폴더 아래 파일에서 비밀 값 꼴이 든 곳을 '<폴더 기준 경로>:<줄>' 로 한 줄씩
+handoff_dir_secrets() {
+  local dir=$1 found item file line
+
+  if found="$(handoff_gitleaks dir "${dir}")"; then
+    while IFS= read -r item; do
+      [[ "${item}" == "${dir}/"* ]] && printf '%s\n' "${item#"${dir}/"}"
+    done <<< "${found}"
+    return 0
+  fi
+
+  while IFS= read -r file; do
+    for line in $(builtin_secret_lines "${file}"); do
+      printf '%s:%s\n' "${file#"${dir}/"}" "${line}"
+    done
+  done < <(find "${dir}" -type f)
+}
+
+# 임시 커밋이 base 에 더한 줄을 '<경로>␟<새 파일의 줄>␟<내용>' 으로 한 줄씩
+handoff_added_lines() {
+  local wt=$1 base=$2 snap=$3
+
+  git -C "${wt}" -c core.quotePath=false diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ -U0 "${base}" "${snap}" \
+    | awk -v sep="${HANDOFF_SEP}" '
+        /^diff --git / { header = 1; next }
+        header && /^\+\+\+ / { path = substr($0, 7); next }
+        header && /^@@ / { header = 0 }
+        /^@@ / { split($3, range, ","); line = substr(range[1], 2) + 0; next }
+        !header && /^\+/ { print path sep line sep substr($0, 2); line++ }
+      '
+}
+
+# 임시 커밋이 HEAD 에 더한 줄에서 비밀 값 꼴이 나온 곳을 '<경로>:<줄>' 로 한 줄씩
+handoff_commit_secrets() {
+  local wt=$1 base=$2 snap=$3 found added prefix
+
+  if found="$(handoff_gitleaks git --log-opts="${base}..${snap}" "${wt}")"; then
+    { grep . <<< "${found}" || true; } | sort -u
+    return 0
+  fi
+
+  added="$(handoff_added_lines "${wt}" "${base}" "${snap}")"
+  [[ -n "${added}" ]] || return 0
+  prefix="^[^${HANDOFF_SEP}]*${HANDOFF_SEP}[0-9]+${HANDOFF_SEP}.*"
+  {
+    grep -E -e "${prefix}(${HANDOFF_SECRET_RE})" <<< "${added}" || true
+    grep -iE -e "${prefix}(${HANDOFF_SECRET_KV_RE})" <<< "${added}" || true
+  } | awk -F "${HANDOFF_SEP}" '{ print $1 ":" $2 }' | sort -u
+}
+
+# 진행 중인 git 작업 (merge · rebase · cherry-pick · revert) 이 있으면 0
+git_in_progress() {
+  local marker
+
+  for marker in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD; do
+    [[ -e "$(git -C "$1" rev-parse --path-format=absolute --git-path "${marker}")" ]] && return 0
+  done
+
+  return 1
+}
+
+# HEAD 가 어느 원격 추적 브랜치에라도 들어 있으면 0
+head_on_remote() {
+  git -C "$1" branch -r --contains HEAD 2>/dev/null | grep -q .
+}
+
+# 폴더의 실제 경로 (심링크를 푼 것)
+physical_dir() {
+  (cd "$1" 2>/dev/null && pwd -P)
+}
+
+# 이 태스크 아래의 모든 worktree 실제 경로를 한 줄씩 — .bares 의 repo 가 아는 worktree (태스크 폴더 아래 어디든, 격리용 포함) 와
+# 태스크 폴더 바로 아래의 .git 파일이 있는 폴더 (.bares 밖 repo 의 worktree)
+handoff_task_worktrees() {
+  local task_dir=$1 physical bare line sub
+
+  physical="$(physical_dir "${task_dir}")"
+  {
+    for bare in "${ROOT}"/.bares/*.git; do
+      [[ -d "${bare}" ]] || continue
+      while IFS= read -r line; do
+        [[ "${line}" == "worktree "* ]] || continue
+        line="$(physical_dir "${line#worktree }")" || continue
+        [[ "${line}/" == "${physical}/"* ]] && printf '%s\n' "${line}"
+      done < <(git -C "${bare}" worktree list --porcelain 2>/dev/null)
+    done
+    for sub in "${task_dir}"/*/; do
+      [[ -f "${sub}.git" ]] && physical_dir "${sub}"
+    done
+  } | sort -u
+}
+
+# worktree 가 new 로 다시 세울 수 있는 자동 대상이면 0 — .bares 에 등록된 repo 의 worktree 이고 태스크 폴더 바로 아래에 repo 이름으로 있음
+handoff_is_auto() {
+  local path=$1 rel=$2 common repo
+
+  common="$(git -C "${path}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  repo="$(basename "${common}" .git)"
+  [[ "${rel}" == "${repo}" ]] || return 1
+  [[ "$(physical_dir "${common}")" == "$(physical_dir "$(bare_path "${repo}")")" ]]
+}
+
+# worktree 의 index 를 <index> 로 복사하고 거기에 작업 폴더 전체를 담는다 (gitignore 를 따름, 추적 안 된 파일 포함).
+# 진짜 index · HEAD · 작업 폴더는 건드리지 않는다
+handoff_stage_index() {
+  local wt=$1 index=$2 real
+
+  real="$(git -C "${wt}" rev-parse --path-format=absolute --git-path index)"
+  if [[ -f "${real}" ]]; then
+    cp -- "${real}" "${index}"
+  else
+    rm -f -- "${index}"
+    GIT_INDEX_FILE="${index}" git -C "${wt}" read-tree HEAD || return 1
+  fi
+  GIT_INDEX_FILE="${index}" git -C "${wt}" add -A
+}
+
+# 작업 폴더가 커밋 <commit> 의 트리와 같으면 0 (무시된 파일은 보지 않는다). 확인용 임시 index 만 쓴다
+worktree_matches() {
+  local wt=$1 commit=$2 index=$3
+
+  rm -f -- "${index}"
+  GIT_INDEX_FILE="${index}" git -C "${wt}" read-tree "${commit}" || return 1
+  GIT_INDEX_FILE="${index}" git -C "${wt}" diff --quiet --no-ext-diff 2>/dev/null || return 1
+  [[ -z "$(GIT_INDEX_FILE="${index}" git -C "${wt}" ls-files --others --exclude-standard)" ]]
+}
+
+# 커밋 안 한 변경을 HEAD 위의 임시 커밋 하나로 만들어 해시를 낸다 (HEAD 와 트리가 같으면 빈 출력). HEAD · index · 작업 폴더는
+# 건드리지 않는다. 뺀 경로 (큰 파일 · --exclude · submodule) 는 HEAD 상태로 되돌리고 '<종류>␟<경로>␟<설명>' 으로 <excluded> 파일에 적는다.
+# 인자: worktree 임시index excluded파일 큰파일포함(0|1) 뺄경로들(줄마다 하나, 이 worktree 기준)
+handoff_snapshot() {
+  local wt=$1 index=$2 excluded=$3 include_large=$4 exclude_paths=$5
+  local meta path src_mode dst_mode src_sha dst_sha status size ex tree resets=()
+
+  : > "${excluded}"
+  handoff_stage_index "${wt}" "${index}" || return 1
+
+  while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+    read -r src_mode dst_mode src_sha dst_sha status <<< "${meta#:}"
+
+    if [[ "${src_mode}" == "160000" || "${dst_mode}" == "160000" ]]; then
+      resets+=(":(literal)${path}")
+      printf 'submodule%s%s%s포인터 변경\n' "${HANDOFF_SEP}" "${path}" "${HANDOFF_SEP}" >> "${excluded}"
+      continue
+    fi
+
+    while IFS= read -r ex; do
+      [[ -n "${ex}" ]] || continue
+      if [[ "${path}" == "${ex}" || "${path}" == "${ex%/}/"* ]]; then
+        resets+=(":(literal)${path}")
+        printf 'exclude%s%s%s--exclude\n' "${HANDOFF_SEP}" "${path}" "${HANDOFF_SEP}" >> "${excluded}"
+        continue 2
+      fi
+    done <<< "${exclude_paths}"
+
+    [[ "${status}" == "D" || "${include_large}" -eq 1 ]] && continue
+    size="$(git -C "${wt}" cat-file -s "${dst_sha}")"
+    if [[ "${size}" -gt "${HANDOFF_LARGE_BYTES}" ]]; then
+      resets+=(":(literal)${path}")
+      printf 'large%s%s%s%s\n' "${HANDOFF_SEP}" "${path}" "${HANDOFF_SEP}" "$(human_bytes "${size}")" >> "${excluded}"
+    fi
+  done < <(GIT_INDEX_FILE="${index}" git -C "${wt}" diff --cached --raw -z --no-renames HEAD)
+
+  if [[ ${#resets[@]} -gt 0 ]]; then
+    GIT_INDEX_FILE="${index}" git -C "${wt}" reset -q HEAD -- "${resets[@]}" || return 1
+  fi
+
+  # submodule 안에서 고친 것은 add -A 가 담지 못한다 — 실려 가지 않는다고 적는다
+  while IFS=$'\t' read -r meta path; do
+    [[ "${meta}" == 160000* && -n "$(git -C "${wt}/${path}" status --porcelain 2>/dev/null)" ]] || continue
+    printf 'submodule%s%s%s안의 변경\n' "${HANDOFF_SEP}" "${path}" "${HANDOFF_SEP}" >> "${excluded}"
+  done < <(git -C "${wt}" ls-files -s)
+
+  tree="$(GIT_INDEX_FILE="${index}" git -C "${wt}" write-tree)" || return 1
+  [[ "${tree}" != "$(git -C "${wt}" rev-parse 'HEAD^{tree}')" ]] || return 0
+
+  # 서명 · 훅 없이, 이름은 고정 — 옮기기 전용 커밋이라 누구 이름인지가 뜻이 없고, 서명 확인 창으로 멈추지 않게
+  GIT_AUTHOR_NAME=taskspace-handoff GIT_AUTHOR_EMAIL=handoff@taskspace.invalid \
+    GIT_COMMITTER_NAME=taskspace-handoff GIT_COMMITTER_EMAIL=handoff@taskspace.invalid \
+    git -C "${wt}" commit-tree --no-gpg-sign -p HEAD -m "taskspace handoff: 커밋 안 한 변경 (옮기기 전용 임시 커밋)" "${tree}"
+}
+
+# <src> 아래 기록 (*.md, HANDOFF_RECORD_BYTES 이하) 을 <dst> 로 복사한다. 싣지 않은 것은 '<이름>␟<크기>' 로 <skipped> 파일에 적는다.
+# 앞선 unpack 이 풀어 놓은 handoff-*/ 폴더는 건너뛴다
+handoff_collect_records() {
+  local src=$1 dst=$2 label=$3 skipped=$4 file rel size
+
+  [[ -d "${src}" ]] || return 0
+
+  while IFS= read -r file; do
+    rel="${file#"${src}/"}"
+    size="$(file_bytes "${file}")"
+
+    if [[ "${file}" != *.md || "${size}" -gt "${HANDOFF_RECORD_BYTES}" ]]; then
+      printf '%s/%s%s%s\n' "${label}" "${rel}" "${HANDOFF_SEP}" "$(human_bytes "${size}")" >> "${skipped}"
+      continue
+    fi
+
+    mkdir -p "$(dirname "${dst}/${rel}")"
+    cp -p -- "${file}" "${dst}/${rel}"
+  done < <(find "${src}" -type d -name 'handoff-*' -prune -o -type f -print)
+}
+
+# .local/<repo>/ 를 걸어 내려가며, worktree 에서 심링크 대신 실파일 · 실폴더로 둔 gitignore 경로 (태스크 전용 값) 를 한 줄씩.
+# link_tree 와 같은 길로 걷는다 — 양쪽이 실폴더면 안으로 내려간다
+task_local_files() {
+  local local_dir=$1 wt=$2 rel=$3 dir entry base path
+
+  dir="${local_dir}${rel:+/${rel}}"
+  for entry in "${dir}"/* "${dir}"/.[!.]* "${dir}"/..?*; do
+    [[ -e "${entry}" || -L "${entry}" ]] || continue
+    base="$(basename "${entry}")"
+    [[ "${base}" == ".DS_Store" ]] && continue
+    path="${rel:+${rel}/}${base}"
+    [[ -L "${wt}/${path}" || ! -e "${wt}/${path}" ]] && continue
+
+    if [[ ! -L "${entry}" && -d "${entry}" && -d "${wt}/${path}" ]]; then
+      task_local_files "${local_dir}" "${wt}" "${path}"
+      continue
+    fi
+
+    git -C "${wt}" check-ignore -q -- "${path}" 2>/dev/null && printf '%s\n' "${path}"
+  done
+}
+
+cmd_handoff() {
+  [[ $# -ge 1 ]] || usage
+
+  local sub=$1
+  shift
+
+  case "${sub}" in
+    pack)   handoff_pack "$@" ;;
+    unpack) handoff_unpack "$@" ;;
+    -h|--help|help) usage ;;
+    *) die 1 "handoff: 알 수 없는 하위 명령 '${sub}' (pack · unpack)" ;;
+  esac
+}
+
+# 떠나는 장비. 순서 고정: 로컬 검사 전부 → 원격 쓰기 → 워크스페이스 커밋 → 로컬 정리.
+# 검사에서 멈추면 원격 · 워크스페이스 repo · 작업 폴더 어디에도 쓰지 않았다
+handoff_pack() {
+  local id="" main="" dry_run=0 allow_secrets=0 include_large=0 skips="" excludes=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --main)          [[ $# -ge 2 ]] || die 1 "--main 에 값이 없습니다"; main=$2; shift 2 ;;
+      --skip)          [[ $# -ge 2 ]] || die 1 "--skip 에 값이 없습니다"; skips="${skips}${2%/}"$'\n'; shift 2 ;;
+      --exclude)       [[ $# -ge 2 && "$2" == *:?* ]] || die 1 "--exclude 는 <디렉토리>:<경로> 꼴입니다"; excludes="${excludes}$2"$'\n'; shift 2 ;;
+      --include-large) include_large=1; shift ;;
+      --allow-secrets) allow_secrets=1; shift ;;
+      --dry-run)       dry_run=1; shift ;;
+      -h|--help)       usage ;;
+      --*)             die 1 "알 수 없는 옵션: $1" ;;
+      *)               [[ -z "${id}" ]] || die 1 "TASK-ID 는 하나만 줍니다: $1"; id=$1; shift ;;
+    esac
+  done
+
+  [[ -n "${id}" ]] || usage
+  validate_id "${id}"
+  [[ -n "${main}" ]] || die 1 "--main <메인 세션 이름> 이 필요합니다 (그 세션의 멈춘 지점 기록이 .handoff/${id}/pause/<이름>.md 에 있어야 합니다)"
+  [[ "${main}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die 1 "--main 세션 이름 형식 오류: '${main}'"
+  require_root
+
+  local task_dir="${ROOT}/tasks/${id}" handoff_dir="${ROOT}/.handoff/${id}" packed_at host blocks=0
+
+  [[ -d "${task_dir}" ]] || die 1 "진행 중인 태스크가 아닙니다: ${task_dir}"
+
+  packed_at="$(date '+%Y-%m-%d %H:%M:%S')"
+  host="$(hostname -s 2>/dev/null || hostname)"
+
+  HANDOFF_STAGE="$(mktemp -d)" || die 1 "임시 폴더를 만들지 못했습니다 (mktemp)"
+  HANDOFF_STAGE="$(physical_dir "${HANDOFF_STAGE}")"
+  trap '[[ -n "${HANDOFF_STAGE}" ]] && rm -rf -- "${HANDOFF_STAGE}"' EXIT
+  mkdir -p "${HANDOFF_STAGE}/prompts"
+
+  log "🔎 [1/4] 로컬 검사$([[ "${dry_run}" -eq 1 ]] && printf ' (--dry-run — 아무것도 바꾸지 않음)')"
+
+  # 워크스페이스 repo — 먼저 원격과 합친다 (dry-run 은 가져오기만)
+  if ! git -C "${ROOT}" rev-parse -q --verify '@{u}' >/dev/null 2>&1; then
+    log "⛔ [workspace] 워크스페이스 repo 에 upstream (원격 추적 브랜치) 이 없어 기록을 다른 장비로 보낼 수 없습니다"
+    blocks=$((blocks + 1))
+  elif [[ "${dry_run}" -eq 1 ]]; then
+    git -C "${ROOT}" fetch -q || log "⚠️  [workspace] fetch 실패 — 이 장비가 아는 원격 상태로 봅니다"
+  else
+    ( commit_integrate_remote ) || die 6 "워크스페이스 repo 를 원격과 합치지 못해 멈췄습니다 — 아무것도 올리지 않았습니다"
+  fi
+
+  if [[ -f "${handoff_dir}/manifest.md" ]] || git -C "${ROOT}" cat-file -e "@{u}:./.handoff/${id}/manifest.md" 2>/dev/null; then
+    log "⛔ [packed] .handoff/${id}/manifest.md 가 이미 있습니다 — 받지 않은 이전 pack. 이 장비에서 계속하려면 handoff unpack ${id}"
+    blocks=$((blocks + 1))
+  fi
+
+  local item
+
+  if [[ ! -f "${handoff_dir}/pause/${main}.md" ]]; then
+    log "⛔ [pause] 메인 세션의 멈춘 지점 기록이 없습니다: .handoff/${id}/pause/${main}.md — 세션들이 기록을 먼저 씁니다"
+    blocks=$((blocks + 1))
+  fi
+
+  if [[ -d "${handoff_dir}/pause" ]]; then
+    while IFS= read -r item; do
+      [[ -n "${item}" ]] || continue
+      log "⛔ [secret] .handoff/${id}/pause/${item} — 비밀 값 꼴. 값 대신 위치를 적게 고친 뒤 다시"
+      blocks=$((blocks + 1))
+    done <<< "$(handoff_dir_secrets "${handoff_dir}/pause")"
+  fi
+
+  # worktree 마다 — 자동 대상은 검사하고 임시 커밋을 만든다, 나머지는 깨끗한지만 본다
+  local path rel br head url upstream snap secrets kind name detail value auto_count=0 change_count
+  local a_rel=() a_path=() a_br=() a_head=() a_url=() a_up=() a_snap=() a_ahead=() a_onremote=() a_changes=()
+  local m_lines=() not_carried=() local_lines=() task_files=() seen_skips=""
+
+  while IFS= read -r path <&3; do
+    rel="${path#"$(physical_dir "${task_dir}")/"}"
+
+    if ! handoff_is_auto "${path}" "${rel}"; then
+      url="$(git -C "${path}" remote get-url origin 2>/dev/null || printf -- '-')"
+      br="$(git -C "${path}" symbolic-ref --short -q HEAD || printf -- '-')"
+      head="$(git -C "${path}" rev-parse HEAD 2>/dev/null || printf -- '-')"
+      if grep -qxF -- "${rel}" <<< "${skips}"; then
+        seen_skips="${seen_skips}${rel}"$'\n'
+        m_lines+=("dir=${rel} url=${url} branch=${br} head=${head} state=skipped")
+        log "ℹ️  [${rel}] --skip — 싣지 않음 (커밋 안 한 변경 · 원격에 없는 커밋은 이 장비에만 남는다)"
+      elif [[ -n "$(git -C "${path}" status --porcelain 2>/dev/null)" ]] || ! head_on_remote "${path}"; then
+        log "⛔ [manual] [${rel}] 자동으로 다시 세우지 못하는 worktree 인데 커밋 안 한 변경이나 원격에 없는 커밋이 있습니다 — 커밋 · push 하거나 --skip ${rel}"
+        blocks=$((blocks + 1))
+      else
+        m_lines+=("dir=${rel} url=${url} branch=${br} head=${head} state=clean")
+      fi
+      continue
+    fi
+
+    if git_in_progress "${path}"; then
+      log "⛔ [in-progress] [${rel}] 진행 중인 git 작업 (merge · rebase · cherry-pick · revert) — 끝내거나 취소한 뒤 다시"
+      blocks=$((blocks + 1))
+      continue
+    fi
+
+    if ! br="$(git -C "${path}" symbolic-ref --short -q HEAD)"; then
+      log "⛔ [detached] [${rel}] HEAD 가 브랜치에 붙어 있지 않습니다 — 브랜치로 돌아간 뒤 다시"
+      blocks=$((blocks + 1))
+      continue
+    fi
+
+    if [[ "${dry_run}" -eq 0 ]] && ! git -C "${path}" fetch -q origin; then
+      log "⚠️  [${rel}] fetch 실패 — 이 장비가 아는 원격 상태로 판단합니다"
+    fi
+
+    head="$(git -C "${path}" rev-parse HEAD)"
+    url="$(git -C "${path}" remote get-url origin)"
+    upstream=no
+    git -C "${path}" rev-parse -q --verify '@{u}' >/dev/null 2>&1 && upstream=yes
+
+    if ! snap="$(handoff_snapshot "${path}" "${HANDOFF_STAGE}/index-${auto_count}" "${HANDOFF_STAGE}/excluded-${auto_count}" "${include_large}" \
+      "$(awk -v prefix="${rel}:" 'index($0, prefix) == 1 { print substr($0, length(prefix) + 1) }' <<< "${excludes}")")"; then
+      log "⛔ [snapshot] [${rel}] 임시 커밋을 만들지 못했습니다 (위 git 오류)"
+      blocks=$((blocks + 1))
+      continue
+    fi
+
+    while IFS="${HANDOFF_SEP}" read -r kind name detail; do
+      [[ -n "${kind}" ]] && not_carried+=("${kind} ${rel}/${name} ${detail}")
+    done < "${HANDOFF_STAGE}/excluded-${auto_count}"
+
+    change_count=0
+    if [[ -n "${snap}" ]]; then
+      change_count="$(git -C "${path}" diff --name-only "${head}" "${snap}" | grep -c . || true)"
+      secrets="$(handoff_commit_secrets "${path}" "${head}" "${snap}")"
+      if [[ -n "${secrets}" && "${allow_secrets}" -eq 0 ]]; then
+        while IFS= read -r item; do
+          log "⛔ [secret] [${rel}] ${item} — 커밋 안 한 변경에 비밀 값 꼴. --exclude ${rel}:<경로> 로 빼거나, 사용자가 확인했으면 --allow-secrets"
+          blocks=$((blocks + 1))
+        done <<< "${secrets}"
+      fi
+    fi
+
+    for value in "${rel}" "${br}" "${url}"; do
+      [[ "${value}" != *[[:space:]]* ]] || die 1 "[${rel}] 디렉토리 · 브랜치 · 원격 URL 에 공백이 있어 manifest 에 적을 수 없습니다: '${value}'"
+    done
+
+    a_rel+=("${rel}")
+    a_path+=("${path}")
+    a_br+=("${br}")
+    a_head+=("${head}")
+    a_url+=("${url}")
+    a_up+=("${upstream}")
+    a_snap+=("${snap:--}")
+    a_ahead+=("$(git -C "${path}" rev-list --count HEAD --not --remotes=origin)")
+    a_onremote+=("$(head_on_remote "${path}" && printf yes || printf no)")
+    a_changes+=("${change_count}")
+    auto_count=$((auto_count + 1))
+  done 3< <(handoff_task_worktrees "${task_dir}")
+
+  # 인자 확인 — 없는 디렉토리를 준 것은 오타다
+  while IFS= read -r item; do
+    [[ -z "${item}" ]] || grep -qxF -- "${item}" <<< "${seen_skips}" \
+      || die 1 "--skip ${item}: 자동으로 다시 세우지 못하는 worktree 가 아닙니다 (자동 대상은 뺄 수 없습니다)"
+  done <<< "${skips}"
+  while IFS= read -r item; do
+    [[ -z "${item}" ]] || printf '%s\n' ${a_rel[@]+"${a_rel[@]}"} | grep -qxF -- "${item%%:*}" \
+      || die 1 "--exclude ${item}: '${item%%:*}' 는 자동 대상 worktree 가 아닙니다"
+  done <<< "${excludes}"
+
+  # 실을 기록을 저장소 밖 임시 폴더에 모은다
+  local i skipped_file="${HANDOFF_STAGE}/records-skipped" record secret_file secret_lines
+  : > "${skipped_file}"
+  for ((i = 0; i < auto_count; i++)); do
+    handoff_collect_records "${a_path[i]}/.prompts" "${HANDOFF_STAGE}/prompts/${a_rel[i]}" "${a_rel[i]}" "${skipped_file}"
+  done
+  handoff_collect_records "${task_dir}/.prompts" "${HANDOFF_STAGE}/prompts/_task" "_task" "${skipped_file}"
+  while IFS="${HANDOFF_SEP}" read -r name detail; do
+    [[ -n "${name}" ]] && not_carried+=("record ${name} ${detail}")
+  done < "${skipped_file}"
+
+  # 비밀 값 꼴이 있는 기록 파일은 그 파일만 뺀다
+  secrets="$(handoff_dir_secrets "${HANDOFF_STAGE}/prompts")"
+  while IFS= read -r secret_file; do
+    [[ -n "${secret_file}" ]] || continue
+    secret_lines="$(awk -v prefix="${secret_file}:" 'index($0, prefix) == 1 { print substr($0, length(prefix) + 1) }' <<< "${secrets}" | paste -sd, -)"
+    rm -f -- "${HANDOFF_STAGE}/prompts/${secret_file}"
+    not_carried+=("secret ${secret_file} 줄${secret_lines}")
+    log "⚠️  [secret] 기록 ${secret_file} (줄 ${secret_lines}) 에 비밀 값 꼴 — 이 파일은 싣지 않습니다"
+  done < <(cut -d: -f1 <<< "${secrets}" | sort -u)
+
+  # .local/<repo>/ 에 있는 이름과 태스크 전용 실파일 (내용은 싣지 않는다)
+  local entry
+  for ((i = 0; i < auto_count; i++)); do
+    for entry in "${ROOT}/.local/${a_rel[i]}"/* "${ROOT}/.local/${a_rel[i]}"/.[!.]* "${ROOT}/.local/${a_rel[i]}"/..?*; do
+      [[ -e "${entry}" || -L "${entry}" ]] || continue
+      [[ "$(basename "${entry}")" == ".DS_Store" ]] && continue
+      local_lines+=("${a_rel[i]}/$(basename "${entry}")")
+    done
+    [[ -d "${ROOT}/.local/${a_rel[i]}" ]] || continue
+    while IFS= read -r item; do
+      [[ -n "${item}" ]] && task_files+=("${a_rel[i]}/${item}")
+    done < <(task_local_files "${ROOT}/.local/${a_rel[i]}" "${a_path[i]}" "")
+  done
+
+  # 할 일 출력 (dry-run 은 여기서 끝)
+  for ((i = 0; i < auto_count; i++)); do
+    log "📦 [${a_rel[i]}] ${a_br[i]} @ ${a_head[i]:0:12} · 원격에 없는 커밋 ${a_ahead[i]}개 · 임시 커밋에 담을 변경 ${a_changes[i]}개 파일"
+    while IFS= read -r item; do
+      [[ -n "${item}" ]] && log "     추적 안 된 파일: ${item} ($(human_bytes "$(file_bytes "${a_path[i]}/${item}")"))"
+    done < <(git -C "${a_path[i]}" ls-files --others --exclude-standard)
+  done
+  for item in ${m_lines[@]+"${m_lines[@]}"}; do
+    log "📎 자동 복원 안 됨 (manifest 에 적기만): ${item}"
+  done
+  while IFS= read -r record; do
+    [[ -n "${record}" ]] && log "📝 실을 기록: ${record}"
+  done < <(cd "${HANDOFF_STAGE}" && find prompts -type f | sort; cd "${handoff_dir}" 2>/dev/null && find pause -type f -name '*.md' | sort)
+  for item in ${not_carried[@]+"${not_carried[@]}"}; do
+    log "🚫 안 실음: ${item}"
+  done
+
+  if [[ "${blocks}" -gt 0 ]]; then
+    die 6 "멈춤 ${blocks}건 — 원격 · 워크스페이스 repo · 작업 폴더 어디에도 쓰지 않았습니다"
+  fi
+
+  if [[ "${dry_run}" -eq 1 ]]; then
+    log "✅ --dry-run: 검사 통과. 위 내용을 싣습니다 (실제로 하려면 --dry-run 을 빼고 다시)"
+    return 0
+  fi
+
+  # 2. 원격 쓰기 — 임시 커밋, 또는 원격에 없는 HEAD 를 옮기기 전용 ref 에 (태스크 브랜치는 push 하지 않는다)
+  log "⬆️  [2/4] 원격 쓰기"
+  local a_ref=() target ref push_error remote_hash
+  for ((i = 0; i < auto_count; i++)); do
+    target="${a_snap[i]}"
+    [[ "${target}" != "-" ]] || target="${a_head[i]}"
+    if [[ "${a_snap[i]}" == "-" && "${a_onremote[i]}" == "yes" ]]; then
+      a_ref+=("-")
+      continue
+    fi
+
+    ref="refs/handoff/${id}/${a_rel[i]}"
+    git check-ref-format "${ref}" || die 1 "ref 이름으로 쓸 수 없습니다: ${ref}"
+    if ! push_error="$(git -C "${a_path[i]}" push -q origin "+${target}:${ref}" 2>&1)"; then
+      log "${push_error}"
+      die 6 "[${a_rel[i]}] ${ref} push 가 거절됐습니다 — 워크스페이스 repo 와 작업 폴더는 그대로입니다. 원인을 푼 뒤 다시 실행하세요"
+    fi
+    remote_hash="$(git -C "${a_path[i]}" ls-remote origin "${ref}" | awk -v ref="${ref}" '$2 == ref { print $1 }')"
+    [[ "${remote_hash}" == "${target}" ]] || die 6 "[${a_rel[i]}] 원격 ${ref} 가 올린 해시와 다릅니다 (${remote_hash:-없음} ≠ ${target})"
+    a_ref+=("${ref}")
+    log "⬆️  [${a_rel[i]}] ${ref} ← ${target:0:12}$([[ "${a_snap[i]}" != "-" ]] && printf ' (임시 커밋)')"
+  done
+
+  # 3. 워크스페이스 커밋 — prompts/ 를 바꿔 치우고 manifest 는 마지막에
+  log "📝 [3/4] 워크스페이스 커밋"
+  mkdir -p "${handoff_dir}"
+  rm -rf -- "${handoff_dir}/prompts"
+  mv -- "${HANDOFF_STAGE}/prompts" "${handoff_dir}/prompts"
+  {
+    printf '# %s 다른 장비로 옮긴 기록\n\n' "${id}"
+    printf '<!-- taskspace handoff pack 이 쓴 파일. 받는 장비의 handoff unpack 이 읽고 이 폴더를 지운다. 손으로 고치지 않는다 -->\n\n'
+    printf 'format: %s\n' "${HANDOFF_FORMAT}"
+    printf 'packed_at: %s\n' "${packed_at}"
+    printf 'host: %s\n' "${host}"
+    printf 'root: %s\n' "${ROOT}"
+    printf 'home: %s\n' "${HOME}"
+    printf 'taskspace_version: %s\n' "$(plugin_version)"
+    printf 'main_session: %s\n' "${main}"
+    [[ -z "${STATUSLINE_LINK_URL:-}" ]] || printf 'link_url: %s\n' "${STATUSLINE_LINK_URL}"
+    printf '\n## worktree (자동 복원)\n\n'
+    for ((i = 0; i < auto_count; i++)); do
+      printf 'worktree: dir=%s repo=%s url=%s branch=%s upstream=%s head=%s snapshot=%s ref=%s\n' \
+        "${a_rel[i]}" "${a_rel[i]}" "${a_url[i]}" "${a_br[i]}" "${a_up[i]}" "${a_head[i]}" "${a_snap[i]}" "${a_ref[i]}"
+    done
+    printf '\n## 자동 복원 안 됨 (원격에서 직접 세운다)\n\n'
+    for item in ${m_lines[@]+"${m_lines[@]}"}; do printf 'manual_worktree: %s\n' "${item}"; done
+    printf '\n## 안 실음\n\n'
+    for item in ${not_carried[@]+"${not_carried[@]}"}; do printf 'not_carried: %s\n' "${item}"; done
+    printf '\n## .local/ 에 있던 이름 (내용은 싣지 않음)\n\n'
+    for item in ${local_lines[@]+"${local_lines[@]}"}; do printf 'local_file: %s\n' "${item}"; done
+    printf '\n## 태스크 전용 실파일 (.local 심링크 대신 worktree 에 둔 gitignore 파일, 내용은 싣지 않음)\n\n'
+    for item in ${task_files[@]+"${task_files[@]}"}; do printf 'task_file: %s\n' "${item}"; done
+  } > "${handoff_dir}/manifest.md.tmp.$$"
+  mv -- "${handoff_dir}/manifest.md.tmp.$$" "${handoff_dir}/manifest.md"
+
+  if ! ( cmd_commit "${id}" -m "${id} 다른 장비로 옮김" ); then
+    die 1 "워크스페이스 커밋 · push 실패 — 코드는 원격 ref 에 올라갔고 작업 폴더는 그대로입니다. 원인을 푼 뒤 'commit ${id}' 로 올리세요 (작업 폴더 비우기는 handoff.md 「pack 이 커밋에서 멈췄을 때」)"
+  fi
+
+  # 4. 로컬 정리 — 임시 커밋을 만든 worktree 를 stash 로 비운다 (사본이 이 장비 stash 에 남는다. pop · drop 하지 않는다)
+  log "🧹 [4/4] 로컬 정리"
+  local rc=0 stash_error
+  for ((i = 0; i < auto_count; i++)); do
+    [[ "${a_snap[i]}" != "-" ]] || continue
+    if stash_error="$(git -C "${a_path[i]}" stash push -q -u -m "handoff ${id} ${packed_at}" 2>&1)"; then
+      log "🧹 [${a_rel[i]}] 작업 폴더를 비움 — 사본: git -C ${a_path[i]} stash list 의 'handoff ${id} ${packed_at}'"
+    else
+      log "${stash_error}"
+      log "⚠️  [${a_rel[i]}] stash 실패 — 작업 폴더에 변경이 남아 있습니다 (돌아와 unpack 하면 그 디렉토리에서 멈춥니다)"
+      rc=1
+    fi
+  done
+
+  log "✅ 옮길 준비 끝: worktree ${auto_count}개, 기록 .handoff/${id}/ (커밋 · push 함)"
+  [[ ${#not_carried[@]} -eq 0 ]] || log "🚫 안 실은 것 ${#not_carried[@]}건 — manifest 「안 실음」 (큰 파일 · 제외 경로는 이 장비 stash 에 있음)"
+  [[ ${#local_lines[@]} -eq 0 ]] || log "🔑 .local/ 에 있는 것 (도착 장비에서 직접 채움): ${local_lines[*]}"
+  [[ ${#task_files[@]} -eq 0 ]] || log "🔑 태스크 전용 실파일 (도착 장비에서 직접 채움): ${task_files[*]}"
+  log "➡️  도착 장비: 플러그인을 갱신 (taskspace $(plugin_version) 이상) 한 뒤 '${id} 옮겨 온 태스크 이어받아줘' — 이 장비의 세션은 닫습니다"
+  printf '%s\n' "${handoff_dir}"
+  return "${rc}"
+}
+
+# manifest 의 'key: value' 값 (첫 줄)
+manifest_value() {
+  local text=$1 key=$2 line
+
+  line="$(grep -m1 -- "^${key}: " <<< "${text}" || true)"
+  printf '%s\n' "${line#"${key}: "}"
+}
+
+# 'k=v k=v …' 줄에서 key 의 값
+field_value() {
+  local line=$1 key=$2 token
+
+  for token in ${line}; do
+    [[ "${token}" == "${key}="* ]] && { printf '%s\n' "${token#"${key}="}"; return 0; }
+  done
+}
+
+# 도착 장비 (떠났던 장비로 돌아온 경우도 같다). 자동 대상 worktree 를 모두 세운 뒤에만 기록을 풀고 .handoff/<ID> 를 지운다.
+# 다시 실행하면 이미 끝난 worktree 는 넘어간다
+handoff_unpack() {
+  local id="" dry_run=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run) dry_run=1; shift ;;
+      -h|--help) usage ;;
+      --*)       die 1 "알 수 없는 옵션: $1" ;;
+      *)         [[ -z "${id}" ]] || die 1 "TASK-ID 는 하나만 줍니다: $1"; id=$1; shift ;;
+    esac
+  done
+
+  [[ -n "${id}" ]] || usage
+  validate_id "${id}"
+  require_root
+
+  local task_dir="${ROOT}/tasks/${id}" handoff_dir="${ROOT}/.handoff/${id}" manifest_text format version mine
+
+  # 1. 워크스페이스 repo 를 원격과 합친다 (dry-run 은 가져오기만, manifest 는 원격 것도 본다)
+  git -C "${ROOT}" rev-parse -q --verify '@{u}' >/dev/null 2>&1 \
+    || die 6 "워크스페이스 repo 에 upstream (원격 추적 브랜치) 이 없어 옮긴 기록을 받을 수 없습니다"
+  if [[ "${dry_run}" -eq 1 ]]; then
+    git -C "${ROOT}" fetch -q || log "⚠️  [workspace] fetch 실패 — 이 장비가 아는 원격 상태로 봅니다"
+  else
+    ( commit_integrate_remote ) || die 6 "워크스페이스 repo 를 원격과 합치지 못해 멈췄습니다"
+  fi
+
+  if [[ -f "${handoff_dir}/manifest.md" ]]; then
+    manifest_text="$(cat -- "${handoff_dir}/manifest.md")"
+  elif [[ "${dry_run}" -eq 1 ]] && manifest_text="$(git -C "${ROOT}" show "@{u}:./.handoff/${id}/manifest.md" 2>/dev/null)"; then
+    log "ℹ️  manifest 는 원격에만 있습니다 (실제 실행 때 가져옵니다)"
+  else
+    die 6 "옮긴 기록이 없습니다: .handoff/${id}/manifest.md — 떠난 장비에서 handoff pack ${id} 를 마쳤는지 확인하세요"
+  fi
+
+  format="$(manifest_value "${manifest_text}" format)"
+  version="$(manifest_value "${manifest_text}" taskspace_version)"
+  mine="$(plugin_version)"
+  [[ "${format}" =~ ^[0-9]+$ && "${format}" -le "${HANDOFF_FORMAT}" ]] \
+    || die 6 "manifest 형식 ${format:-?} 를 이 버전 (${mine}) 이 읽지 못합니다 — 플러그인을 갱신한 뒤 다시"
+  if [[ -n "${version}" && -n "${mine}" ]] && version_greater "${version}" "${mine}"; then
+    die 6 "떠난 장비의 taskspace (${version}) 가 이 장비 (${mine}) 보다 새것입니다 — 플러그인을 갱신한 뒤 다시"
+  fi
+
+  local old_root old_home main link_url packed_at
+  old_root="$(manifest_value "${manifest_text}" root)"
+  old_home="$(manifest_value "${manifest_text}" home)"
+  main="$(manifest_value "${manifest_text}" main_session)"
+  link_url="$(manifest_value "${manifest_text}" link_url)"
+  packed_at="$(manifest_value "${manifest_text}" packed_at)"
+  log "📦 ${id} — $(manifest_value "${manifest_text}" host) 에서 ${packed_at} 에 옮긴 것"
+
+  # 2. 자동 대상 worktree 마다
+  local line dir repo url br upstream head snap ref bare wt target tip current state changes
+  local stopped=() done_lines=() refs=() check_index
+  check_index="$(mktemp "${TMPDIR:-/tmp}/taskspace-handoff-index.XXXXXX")" || die 1 "임시 파일을 만들지 못했습니다 (mktemp)"
+  rm -f -- "${check_index}"
+
+  while IFS= read -r line <&3; do
+    line="${line#worktree: }"
+    dir="$(field_value "${line}" dir)"
+    repo="$(field_value "${line}" repo)"
+    url="$(field_value "${line}" url)"
+    br="$(field_value "${line}" branch)"
+    upstream="$(field_value "${line}" upstream)"
+    head="$(field_value "${line}" head)"
+    snap="$(field_value "${line}" snapshot)"
+    ref="$(field_value "${line}" ref)"
+    bare="$(bare_path "${repo}")"
+    wt="${task_dir}/${dir}"
+    target="${snap}"
+    [[ "${target}" != "-" ]] || target="${head}"
+    [[ "${ref}" == "-" ]] || refs+=("${dir} ${ref}")
+
+    if [[ "${dry_run}" -eq 1 ]]; then
+      state="$([[ -d "${bare}" ]] && printf 'bare 있음' || printf 'bare 등록 (%s)' "${url}")"
+      if [[ ! -f "${wt}/.git" ]]; then
+        state="${state} · worktree 세움 (${br} @ ${head:0:12})"
+      elif [[ -n "$(git -C "${wt}" status --porcelain 2>/dev/null)" ]]; then
+        state="${state} · worktree 있음 — 커밋 안 한 변경이 있어 (이미 풀린 것이 아니면) 멈춤"
+      else
+        state="${state} · worktree 있음 (깨끗) — ${head:0:12} 로 맞춤"
+      fi
+      [[ "${snap}" == "-" ]] || state="${state} · 임시 커밋 ${snap:0:12} 을 커밋 안 한 변경으로 풂"
+      log "📋 [${dir}] ${state}"
+      continue
+    fi
+
+    if [[ ! -d "${bare}" ]]; then
+      add_specs "${url}=${repo}" || { stopped+=("${dir} — bare 를 등록하지 못함 (${url})"); continue; }
+    fi
+
+    if [[ "${ref}" != "-" ]]; then
+      if ! git -C "${bare}" fetch -q origin "${ref}"; then
+        stopped+=("${dir} — 원격에 ${ref} 가 없음 (떠난 장비의 pack 이 끝났는지 확인)")
+        continue
+      fi
+      if [[ "$(git -C "${bare}" rev-parse FETCH_HEAD)" != "${target}" ]]; then
+        stopped+=("${dir} — 원격 ${ref} 의 해시가 manifest 와 다름 (다른 pack 이 덮어씀?)")
+        continue
+      fi
+    fi
+    git -C "${bare}" fetch -q origin || log "⚠️  [${dir}] fetch 실패 — 이 장비가 아는 원격 상태로 진행"
+    if ! git -C "${bare}" cat-file -e "${head}^{commit}" 2>/dev/null; then
+      stopped+=("${dir} — HEAD 커밋 ${head:0:12} 이 이 장비 저장소에 없음")
+      continue
+    fi
+
+    state="있음"
+    if [[ ! -f "${wt}/.git" ]]; then
+      if git -C "${bare}" show-ref --verify --quiet "refs/heads/${br}"; then
+        tip="$(git -C "${bare}" rev-parse "refs/heads/${br}")"
+        if [[ "${tip}" != "${head}" ]]; then
+          if ! git -C "${bare}" merge-base --is-ancestor "${tip}" "${head}"; then
+            stopped+=("${dir} — 이 장비의 로컬 브랜치 ${br} 가 떠난 장비의 커밋과 갈라져 있음")
+            continue
+          fi
+          git -C "${bare}" branch -f -- "${br}" "${head}" >/dev/null \
+            || { stopped+=("${dir} — 로컬 브랜치 ${br} 를 옮기지 못함"); continue; }
+        fi
+      else
+        git -C "${bare}" branch -- "${br}" "${head}"
+      fi
+
+      ( cmd_new "${id}" "${repo}=${br}" ) >/dev/null || true
+      [[ -f "${wt}/.git" ]] || { stopped+=("${dir} — worktree 를 세우지 못함 (위 new 로그)"); continue; }
+      if [[ "${upstream}" == "yes" ]] && git -C "${bare}" show-ref --verify --quiet "refs/remotes/origin/${br}"; then
+        git -C "${wt}" branch -q --set-upstream-to="origin/${br}" || true
+      fi
+      state="세움"
+    else
+      current="$(git -C "${wt}" symbolic-ref --short -q HEAD || true)"
+      if [[ "${current}" != "${br}" ]]; then
+        stopped+=("${dir} — worktree 가 다른 브랜치 (${current:-떠 있는 HEAD}) 에 있음 (manifest: ${br})")
+        continue
+      fi
+
+      if [[ "$(git -C "${wt}" rev-parse HEAD)" == "${head}" ]] && worktree_matches "${wt}" "${target}" "${check_index}"; then
+        done_lines+=("worktree: ${dir} branch=${br} head=${head} state=이미 풀림")
+        log "✅ [${dir}] 이미 풀린 상태 — 넘어감"
+        continue
+      fi
+
+      if [[ -n "$(git -C "${wt}" status --porcelain)" ]]; then
+        stopped+=("${dir} — 작업 폴더에 커밋 안 한 변경이 있음 (커밋하거나 치운 뒤 다시)")
+        continue
+      fi
+
+      if [[ "$(git -C "${wt}" rev-parse HEAD)" != "${head}" ]] && ! git -C "${wt}" merge -q --ff-only "${head}" >/dev/null 2>&1; then
+        stopped+=("${dir} — 이 장비의 ${br} 가 떠난 장비의 커밋 ${head:0:12} 과 갈라져 있음 (fast-forward 불가)")
+        continue
+      fi
+    fi
+
+    if [[ "${snap}" != "-" ]]; then
+      if ! git -C "${wt}" reset -q --keep "${snap}" || ! git -C "${wt}" reset -q --mixed "${head}"; then
+        stopped+=("${dir} — 임시 커밋을 커밋 안 한 변경으로 풀지 못함")
+        continue
+      fi
+    fi
+
+    if [[ "$(git -C "${wt}" rev-parse HEAD)" != "${head}" ]] || ! worktree_matches "${wt}" "${target}" "${check_index}"; then
+      stopped+=("${dir} — 풀고 난 뒤 확인 실패 (HEAD 또는 작업 폴더가 manifest 와 다름)")
+      continue
+    fi
+
+    changes=0
+    [[ "${snap}" == "-" ]] || changes="$(git -C "${wt}" diff --name-only "${head}" "${snap}" | grep -c . || true)"
+    done_lines+=("worktree: ${dir} branch=${br} head=${head} state=${state} changes=${changes}")
+    log "✅ [${dir}] ${state} — ${br} @ ${head:0:12}, 커밋 안 한 변경 ${changes}개 파일"
+  done 3< <(grep '^worktree: ' <<< "${manifest_text}" || true)
+  rm -f -- "${check_index}"
+
+  if [[ "${dry_run}" -eq 1 ]]; then
+    log "✅ --dry-run: 위대로 세웁니다. 기록은 tasks/${id}/.prompts/ 로 풀고 .handoff/${id} 를 지웁니다"
+    return 0
+  fi
+
+  if [[ ${#stopped[@]} -gt 0 ]]; then
+    for line in "${stopped[@]}"; do
+      printf 'stopped: %s\n' "${line}"
+    done
+    die 6 "멈춘 worktree ${#stopped[@]}개 — 위 사유를 푼 뒤 다시 실행하면 끝난 것은 넘어갑니다 (기록은 아직 풀지 않았습니다)"
+  fi
+
+  # 3. 기록 풀기 — 복사해 풀어 놓은 파일에서만 떠난 장비의 경로를 이 장비 경로로 바꾼다
+  local src dest name copied=() record_dir stamp file
+  stamp="$(tr -d ':-' <<< "${packed_at}" | tr ' ' '-')"
+  record_dir="${task_dir}/.prompts/handoff-${stamp}"
+
+  for src in "${handoff_dir}"/prompts/*/; do
+    [[ -d "${src}" ]] || continue
+    name="$(basename "${src}")"
+    dest="${task_dir}/.prompts"
+    [[ "${name}" == "_task" ]] || dest="${task_dir}/${name}/.prompts"
+    mkdir -p "${dest}"
+    cp -pR "${src}." "${dest}/"
+    while IFS= read -r file; do
+      copied+=("${dest}/${file#"${src}"}")
+    done < <(find "${src}" -type f)
+  done
+
+  mkdir -p "${record_dir}"
+  cp -p -- "${handoff_dir}/manifest.md" "${record_dir}/manifest.md"
+  copied+=("${record_dir}/manifest.md")
+  if [[ -d "${handoff_dir}/pause" ]]; then
+    cp -pR "${handoff_dir}/pause" "${record_dir}/"
+    while IFS= read -r file; do
+      copied+=("${file}")
+    done < <(find "${record_dir}/pause" -type f)
+  fi
+
+  for file in ${copied[@]+"${copied[@]}"}; do
+    [[ -z "${old_root}" || "${old_root}" == "${ROOT}" ]] || replace_in_file "${file}" "${old_root}/" "${ROOT}/"
+    [[ -z "${old_home}" || "${old_home}" == "${HOME}" ]] || replace_in_file "${file}" "${old_home}/" "${HOME}/"
+  done
+  log "📝 기록을 풀었습니다: ${record_dir} (·prompts 사본 ${#copied[@]}개 파일)"
+
+  # 원격 임시 ref 지우기 — 실패해도 계속 (다음 pack 이 같은 이름에 덮어쓴다)
+  local refs_left=()
+  for line in ${refs[@]+"${refs[@]}"}; do
+    dir="${line%% *}"
+    ref="${line#* }"
+    if git -C "${task_dir}/${dir}" push -q origin --delete "${ref}" >/dev/null 2>&1; then
+      log "🧹 [${dir}] 원격 ${ref} 지움"
+    else
+      refs_left+=("${dir} ${ref}")
+      log "⚠️  [${dir}] 원격 ${ref} 를 지우지 못함 — 남겨 둡니다"
+    fi
+  done
+
+  rm -rf -- "${handoff_dir}"
+  rmdir "${ROOT}/.handoff" 2>/dev/null || true
+  local rc=0
+  ( cmd_commit "${id}" -m "${id} 옮겨 받음" ) || { log "⚠️  워크스페이스 커밋 · push 실패 — 'commit ${id}' 를 다시 실행하세요"; rc=1; }
+
+  # 4. 출력 — 기계가 읽는 key: value 줄
+  printf 'records: %s\n' "${record_dir}"
+  printf 'main_session: %s\n' "${main}"
+  [[ -z "${link_url}" ]] || printf 'link_url: %s\n' "${link_url}"
+  for line in ${done_lines[@]+"${done_lines[@]}"}; do printf '%s\n' "${line}"; done
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] && printf '%s\n' "${line}"
+  done < <(grep -E '^(manual_worktree|not_carried|task_file): ' <<< "${manifest_text}" || true)
+  while IFS= read -r line; do
+    [[ -n "${line}" && ! -e "${ROOT}/.local/${line}" && ! -L "${ROOT}/.local/${line}" ]] && printf 'local_missing: %s\n' "${line}"
+  done < <(grep '^local_file: ' <<< "${manifest_text}" | sed 's/^local_file: //' || true)
+  for line in ${refs_left[@]+"${refs_left[@]}"}; do printf 'ref_left: %s\n' "${line}"; done
+  while IFS= read -r line; do
+    dir="$(field_value "${line#worktree: }" dir)"
+    git -C "${task_dir}/${dir}" stash list 2>/dev/null | grep -F -- "handoff ${id} " | sed "s|^|stash: ${dir} |" || true
+  done < <(grep '^worktree: ' <<< "${manifest_text}" || true)
+
+  log "➡️  다음: 메인 세션 ${main} 을 ${task_dir} 에서 띄운다 (taskspace 스킬 「다른 장비로 옮겨 이어가기」 도착 장비 2번)"
+  return "${rc}"
+}
+
 # ---------------------------------------------------------------- main
 
 [[ $# -ge 1 ]] || usage
@@ -2128,6 +3063,7 @@ case "${cmd}" in
   list)  cmd_list ;;
   index) cmd_index ;;
   commit) cmd_commit "$@" ;;
+  handoff) cmd_handoff "$@" ;;
   upgrade) cmd_upgrade ;;
   check) cmd_check ;;
   requires) cmd_requires ;;
