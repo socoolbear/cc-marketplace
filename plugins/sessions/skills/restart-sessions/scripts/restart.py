@@ -8,7 +8,8 @@ usage: restart.py [--all] [--only NAME]... [--prefix NAME]... [--dry-run] [--tim
   --only (이름이 같은 세션) · --prefix (이름이 NAME 이거나 NAME- 로 시작하는 세션 — 한 세션과 그 하위 세션) 로 고르면
   버전과 상관없이 고른 세션 전부다.
 - 닫기: 세션 상태가 idle 일 때만 닫는다 (busy · waiting 은 턴이 끝날 때까지 기다린다). --timeout 을 넘기면 남은 세션은 두고 끝낸다.
-  이 명령을 부른 세션 (조상 claude) 은 맨 마지막에 닫는다.
+  이 명령을 부른 세션 (조상 claude) 은 맨 마지막에 닫는다. 이름이 '<자기 이름>-' 로 시작하는 대상이 아직 닫히지 않은 세션은
+  그 세션들이 닫힌 뒤에 닫는다 (child-session 손자 → 조율 하위 세션 → 메인 순) — 다시 열린 부모가 아직 닫히지 않은 옛 하위 세션을 다시 떴다고 읽지 않게.
 - 기록: 닫기 전에 세션 ID · cwd · 실행 인자 · 넘길 환경 변수 · 자리를 상태 폴더의 plan.json 에 적는다 (도중에 끊겨도 손으로 다시 열 수 있게).
 - 실행: 계획을 출력한 뒤 새 프로세스 세션으로 떼어 낸 일꾼이 닫기·다시 열기를 한다 (부른 세션이 닫혀도 계속 돈다). 진행은 log 파일에.
 - 다시 열기: tmux 는 닫기 전에 pane 에 remain-on-exit 를 걸고 respawn-pane 으로 같은 pane 에 다시 띄운다.
@@ -78,8 +79,11 @@ NOT_CARRIED_ENV = {
     "CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
     "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_PROJECT_DIR", "CLAUDE_ENV_FILE", "CLAUDE_PLUGIN_ROOT",
 }
-# 접두사와 상관없이 넘기는 환경 변수 — child-session spawn.sh 가 자식에 넘기는 세션 링크 (respawn-pane 은 띄울 때 준 값을 물려주지 않는다)
-CARRIED_ENV_NAMES = {"STATUSLINE_LINK_URL"}
+# 접두사와 상관없이 넘기는 환경 변수 — child-session spawn.sh 가 자식에 넘기는 세션 링크와 세션 구조 (깊이 · 조율 여부 · 메인 이름).
+# respawn-pane 은 띄울 때 준 값을 물려주지 않는다 — 세션 구조가 빠지면 다시 연 조율 하위 세션이 하위 세션을 띄우지 못한다
+CARRIED_ENV_NAMES = {"STATUSLINE_LINK_URL", "CHILD_SESSION_DEPTH", "CHILD_SESSION_COORDINATOR", "CHILD_SESSION_MAIN"}
+# 아직 닫지 않은 대상의 상태
+OPEN_STATES = ("pending", "waiting")
 
 
 def log(message):
@@ -209,6 +213,33 @@ def isPicked(name, args):
         return True
 
     return name in args.only or matchesPrefix(name, args.prefix)
+
+
+def isDescendantName(name, ancestorName):
+    """child-session 이름은 <부모>-<접미사> 라 하위 세션 · 그 하위 세션은 '<부모 이름>-' 로 시작한다."""
+    return name.startswith(f"{ancestorName}-")
+
+
+def countDescendants(target, targets):
+    return sum(isDescendantName(other["name"], target["name"]) for other in targets)
+
+
+def isOpenDescendant(other, target):
+    """other 가 target 의 하위 세션이고 아직 닫지 않았는지. 이 명령을 부른 세션은 늘 맨 마지막이라 기다리지 않는다 (서로 기다리지 않게)."""
+    if other["self"] or other["state"] not in OPEN_STATES:
+        return False
+
+    return isDescendantName(other["name"], target["name"])
+
+
+def hasOpenDescendant(target, targets):
+    """이름이 '<이 세션 이름>-' 로 시작하는 대상 가운데 아직 닫지 않은 것이 있는지."""
+    return any(isOpenDescendant(other, target) for other in targets)
+
+
+def orderTargets(targets):
+    """닫는 순서 — 하위 세션이 적은 (깊은) 세션부터, 이 명령을 부른 세션은 맨 마지막."""
+    return sorted(targets, key=lambda target: (target["self"], countDescendants(target, targets)))
 
 
 def recordNameOf(info):
@@ -392,9 +423,7 @@ def collectSessions(args, installedVersion, ownPid):
         })
         targets[-1]["command"] = buildCommand(targets[-1], info["sessionId"])
 
-    targets.sort(key=lambda target: target["self"])
-
-    return targets, skipped
+    return orderTargets(targets), skipped
 
 
 def buildCommand(target, sessionId):
@@ -517,7 +546,7 @@ def work(planPath):
     log(f"시작 — 대상 {len(plan['targets'])}개, 제한 {plan['timeout']}초")
 
     while time.time() < deadline:
-        pending = [target for target in plan["targets"] if target["state"] in ("pending", "waiting")]
+        pending = [target for target in plan["targets"] if target["state"] in OPEN_STATES]
 
         if not pending:
             break
@@ -528,6 +557,10 @@ def work(planPath):
 
         for target in pending:
             if target["self"] and busyOthers:
+                continue
+
+            # 하위 세션이 남아 있으면 그 세션들이 닫히고 다시 열린 뒤에 닫는다
+            if not target["self"] and hasOpenDescendant(target, plan["targets"]):
                 continue
 
             if not isAlive(target["pid"]):
@@ -553,7 +586,7 @@ def work(planPath):
         time.sleep(POLL_SECONDS)
 
     for target in plan["targets"]:
-        if target["state"] in ("pending", "waiting"):
+        if target["state"] in OPEN_STATES:
             target["state"] = f"skipped: 제한 시간 넘음 ({target.get('lastStatus')})"
             log(f"{target['name']}: 제한 시간 안에 {target.get('lastStatus')} 가 끝나지 않아 두었음 — 손으로 다시 열려면 닫은 뒤: "
                 f"{buildCommand(target, target['sessionId'])}")

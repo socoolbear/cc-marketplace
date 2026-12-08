@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""restart-sessions restart.py 시험 — 다시 열 인자 만들기 · 넘길 환경 변수 · 이름으로 고르기 · 멈춘 지점 기록과 이어가기 지시 · 실행 인자 읽기.
+"""restart-sessions restart.py 시험 — 다시 열 인자 만들기 · 넘길 환경 변수 · 이름으로 고르기 · 닫는 순서 · 멈춘 지점 기록과 이어가기 지시 · 실행 인자 읽기.
 
     python3 tests/restart_test.py
 
@@ -83,6 +83,10 @@ check("넘길 환경 변수는 띄운 쪽이 붙인 CLAUDE_*·ANTHROPIC_* 와 �
                               "CLAUDE_CODE_ENTRYPOINT": "cli", "PATH": "/bin", "HC_TERMINAL_ID": "t1",
                               "STATUSLINE_LINK_URL": "https://example.com/x"}),
       {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1", "ANTHROPIC_MODEL": "m", "STATUSLINE_LINK_URL": "https://example.com/x"})
+check("child-session 의 세션 구조 세 변수도 넘김 (빠지면 다시 연 조율 하위 세션이 하위 세션을 못 띄움)",
+      restart.pickCarriedEnv({"CHILD_SESSION_DEPTH": "1", "CHILD_SESSION_COORDINATOR": "1", "CHILD_SESSION_MAIN": "m",
+                              "CHILD_SESSION_OTHER": "x"}),
+      {"CHILD_SESSION_DEPTH": "1", "CHILD_SESSION_COORDINATOR": "1", "CHILD_SESSION_MAIN": "m"})
 check("다시 열 명령은 셸 인용",
       restart.buildCommand({"env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}, "resumeArgs": ["-n", "a b"]}, "sid"),
       "env CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 claude --resume sid -n 'a b'")
@@ -103,6 +107,29 @@ check("--only 는 이름이 같은 세션만",
 check("고르지 않으면 모두",
       pickedNames(sessionNames),
       sessionNames)
+
+
+def orderTarget(name, isSelf=False, state="pending"):
+    return {"name": name, "self": isSelf, "state": state}
+
+
+# 닫는 순서 — 손자 → 조율 하위 세션 → 메인, 이 명령을 부른 세션은 맨 마지막
+tree = [orderTarget("m", isSelf=True), orderTarget("m-coord"), orderTarget("m-coord-a"), orderTarget("m-plain"),
+        orderTarget("m-coord-b")]
+check("닫는 순서는 하위 세션이 적은 세션부터, 부른 세션은 맨 마지막",
+      [target["name"] for target in restart.orderTargets(tree)],
+      ["m-coord-a", "m-plain", "m-coord-b", "m-coord", "m"])
+check("하위 세션이 남아 있으면 기다림",
+      restart.hasOpenDescendant(orderTarget("m-coord"), [orderTarget("m-coord-a", state="waiting"), orderTarget("m-coord")]),
+      True)
+check("하위 세션이 닫혔거나 (reopened · skipped · failed) 없으면 기다리지 않음",
+      [restart.hasOpenDescendant(orderTarget("m-coord"), [orderTarget("m-coord-a", state="reopened"),
+                                                          orderTarget("m-coord-b", state="failed: 종료되지 않음")]),
+       restart.hasOpenDescendant(orderTarget("m-coord"), [orderTarget("m-coordx", state="pending")])],
+      [False, False])
+check("이 명령을 부른 세션이 하위 세션이면 기다리지 않음 (부른 세션은 늘 맨 마지막 — 서로 기다리지 않게)",
+      restart.hasOpenDescendant(orderTarget("m-coord"), [orderTarget("m-coord-a", isSelf=True)]),
+      False)
 
 # 멈춘 지점 기록 · 이어가기 지시 — 기록 폴더는 임시 폴더로 바꿔 사용자 상태 폴더를 건드리지 않는다
 check("기록 파일 이름은 세션 이름, 이름이 없으면 세션 ID 전체",

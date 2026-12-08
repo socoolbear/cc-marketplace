@@ -4,21 +4,26 @@
 # 부모 pane 말고 다른 pane 이 그 window 에 이미 MAX_SIDE_PANES 개면 현재 tmux 세션의 새 window 로 띄운다.
 # 첫 지시는 이 스크립트가 만든다 (자식 규약 child.md 와 브리프의 절대 경로, 부모 주소).
 # 사용: spawn.sh --parent <부모 이름> [--parent-ref <ref>] --suffix <접미사> --brief <브리프 파일> [--cwd <디렉토리>]
-#                [--model <별칭>] [--resume <세션 ID>] [--window] [--dry-run] [--env NAME]... [--flag <claude 인자>]... [-- <덧붙일 지시>]
+#                [--model <별칭>] [--resume <세션 ID>] [--coordinator] [--window] [--dry-run] [--env NAME]... [--flag <claude 인자>]... [-- <덧붙일 지시>]
 #   --model: 자식의 모델 별칭 (기본 opus). 부모의 모델은 물려주지 않는다 — 브리프가 정한 모델로 띄운다.
 #            --flag 로 들어온 --model 은 버린다 (모델은 이 옵션 하나로만 정한다). 재개 (--resume) 도 같다
 #   --resume: 새로 띄우지 않고 닫아 둔 자식 세션을 그 세션 ID 로 다시 연다 (--cwd 는 그 세션이 떴던 디렉토리)
+#   --coordinator: 조율 하위 세션으로 띄운다 — 하위 세션을 MAX_GRANDCHILDREN 개까지 띄울 수 있다. 메인 세션만 주고, --window 를 함께 켠다
 #   --window: pane 수와 상관없이 새 window 로 띄운다 (Herdr 에서는 쓰이지 않는다)
 #   --dry-run: 띄우지 않고 실행할 claude 명령만 출력한다
 # 권한 플래그 (--dangerously-skip-permissions · --allow-dangerously-skip-permissions · --permission-mode) 는
 # 부모 claude 프로세스의 실행 인자에서 읽어 붙이고, --flag 로 들어온 권한 플래그는 버린다 (부모를 못 찾으면 --flag 그대로).
+# 세션 구조: 띄우는 세션에 CHILD_SESSION_DEPTH (메인이 띄운 세션 1, 조율 하위 세션이 띄운 세션 2) · CHILD_SESSION_COORDINATOR (1 · 0) ·
+# CHILD_SESSION_MAIN (메인 세션 이름) 을 늘 넘긴다. 부른 셸에 값이 없으면 부른 쪽이 메인이다. 이 값으로 아래를 막는다 (종료코드 2):
+# 조율 하위 세션이 띄운 세션이 띄우기 · 조율이 아닌 하위 세션이 띄우기 · 하위 세션이 --coordinator · Herdr 에서 --coordinator ·
+# 조율 하위 세션의 살아 있는 하위 세션 MAX_GRANDCHILDREN 개 · 메인 이름으로 시작하는 살아 있는 세션 MAX_TASK_SESSIONS 개 (세지 못하면 경고하고 통과)
 # 출력: place=<pane|window> window=<@N> pane=<%N> name=<세션 이름> cwd=<경로>
 #       Herdr 면 place=herdr terminal=<터미널 주소> name=<세션 이름> cwd=<경로>
-# 종료코드: 2 인자 오류 · 3 tmux·Herdr 터미널 밖 · 4 재개할 대화 기록 없음 · 5 pane·window·터미널 생성 실패
+# 종료코드: 2 인자 오류 · 세션 구조 검사 · 3 tmux·Herdr 터미널 밖 · 4 재개할 대화 기록 없음 · 5 pane·window·터미널 생성 실패
 set -euo pipefail
 
 usage() {
-    echo "사용: spawn.sh --parent <부모 이름> [--parent-ref <ref>] --suffix <접미사> --brief <브리프 파일> [--cwd <디렉토리>] [--model <별칭>] [--resume <세션 ID>] [--window] [--dry-run] [--env NAME]... [--flag <claude 인자>]... [-- <덧붙일 지시>]" >&2
+    echo "사용: spawn.sh --parent <부모 이름> [--parent-ref <ref>] --suffix <접미사> --brief <브리프 파일> [--cwd <디렉토리>] [--model <별칭>] [--resume <세션 ID>] [--coordinator] [--window] [--dry-run] [--env NAME]... [--flag <claude 인자>]... [-- <덧붙일 지시>]" >&2
     exit 2
 }
 
@@ -29,6 +34,7 @@ brief=""
 cwd=""
 resume_id=""
 model="opus"
+coordinator=""
 force_window=""
 dry_run=""
 env_names=()
@@ -38,6 +44,14 @@ while [[ $# -gt 0 ]]; do
     if [[ "$1" == "--" ]]; then
         shift
         break
+    fi
+
+    # 조율 하위 세션은 자기 window 에 둔다 — 그 하위 세션이 옵션 없이 그 window 의 pane 으로 뜨게
+    if [[ "$1" == "--coordinator" ]]; then
+        coordinator="yes"
+        force_window="yes"
+        shift
+        continue
     fi
 
     if [[ "$1" == "--window" ]]; then
@@ -147,10 +161,155 @@ if [[ ! -d "${cwd}" ]]; then
     exit 2
 fi
 
+# 세션 구조 — 부른 셸의 값. 메인 세션은 셋 다 비어 있다
+caller_depth="${CHILD_SESSION_DEPTH:-0}"
+caller_coordinator="${CHILD_SESSION_COORDINATOR:-0}"
+main_name="${CHILD_SESSION_MAIN:-${parent}}"
+
+if [[ ! "${caller_depth}" =~ ^[0-9]+$ ]]; then
+    echo "CHILD_SESSION_DEPTH 는 숫자여야 합니다: ${caller_depth}" >&2
+    exit 2
+fi
+
+# 조율 하위 세션 하나가 띄우는 하위 세션 수 · 태스크 하나 (메인 이름으로 시작하는 세션) 의 하위 세션 합
+MAX_GRANDCHILDREN=3
+MAX_TASK_SESSIONS=8
+
+# 띄우지 않고 이유를 알린다. 하위 세션이 부른 것이면 부모에게 나눠 달라고 하게 한다
+refuse_spawn() {
+    echo "$1" >&2
+
+    if [[ "${caller_depth}" -ge 1 ]]; then
+        echo "부모에게 [분할 요청] 을 보내세요" >&2
+    fi
+
+    exit 2
+}
+
+# 이름이 <접두사>- 로 시작하는 살아 있는 대화형 세션 수 — ~/.claude/sessions/<pid>.json (restart-sessions restart.py 가 읽는 꼴).
+# 세면 "count <수>", 세지 못하면 "error <이유>"
+count_live_sessions() {
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "error python3 없음"
+        return
+    fi
+
+    python3 - "${HOME}/.claude/sessions" "$1-" <<'PY' || echo "error 세션 상태 파일을 읽지 못함"
+import json
+import os
+import sys
+from pathlib import Path
+
+sessionsDir = Path(sys.argv[1])
+prefix = sys.argv[2]
+
+
+def isAlive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+    return True
+
+
+def isCounted(info):
+    pid = info.get("pid")
+
+    if info.get("kind") != "interactive" or not (info.get("name") or "").startswith(prefix):
+        return False
+
+    return isinstance(pid, int) and pid > 0 and isAlive(pid)
+
+
+def readSessionFile(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+if not sessionsDir.is_dir():
+    print(f"error 세션 상태 폴더가 없음: {sessionsDir}")
+    sys.exit(0)
+
+print(f"count {sum(isCounted(readSessionFile(path)) for path in sessionsDir.glob('*.json'))}")
+PY
+}
+
+# 살아 있는 세션이 한도만큼 있으면 막는다. 세지 못하면 이유를 경고하고 통과시킨다
+check_session_limit() {
+    local prefix="$1"
+    local limit="$2"
+    local label="$3"
+    local result
+
+    result="$(count_live_sessions "${prefix}")"
+
+    if [[ "${result}" != count\ * ]]; then
+        echo "경고: ${label} 수를 세지 못해 한도 (${limit}) 검사를 건너뜁니다 — ${result#error }" >&2
+        return
+    fi
+
+    if [[ "${result#count }" -ge "${limit}" ]]; then
+        refuse_spawn "${label}: 이미 ${result#count }개 (한도 ${limit})"
+    fi
+}
+
+if [[ "${caller_depth}" -ge 2 ]]; then
+    refuse_spawn "조율 하위 세션이 띄운 세션은 하위 세션을 띄우지 않습니다"
+fi
+
+if [[ "${caller_depth}" -eq 1 && "${caller_coordinator}" != "1" ]]; then
+    refuse_spawn "하위 세션은 메인이 조율 하위 세션으로 띄웠을 때만 하위 세션을 띄웁니다"
+fi
+
+if [[ -n "${coordinator}" && "${caller_depth}" -ge 1 ]]; then
+    refuse_spawn "조율 하위 세션은 메인 세션만 지정합니다 (--coordinator)"
+fi
+
+if [[ -n "${coordinator}" && "${host}" == "herdr" ]]; then
+    refuse_spawn "Herdr 터미널에서는 조율 하위 세션을 지정하지 않습니다 (그 하위 세션의 터미널이 조율 하위 세션 터미널에 딸려 같이 끝남) — --coordinator 없이 띄우세요"
+fi
+
+if [[ "${caller_depth}" -eq 1 ]]; then
+    check_session_limit "${parent}" "${MAX_GRANDCHILDREN}" "조율 하위 세션 ${parent} 의 살아 있는 하위 세션"
+fi
+
+check_session_limit "${main_name}" "${MAX_TASK_SESSIONS}" "메인 ${main_name} 아래 살아 있는 세션"
+
+# 띄우는 세션에 넘길 값 — 그 세션의 셸에서 이 스크립트를 다시 부를 때 위 검사의 입력이 된다
+child_depth=$((caller_depth + 1))
+CHILD_SESSION_DEPTH="${child_depth}"
+CHILD_SESSION_COORDINATOR="0"
+CHILD_SESSION_MAIN="${main_name}"
+
+if [[ -n "${coordinator}" ]]; then
+    CHILD_SESSION_COORDINATOR="1"
+fi
+
+for tree_env_name in CHILD_SESSION_DEPTH CHILD_SESSION_COORDINATOR CHILD_SESSION_MAIN; do
+    if [[ " ${env_names[*]:-} " != *" ${tree_env_name} "* ]]; then
+        env_names+=("${tree_env_name}")
+    fi
+done
+
 brief_path="$(cd "$(dirname "${brief}")" && pwd)/$(basename "${brief}")"
-child_rules="$(cd "$(dirname "${BASH_SOURCE[0]}")/../references" && pwd)/child.md"
+references_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../references" && pwd)"
+child_rules="${references_dir}/child.md"
 name="${parent}-${suffix}"
 parent_address="${parent}${parent_ref:+ [${parent_ref}]}"
+tree_note=""
+
+if [[ -n "${coordinator}" ]]; then
+    tree_note=" 조율 하위 세션입니다 — 하위 세션을 ${MAX_GRANDCHILDREN}개까지 띄울 수 있습니다. ${references_dir}/coordinator.md 도 읽고 따르세요."
+fi
+
+if [[ "${child_depth}" -ge 2 ]]; then
+    tree_note=" 메인 세션은 ${main_name} 입니다 — 승인 · 서브트리 밖 결정 · 부모가 없을 때는 메인 ${main_name} 에 직접 보내세요."
+fi
 
 # 부모 claude 프로세스 PID — Claude Code 가 도구 셸에 주는 $CLAUDE_PID, 없으면 조상 프로세스에서 이름이 claude 인 것
 find_parent_claude_pid() {
@@ -265,10 +424,10 @@ fi
 
 # --add-dir 처럼 값을 여러 개 받는 플래그가 첫 지시를 먹지 않도록 -- 로 끊는다
 if [[ -n "${resume_id}" ]]; then
-    prompt="child-session 자식 세션 ${name} 을 후속 문의로 다시 열었습니다. 부모는 ${parent_address} 입니다 (보고할 때 이 주소 그대로). ${child_rules} 와 브리프 ${brief_path} 를 다시 읽고 따르세요.${extra:+ ${extra}}"
+    prompt="child-session 자식 세션 ${name} 을 후속 문의로 다시 열었습니다. 부모는 ${parent_address} 입니다 (보고할 때 이 주소 그대로). ${child_rules} 와 브리프 ${brief_path} 를 다시 읽고 따르세요.${tree_note}${extra:+ ${extra}}"
     claude_args=(claude --resume "${resume_id}" -n "${name}" --model "${model}" ${flags[@]+"${flags[@]}"} ${permission_args[@]+"${permission_args[@]}"} -- "${prompt}")
 else
-    prompt="child-session 자식 세션 ${name} 입니다. 부모는 ${parent_address} 입니다 (보고할 때 이 주소 그대로). 먼저 ${child_rules} 와 브리프 ${brief_path} 를 읽고 따르세요.${extra:+ ${extra}}"
+    prompt="child-session 자식 세션 ${name} 입니다. 부모는 ${parent_address} 입니다 (보고할 때 이 주소 그대로). 먼저 ${child_rules} 와 브리프 ${brief_path} 를 읽고 따르세요.${tree_note}${extra:+ ${extra}}"
     claude_args=(claude -n "${name}" --model "${model}" ${flags[@]+"${flags[@]}"} ${permission_args[@]+"${permission_args[@]}"} -- "${prompt}")
 fi
 
@@ -276,6 +435,7 @@ cmd="$(printf '%q ' "${claude_args[@]}"); exec ${SHELL:-/bin/sh}"
 
 if [[ -n "${dry_run}" ]]; then
     echo "넘길 환경 변수: ${env_names[*]:-없음}" >&2
+    echo "세션 구조: CHILD_SESSION_DEPTH=${CHILD_SESSION_DEPTH} CHILD_SESSION_COORDINATOR=${CHILD_SESSION_COORDINATOR} CHILD_SESSION_MAIN=${CHILD_SESSION_MAIN}" >&2
     printf '%q ' "${claude_args[@]}"
     printf '\n'
     exit 0
