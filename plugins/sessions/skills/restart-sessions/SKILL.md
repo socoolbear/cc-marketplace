@@ -75,7 +75,7 @@ python3 "$RESTART" --prefix <이 세션 이름> --close --dry-run   # 대상 · 
 python3 "$RESTART" --prefix <이 세션 이름> --close
 ```
 
-같은 대상 · 순서 · 기다림으로 닫되 다시 열지 않는다. 하위 세션 pane 은 닫고, 메인 pane 에는 셸을 남긴다. 세션마다 다시 열 인자 · 환경 변수 · 부모 · 자리 (메인 / 메인 window 의 pane / 자기 window / 조율 하위 세션 window 의 pane) 와 멈춘 지점 기록을 `${XDG_STATE_HOME:-$HOME/.local/state}/claude-sessions/parked/<이름>/` 에 남긴다. 출력의 다시 여는 법을 사용자에게 그대로 전하고 턴을 끝낸다. 같은 이름으로 닫아 둔 묶음이 있거나 Herdr 터미널의 세션이 끼어 있으면 멈춘다 (종료코드 3).
+같은 대상 · 순서 · 기다림으로 닫되 다시 열지 않는다. 하위 세션 pane 은 닫고, 메인 pane 에는 셸과 다시 여는 법 (묶음 이름 · 두 방법) 을 남긴다 — 그 위에 Claude Code 가 찍는 `claude --resume …` 은 메인 하나만 지시 없이 연다. 세션마다 다시 열 인자 · 환경 변수 · 부모 · 자리 (메인 / 메인 window 의 pane / 자기 window / 조율 하위 세션 window 의 pane) 와 멈춘 지점 기록을 `${XDG_STATE_HOME:-$HOME/.local/state}/claude-sessions/parked/<이름>/` 에 남긴다. 출력의 다시 여는 법을 사용자에게 그대로 전하고 턴을 끝낸다. 같은 이름으로 닫아 둔 묶음이 있거나 Herdr 터미널의 세션이 끼어 있으면 멈춘다 (종료코드 3).
 
 **다시 여는 쪽** — tmux 안의 아무 세션에서:
 
@@ -85,7 +85,7 @@ python3 "$RESTART" --reopen <이름> --dry-run     # 여는 순서 · 자리 · 
 python3 "$RESTART" --reopen <이름>
 ```
 
-닫을 때의 pane 은 없다고 보고 새로 만든다 (tmux 를 껐다 켜거나 재부팅한 뒤에도 된다) — 메인은 새 window, 나머지는 적힌 자리대로 메인 → 하위 세션 → 손자 순. 대화 기록 파일이 없거나 같은 이름의 세션이 이미 떠 있거나 작업 디렉토리가 없으면 아무것도 열지 않고 멈춘다. 일부만 열렸으면 기록을 그대로 두고 멈추며, 다시 실행하면 이미 떠 있는 세션은 넘어간다. 다 열리면 기록을 이번 실행 폴더 (`restart-<시각>/parked/`) 로 옮긴다. 열린 세션은 「다시 열린 뒤」 대로 이어가되, 이어가기 지시에 닫혀 있던 동안의 변화를 먼저 확인하라는 말이 붙는다 ([`references/reopen-note.txt`](references/reopen-note.txt)).
+닫을 때의 pane 은 없다고 보고 새로 만든다 (tmux 를 껐다 켜거나 재부팅한 뒤에도 된다) — 메인은 새 window, 나머지는 적힌 자리대로 메인 → 하위 세션 → 손자 순. 대화 기록 파일이 없거나 같은 이름의 세션이 이미 떠 있거나 작업 디렉토리가 없으면 아무것도 열지 않고 멈춘다. 일부만 열렸으면 기록을 그대로 두고 멈추며, 다시 실행하면 이미 떠 있는 세션은 넘어간다. 다 열리면 기록을 이번 실행 폴더 (`restart-<시각>/parked/`) 로 옮긴다. 열린 세션은 「다시 열린 뒤」 대로 이어가되, 이어가기 지시가 "닫아 둔 묶음을 새 자리에 다시 열었습니다" 로 시작하고 닫은 시각 뒤의 커밋 · `git status` 를 먼저 확인하라는 말이 붙는다 ([`references/reopen-note.txt`](references/reopen-note.txt)).
 
 알아 둘 것:
 

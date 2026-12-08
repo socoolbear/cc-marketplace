@@ -355,7 +355,7 @@ expectCode "tree: 세지 못해도 띄움" 0
 expectOut "tree: 세지 못한 이유를 경고" "경고: 메인 m 아래 살아 있는 세션 수를 세지 못해 한도 (8) 검사를 건너뜁니다 — 세션 상태 폴더가 없음"
 
 # restart-sessions restart.py — 다시 열 인자 · 넘길 환경 변수 · 이름으로 고르기 (Python 시험, 실패 줄은 그대로 보인다)
-if python3 "${PLUGIN_ROOT}/tests/restart_test.py"; then
+if env -u TMUX -u TMUX_PANE python3 "${PLUGIN_ROOT}/tests/restart_test.py"; then
   ok "restart: restart_test.py"
 else
   fail "restart: restart_test.py" "위 FAIL 줄"

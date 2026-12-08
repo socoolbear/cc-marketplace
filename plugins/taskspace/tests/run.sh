@@ -846,6 +846,9 @@ testHandoffRoundTrip() {
   check "handoff pack: 커밋 메시지" "H-1 다른 장비로 옮김" "$(git --git-dir="${base}/remotes/ws.git" log -1 --format=%s main)"
   checkContains "handoff pack: 넘은 progress.md 를 함께 올림" "H-1/progress.md" "$(git --git-dir="${base}/remotes/ws.git" show --name-only --format= main)"
   checkLacks "handoff pack: 안에서 부른 commit 은 상한을 알리지 않음" "상한" "${out}"
+  checkContains "handoff pack: 큰 파일은 stash 에 남는다고 알림" "작업 폴더의 큰 파일 · 제외 경로 1건 → stash" "${out}"
+  checkContains "handoff pack: .prompts/ 의 jsonl 은 .prompts/ 에 그대로라고 알림" "기록 1건 → .prompts/ 에 그대로 (stash 에 없음)" "${out}"
+  check "handoff pack: .prompts/ 의 jsonl 은 실제로 그 자리에 남음" "있음" "$([[ -f "${code}/.prompts/run.jsonl" ]] && echo 있음 || echo 없음)"
 
   out="$(TEST_HOME="${base}/home-left" runTs "${left}" handoff pack H-1 --main main 2>&1)"
   rc=$?
@@ -1097,6 +1100,15 @@ testHandoffCommands() {
   mkdir -p "${ws}/.handoff/Q-1/pause"
   out="$(runTs "${ws}" hold Q-1 --reason 시험 2>&1)"
   checkContains "hold: 받지 않은 pack 알림" "handoff unpack Q-1" "${out}"
+
+  # root 는 경로만 묻는다 — clone 직후 (repos.txt 만 있는) 워크스페이스에 폴더를 만들지 않는다. 다른 명령은 그대로 만든다
+  mkdir -p "${HO}/fresh"
+  : >"${HO}/fresh/repos.txt"
+  out="$(runTs "${HO}/fresh" root 2>/dev/null)"
+  check "root: 루트 경로를 냄" "${HO}/fresh" "${out}"
+  check "root: 아무것도 만들지 않음" "repos.txt" "$(ls -A "${HO}/fresh")"
+  runTs "${HO}/fresh" list >/dev/null 2>&1
+  check "list: .bares/ · tasks/ 는 그대로 만듦" "있음" "$([[ -d "${HO}/fresh/.bares" && -d "${HO}/fresh/tasks" ]] && echo 있음 || echo 없음)"
 }
 
 setUp

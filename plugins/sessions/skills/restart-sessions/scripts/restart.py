@@ -20,7 +20,7 @@ usage: restart.py [--all] [--only NAME]... [--prefix NAME]... [--dry-run] [--tim
 - 이어가기: 상태 폴더의 pause/<세션 이름>.md (멈춘 지점 기록, 이름이 없으면 세션 ID) 가 있는 세션만 그 기록을 이번 실행 폴더로 옮기고
   기록 경로를 담은 이어가기 지시 (references/resume-prompt.txt) 를 첫 프롬프트로 넘긴다. 기록이 없는 세션은 프롬프트 없이 연다.
 
-닫아 두기 (--close): 같은 대상 · 순서 · 기다림으로 닫되 다시 열지 않는다. 하위 세션 pane 은 닫고 메인 pane 에는 셸을 남긴다.
+닫아 두기 (--close): 같은 대상 · 순서 · 기다림으로 닫되 다시 열지 않는다. 하위 세션 pane 은 닫고 메인 pane 에는 셸과 다시 여는 법을 남긴다.
   상태 폴더의 parked/<묶음 이름>/ 에 bundle.json (세션마다 이름 · 세션 ID · cwd · 다시 열 인자 · 환경 변수 · 부모 · 자리) 과
   pause/ (멈춘 지점 기록) 을 남긴다. tmux 만 (Herdr 세션이 있으면 거절).
 다시 열기 (--reopen): tmux 안에서 메인 → 하위 세션 → 손자 순으로 새 window · pane 을 만들어 --resume 으로 연다
@@ -53,14 +53,16 @@ PAUSE_DIR = STATE_ROOT / "pause"
 PARKED_ROOT = STATE_ROOT / "parked"
 # 대화 기록 파일 (~/.claude/projects/<프로젝트>/<세션 ID>.jsonl) — 없으면 --resume 으로 열 수 없다
 PROJECTS_DIR = Path.home() / ".claude" / "projects"
+# 이어가기 지시 · 닫아 둔 묶음을 열 때의 덧붙임 — 둘 다 첫 줄은 여는 문장, 나머지는 본문 (닫아 둔 묶음은 여는 문장을 바꾼다)
 RESUME_PROMPT_FILE = Path(__file__).resolve().parent.parent / "references" / "resume-prompt.txt"
-# 닫아 뒀다 다시 열 때 이어가기 지시에 덧붙이는 말
 REOPEN_NOTE_FILE = Path(__file__).resolve().parent.parent / "references" / "reopen-note.txt"
 # 다시 열 때 한 window 에 세션 pane 말고 둘 pane 수 — child-session spawn.sh 와 같다 (더 나누면 폭이 좁아짐)
 MAX_SIDE_PANES = 3
 EXIT_STOPPED = 3
 POLL_SECONDS = 2
 EXIT_WAIT_SECONDS = 15
+# 셸 안에서 돈 claude 가 끝난 뒤 셸이 프롬프트를 다시 그릴 때까지
+SHELL_PROMPT_SECONDS = 1
 REOPEN_WAIT_SECONDS = 60
 # 세션 상태 (~/.claude/sessions/<pid>.json 의 status). idle 일 때만 닫는다 — 나머지는 닫으면 일을 잃는다
 WAIT_REASONS = {
@@ -293,16 +295,61 @@ def movePauseRecord(recordName, stateDir):
     return str(destination)
 
 
-def buildResumePrompt(recordPath, note=""):
-    """이어가기 지시 — references 의 지시문에 기록 경로를 넣고 한 줄로 편다. note 가 있으면 뒤에 덧붙인다."""
-    template = " ".join(RESUME_PROMPT_FILE.read_text().split())
-    prompt = template.replace("{record}", recordPath)
+def readPromptParts(path):
+    """지시문 파일의 (여는 문장, 본문) — 첫 줄이 여는 문장이고, 각각 한 줄로 편다."""
+    opening, _, body = path.read_text().partition("\n")
 
-    return f"{prompt} {note}" if note else prompt
+    return " ".join(opening.split()), " ".join(body.split())
 
 
-def readReopenNote():
-    return " ".join(REOPEN_NOTE_FILE.read_text().split())
+def buildResumePrompt(recordPath, note=None):
+    """이어가기 지시 — references 의 지시문에 기록 경로를 넣는다. note (닫아 둔 묶음의 여는 문장, 본문) 가 있으면
+    여는 문장을 그것으로 바꾸고 본문을 뒤에 덧붙인다."""
+    opening, body = readPromptParts(RESUME_PROMPT_FILE)
+    prompt = body.replace("{record}", recordPath)
+
+    if not note:
+        return f"{opening} {prompt}"
+
+    return f"{note[0]} {prompt} {note[1]}"
+
+
+def readReopenNote(closedAt):
+    """닫아 둔 묶음을 열 때의 (여는 문장, 본문) — 본문에 닫은 시각을 넣는다 (닫힌 동안의 커밋은 git status 에 나오지 않는다)."""
+    opening, body = readPromptParts(REOPEN_NOTE_FILE)
+
+    return opening, body.replace("{closedAt}", closedAt)
+
+
+def buildReopenCommand(name):
+    return f"python3 {shlex.quote(os.path.abspath(__file__))} --reopen {shlex.quote(name)}"
+
+
+def buildParkedNotice(name):
+    """메인이 닫힌 뒤 그 pane 에 남길 안내 — Claude Code 가 찍는 '이 세션만 다시 여는 명령' 을 따르면 메인만 지시 없이 열린다."""
+    return "\n".join([
+        f"[restart-sessions] 묶음 {name} 을 닫아 두었습니다 (하위 세션 포함). 다시 열기 — 둘 중 하나:",
+        f"  1. 아무 Claude 세션에서: \"{name} 묶음 다시 열어줘\"",
+        f"  2. tmux 안의 셸에서: {buildReopenCommand(name)}",
+        "위에 claude --resume … 이 보이면 메인 하나만 이어가기 지시 없이 엽니다 — 쓰지 않습니다.",
+    ])
+
+
+def writeToPane(pane, text):
+    """pane 의 터미널에 글을 찍는다 — 셸에 명령을 치지 않으므로 아무것도 실행되지 않는다. 터미널이 없으면 False.
+    없는 경로는 만들지 않고 (O_CREAT 없음), 일꾼 (새 프로세스 세션) 이 그 터미널을 제어 터미널로 잡지 않게 O_NOCTTY."""
+    tty = tmuxValue(pane, "#{pane_tty}")
+
+    if not tty:
+        return False
+
+    try:
+        with os.fdopen(os.open(tty, os.O_WRONLY | os.O_APPEND | os.O_NOCTTY), "w") as terminal:
+            terminal.write("\r\n" + text.replace("\n", "\r\n") + "\r\n")
+    except OSError:
+        return False
+
+    return True
 
 
 def isAlive(pid):
@@ -453,7 +500,7 @@ def collectSessions(args, installedVersion, ownPid):
     return orderTargets(targets), skipped
 
 
-def buildCommand(target, sessionId, note=""):
+def buildCommand(target, sessionId, note=None):
     envPrefix = ["env"] + [f"{key}={value}" for key, value in sorted(target["env"].items())] if target["env"] else []
     # 값을 여러 개 받는 플래그 (--add-dir 등) 가 지시를 먹지 않게 -- 로 끊는다
     prompt = ["--", buildResumePrompt(target["pauseRecord"], note)] if target.get("pauseRecord") else []
@@ -593,14 +640,20 @@ def closeTarget(target, planPath, plan):
         run(["tmux", "kill-pane", "-t", pane])
         return
 
+    notice = buildParkedNotice(plan["name"])
+
+    # claude 가 끝나고 원래 셸로 돌아간 pane — 셸이 프롬프트를 그린 뒤 터미널에 안내를 찍는다
     if not ownsPane:
-        target["shell"] = "메인 pane 에 셸이 남음"
+        time.sleep(SHELL_PROMPT_SECONDS)
+        written = writeToPane(pane, notice)
+        target["shell"] = "메인 pane 에 셸이 남음 · " + ("다시 여는 법을 찍음" if written else "다시 여는 법을 찍지 못함")
         return
 
     shell = os.environ.get("SHELL", "/bin/zsh")
-    result = run(["tmux", "respawn-pane", "-k", "-t", pane, "-c", target["cwd"], shell])
+    command = f"printf '%s\\n' {shlex.quote(notice)}; exec {shlex.quote(shell)}"
+    result = run(["tmux", "respawn-pane", "-k", "-t", pane, "-c", target["cwd"], command])
     run(["tmux", "set-option", "-p", "-u", "-t", pane, "remain-on-exit"])
-    target["shell"] = "메인 pane 에 셸을 새로 띄움" if result.returncode == 0 else "셸을 띄우지 못해 메인 pane 이 빈 채로 남음"
+    target["shell"] = "메인 pane 에 셸을 새로 띄우고 다시 여는 법을 찍음" if result.returncode == 0 else "셸을 띄우지 못해 메인 pane 이 빈 채로 남음"
 
 
 def readStatus(target):
@@ -783,7 +836,7 @@ def closeBundle(args):
     startWorker(bundlePath, bundleDir / "log")
     print(f"닫기 시작했습니다 — idle 인 세션부터 닫고 다시 열지 않습니다. 진행: {bundleDir / 'log'} · 기록: {bundlePath}")
     print(f"다시 열기: 아무 Claude 세션에서 \"{name} 묶음 다시 열어줘\", 또는 tmux 안의 셸에서 "
-          f"python3 {shlex.quote(os.path.abspath(__file__))} --reopen {shlex.quote(name)} "
+          f"{buildReopenCommand(name)} "
           f"(플러그인을 갱신하면 이 스크립트 경로가 바뀝니다 — 그때는 Claude 세션에서 부르세요)")
 
     return 0
@@ -950,7 +1003,8 @@ def reopenBundle(name, dryRun):
         print("아무것도 열지 않았습니다 — 위 사유를 푼 뒤 다시 실행하세요")
         return EXIT_STOPPED
 
-    note = readReopenNote()
+    # 닫는 중에 멈춘 묶음은 닫은 시각이 없다 — 닫기 시작한 시각 (더 이르다) 으로 본다
+    note = readReopenNote(bundle.get("closedAt") or bundle.get("startedAt") or "")
 
     if dryRun:
         if not inTmux:

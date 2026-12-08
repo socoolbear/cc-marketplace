@@ -24,6 +24,10 @@ import tempfile
 import time
 from pathlib import Path
 
+# 사용자 tmux 안에서 돌려도 그 tmux 를 가리키지 않게 — tmux 안인 경우는 아래에서 가짜 값으로 따로 본다
+os.environ.pop("TMUX", None)
+os.environ.pop("TMUX_PANE", None)
+
 SCRIPT = Path(__file__).resolve().parent.parent / "skills" / "restart-sessions" / "scripts" / "restart.py"
 spec = importlib.util.spec_from_file_location("restart", SCRIPT)
 restart = importlib.util.module_from_spec(spec)
@@ -158,6 +162,9 @@ with tempfile.TemporaryDirectory() as workDir:
     check("지시에 기록 경로가 들어가고 자리표시자는 남지 않음",
           [str(restart.PAUSE_DIR / "p-s.md") in commandParts[6], "{record}" in commandParts[6], "\n" in commandParts[6]],
           [True, False, False])
+    check("재시작 지시는 같은 자리에서 다시 열었다는 문장으로 시작",
+          commandParts[6].startswith("restart-sessions 재시작으로 이 세션을 닫았다가 같은 자리에서 다시 열었습니다. 멈춘 지점 기록 "),
+          True)
     check("dry-run 표시 — 기록 유무가 보임",
           [restart.describeRecord(working).startswith("멈춘 지점 기록 있음"),
            restart.describeRecord(resting).startswith("멈춘 지점 기록 없음")],
@@ -250,10 +257,6 @@ def tmuxCommands(subcommand):
     return [call for call in tmuxCalls if call[1] == subcommand]
 
 
-# 이 시험을 tmux 안에서 돌려도 tmux 밖으로 보이게 (tmux 안인 경우는 아래에서 가짜 값으로 따로 본다)
-os.environ.pop("TMUX", None)
-os.environ.pop("TMUX_PANE", None)
-
 with tempfile.TemporaryDirectory() as workDir:
     workRoot = Path(workDir)
     restart.STATE_ROOT = workRoot / "state"
@@ -293,12 +296,17 @@ with tempfile.TemporaryDirectory() as workDir:
     bundle = json.loads(bundlePath.read_text())
     check("--close: 모두 닫음", [target["state"] for target in bundle["targets"]], ["closed"] * 4)
     check("--close: 하위 세션 pane 만 닫음", sorted(call[-1] for call in tmuxCommands("kill-pane")), ["%2", "%3", "%4"])
-    check("--close: 다시 열지 않음 (claude 를 띄우는 tmux 호출 없음)",
-          [call for call in tmuxCalls if any("claude" in part for part in call)], [])
+    check("--close: 다시 열지 않음 (세션을 --resume 으로 띄우는 tmux 호출 없음)",
+          [call for call in tmuxCalls if any("--resume sid-" in part for part in call)], [])
     mainTarget = next(target for target in bundle["targets"] if target["name"] == "m")
-    check("--close: 메인 pane 에는 셸을 새로 띄움",
-          [[call[-1] for call in tmuxCommands("respawn-pane")], mainTarget.get("shell")],
-          [[os.environ.get("SHELL", "/bin/zsh")], "메인 pane 에 셸을 새로 띄움"])
+    respawned = [call[-1] for call in tmuxCommands("respawn-pane")]
+    check("--close: 메인 pane 에는 다시 여는 법을 찍고 셸을 새로 띄움",
+          [len(respawned), respawned[0].startswith("printf "), "묶음 m 을 닫아 두었습니다" in respawned[0],
+           "--reopen m" in respawned[0], "claude --resume … 이 보이면 메인 하나만" in respawned[0],
+           respawned[0].endswith(f"; exec {shlex.quote(os.environ.get('SHELL', '/bin/zsh'))}"), mainTarget.get("shell")],
+          [1, True, True, True, True, True, "메인 pane 에 셸을 새로 띄우고 다시 여는 법을 찍음"])
+    printed = subprocess.run(["/bin/sh", "-c", respawned[0].rpartition("; exec ")[0]], capture_output=True, text=True).stdout
+    check("--close: 찍는 명령이 셸에서 안내 네 줄을 그대로 냄", printed, restart.buildParkedNotice("m") + "\n")
     check("--close: 기록을 묶음 폴더로 옮김",
           [sorted(path.name for path in (bundleDir / "pause").iterdir()), list(restart.PAUSE_DIR.iterdir())],
           [["m-c-x.md", "m.md"], []])
@@ -306,6 +314,24 @@ with tempfile.TemporaryDirectory() as workDir:
           [bool(bundle["closedAt"]), bundle["targets"][0]["seat"]["kind"] in ("main", "pane", "window"),
            all("parent" in target and "resumeArgs" in target and "env" in target for target in bundle["targets"])],
           [True, True, True])
+
+    # claude 가 셸 안에서 돈 메인 — 끝나면 원래 셸로 돌아가므로 셸을 띄우지 않고 그 pane 의 터미널에 안내만 찍는다
+    restart.SHELL_PROMPT_SECONDS = 0
+    fakeTty = workRoot / "fake-tty"
+    fakeTty.write_text("")
+    shellMain = parkTarget(startDetachedSleep(), "s", "%9")
+    shellMain["seat"] = {"kind": "main"}
+    fakeDisplay[("%9", "#{pane_pid}")] = "1"
+    fakeDisplay[("%9", "#{pane_tty}")] = str(fakeTty)
+    tmuxCalls.clear()
+    restart.closeTarget(shellMain, workRoot / "s-plan.json", {"name": "s", "targets": [shellMain]})
+    check("--close (셸 안의 메인): 셸을 띄우지 않고 터미널에 다시 여는 법을 찍음",
+          [tmuxCommands("respawn-pane"), tmuxCommands("set-option"), shellMain["shell"], "--reopen s" in fakeTty.read_text(),
+           b"\r\n" in fakeTty.read_bytes()],
+          [[], [], "메인 pane 에 셸이 남음 · 다시 여는 법을 찍음", True, True])
+    fakeDisplay[("%9", "#{pane_tty}")] = str(workRoot / "no-such-tty")
+    check("--close: 터미널이 없으면 찍지 않고 파일도 만들지 않음",
+          [restart.writeToPane("%9", "x"), (workRoot / "no-such-tty").exists()], [False, False])
 
     code, output = captureOutput(restart.closeBundle, argparse.Namespace(prefix=["m"], only=[], all=False, dry_run=False, timeout=10))
     check("--close: 같은 이름으로 닫아 둔 묶음이 있으면 멈춤 (종료코드 3)", [code, "이미 있습니다" in output], [3, True])
@@ -330,10 +356,16 @@ with tempfile.TemporaryDirectory() as workDir:
           [["1. m", "메인 (새 window)"], ["2. m-a", "m window 의 pane"], ["3. m-c", "자기 window"],
            ["4. m-c-x", "m-c window 의 pane"]])
     commandLines = [line for line in lines if line.startswith("claude --resume")]
-    check("--reopen --dry-run: 명령 — --resume + 이름 · 모델, 기록이 있는 세션만 이어가기 지시 + 닫아 둔 말",
+    check("--reopen --dry-run: 명령 — --resume + 이름 · 모델, 기록이 있는 세션만 이어가기 지시",
           [len(commandLines), commandLines[0].startswith("claude --resume sid-m -n m --model fable --"),
-           "닫아 뒀다가" in commandLines[0], "--" in shlex.split(commandLines[1])],
-          [4, True, True, False])
+           "--" in shlex.split(commandLines[1])],
+          [4, True, False])
+    reopenPrompt = shlex.split(commandLines[0])[-1]
+    check("--reopen: 지시는 새 자리에 다시 열었다는 문장으로 시작 (같은 자리 문장은 없음)",
+          [reopenPrompt.startswith("닫아 둔 묶음을 새 자리에 다시 열었습니다. 멈춘 지점 기록 "), "같은 자리에서" in reopenPrompt],
+          [True, False])
+    check("--reopen: 닫은 시각 뒤의 커밋을 보라는 말에 bundle.json 의 닫은 시각이 들어감",
+          [f'git log --since="{bundle["closedAt"]}"' in reopenPrompt, "{closedAt}" in reopenPrompt], [True, False])
     check("--reopen --dry-run: 아무것도 바꾸지 않음", [bundleDir.exists(), tmuxCommands("new-window")], [True, []])
 
     (restart.PROJECTS_DIR / "p" / "sid-m-a.jsonl").unlink()

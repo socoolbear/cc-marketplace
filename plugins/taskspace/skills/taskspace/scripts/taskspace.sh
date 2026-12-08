@@ -54,7 +54,7 @@ usage() {
   cat >&2 <<'EOF'
 사용법: taskspace.sh <서브커맨드> [인자...]
 
-  root                                       루트 절대경로 출력
+  root                                       루트 절대경로 출력 (아무것도 만들지 않음)
   init [<dir>] [<url>[=<name>]...]           최초 세팅 (디렉토리 · git init · .gitignore · tasks/CLAUDE.md · bare 등록)
   add  [<url>[=<name>]...]                   bare 등록. 인자 없으면 repos.txt 의 미등록 항목 전부
   repos                                      등록된 repo 와 기본 브랜치 · 열린 worktree 수
@@ -134,14 +134,19 @@ find_root() {
   done
 }
 
-locate_root() {
+# 루트를 찾기만 한다 (아무것도 만들지 않는다) — 경로만 묻는 root 서브커맨드
+find_root_or_die() {
   ROOT="$(find_root)" || die 2 "taskspace 루트 (.bares/ 또는 repos.txt 가 있는 디렉토리) 를 찾지 못했습니다. 'taskspace.sh init [<dir>] [<url>...]' 로 최초 세팅하세요."
-  mkdir -p "${ROOT}/.bares" "${ROOT}/tasks"
   log "📁 root: ${ROOT}"
 }
 
+locate_root() {
+  find_root_or_die
+  mkdir -p "${ROOT}/.bares" "${ROOT}/tasks"
+}
+
 # 루트를 찾고, 되돌리기 쉬운 반영 (archive 하위 폴더 제외 규칙 한 줄) 은 바로 채운다 — 다른 장비에서 upgrade 를 잊어도 채워지게.
-# 경로만 묻는 root 서브커맨드는 locate_root 를 써서 파일을 고치지 않는다. 쓰기에 실패해도 (읽기 전용 등) 명령은 계속한다
+# 경로만 묻는 root 서브커맨드는 find_root_or_die 를 써서 폴더 · 파일을 만들지 않는다. 쓰기에 실패해도 (읽기 전용 등) 명령은 계속한다
 require_root() {
   locate_root
 
@@ -2571,6 +2576,36 @@ handoff_snapshot() {
     git -C "${wt}" commit-tree --no-gpg-sign -p HEAD -m "taskspace handoff: 커밋 안 한 변경 (옮기기 전용 임시 커밋)" "${tree}"
 }
 
+# 안 실은 것이 떠나는 장비의 어디에 남는지 — 작업 폴더의 파일은 임시 커밋을 만든 worktree 면 stash 로, 아니면 작업 폴더에 그대로.
+# submodule 은 stash 가 그 안을 건드리지 않아 submodule 에 남는다
+handoff_left_place() {
+  local kind=$1 snap=$2
+
+  [[ "${kind}" != "submodule" ]] || { printf 'submodule\n'; return 0; }
+  [[ -z "${snap}" ]] || { printf 'stash\n'; return 0; }
+  printf 'worktree\n'
+}
+
+# handoff_left_place 값들 (기록은 prompts) 을 종류별 건수 문장으로. .prompts/ 는 무시되는 폴더라 stash 에 들어가지 않는다
+handoff_left_summary() {
+  local place stash=0 worktree=0 submodule=0 prompts=0 text=""
+
+  for place in "$@"; do
+    case "${place}" in
+      stash) stash=$((stash + 1)) ;;
+      worktree) worktree=$((worktree + 1)) ;;
+      submodule) submodule=$((submodule + 1)) ;;
+      prompts) prompts=$((prompts + 1)) ;;
+    esac
+  done
+
+  [[ "${stash}" -eq 0 ]] || text="${text:+${text} / }작업 폴더의 큰 파일 · 제외 경로 ${stash}건 → stash (위 🧹 줄)"
+  [[ "${worktree}" -eq 0 ]] || text="${text:+${text} / }작업 폴더의 큰 파일 · 제외 경로 ${worktree}건 → 작업 폴더에 그대로"
+  [[ "${submodule}" -eq 0 ]] || text="${text:+${text} / }submodule 변경 ${submodule}건 → 그 submodule 안에 그대로"
+  [[ "${prompts}" -eq 0 ]] || text="${text:+${text} / }.prompts/ 의 md 아닌 파일 · 큰 md · 비밀 값 꼴 기록 ${prompts}건 → .prompts/ 에 그대로 (stash 에 없음)"
+  printf '%s\n' "${text}"
+}
+
 # <src> 아래 기록 (*.md, HANDOFF_RECORD_BYTES 이하) 을 <dst> 로 복사한다. 싣지 않은 것은 '<이름>␟<크기>' 로 <skipped> 파일에 적는다.
 # 앞선 unpack 이 풀어 놓은 handoff-*/ 폴더는 건너뛴다
 handoff_collect_records() {
@@ -2700,7 +2735,7 @@ handoff_pack() {
   # worktree 마다 — 자동 대상은 검사하고 임시 커밋을 만든다, 나머지는 깨끗한지만 본다
   local path rel br head url upstream snap secrets kind name detail value auto_count=0 change_count
   local a_rel=() a_path=() a_br=() a_head=() a_url=() a_up=() a_snap=() a_ahead=() a_onremote=() a_changes=()
-  local m_lines=() not_carried=() local_lines=() task_files=() seen_skips=""
+  local m_lines=() not_carried=() left_places=() local_lines=() task_files=() seen_skips=""
 
   while IFS= read -r path <&3; do
     rel="${path#"$(physical_dir "${task_dir}")/"}"
@@ -2751,7 +2786,9 @@ handoff_pack() {
     fi
 
     while IFS="${HANDOFF_SEP}" read -r kind name detail; do
-      [[ -n "${kind}" ]] && not_carried+=("${kind} ${rel}/${name} ${detail}")
+      [[ -n "${kind}" ]] || continue
+      not_carried+=("${kind} ${rel}/${name} ${detail}")
+      left_places+=("$(handoff_left_place "${kind}" "${snap}")")
     done < "${HANDOFF_STAGE}/excluded-${auto_count}"
 
     change_count=0
@@ -2801,7 +2838,9 @@ handoff_pack() {
   done
   handoff_collect_records "${task_dir}/.prompts" "${HANDOFF_STAGE}/prompts/_task" "_task" "${skipped_file}"
   while IFS="${HANDOFF_SEP}" read -r name detail; do
-    [[ -n "${name}" ]] && not_carried+=("record ${name} ${detail}")
+    [[ -n "${name}" ]] || continue
+    not_carried+=("record ${name} ${detail}")
+    left_places+=(prompts)
   done < "${skipped_file}"
 
   # 비밀 값 꼴이 있는 기록 파일은 그 파일만 뺀다
@@ -2811,6 +2850,7 @@ handoff_pack() {
     secret_lines="$(awk -v prefix="${secret_file}:" 'index($0, prefix) == 1 { print substr($0, length(prefix) + 1) }' <<< "${secrets}" | paste -sd, -)"
     rm -f -- "${HANDOFF_STAGE}/prompts/${secret_file}"
     not_carried+=("secret ${secret_file} 줄${secret_lines}")
+    left_places+=(prompts)
     log "⚠️  [secret] 기록 ${secret_file} (줄 ${secret_lines}) 에 비밀 값 꼴 — 이 파일은 싣지 않습니다"
   done < <(cut -d: -f1 <<< "${secrets}" | sort -u)
 
@@ -2928,7 +2968,7 @@ handoff_pack() {
   done
 
   log "✅ 옮길 준비 끝: worktree ${auto_count}개, 기록 .handoff/${id}/ (커밋 · push 함)"
-  [[ ${#not_carried[@]} -eq 0 ]] || log "🚫 안 실은 것 ${#not_carried[@]}건 — manifest 「안 실음」 (큰 파일 · 제외 경로는 이 장비 stash 에 있음)"
+  [[ ${#not_carried[@]} -eq 0 ]] || log "🚫 안 실은 것 ${#not_carried[@]}건 — manifest 「안 실음」. 이 장비에 남은 곳: $(handoff_left_summary ${left_places[@]+"${left_places[@]}"})"
   [[ ${#local_lines[@]} -eq 0 ]] || log "🔑 .local/ 에 있는 것 (도착 장비에서 직접 채움): ${local_lines[*]}"
   [[ ${#task_files[@]} -eq 0 ]] || log "🔑 태스크 전용 실파일 (도착 장비에서 직접 채움): ${task_files[*]}"
   log "➡️  도착 장비: 플러그인을 갱신 (taskspace $(plugin_version) 이상) 한 뒤 '${id} 옮겨 온 태스크 이어받아줘' — 이 장비의 세션은 닫습니다"
@@ -3219,7 +3259,7 @@ cmd=$1
 shift
 
 case "${cmd}" in
-  root)  locate_root; printf '%s\n' "${ROOT}" ;;
+  root)  find_root_or_die; printf '%s\n' "${ROOT}" ;;
   init)  cmd_init "$@" ;;
   add)   cmd_add "$@" ;;
   repos) cmd_repos ;;
