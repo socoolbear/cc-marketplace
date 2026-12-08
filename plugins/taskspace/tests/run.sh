@@ -618,6 +618,51 @@ testCommitEdges() {
   checkLacks "commit: 합치기로 넘어가지 않음" "합치지 못했습니다" "${out}"
 }
 
+# archive 하위 폴더 — tasks/ 에서 무시되던 하위 폴더가 done 뒤 commit 에 딸려 올라가지 않는다. 일부러 추적하던 파일은 옮긴 쪽에서도 추적을 잇는다
+testArchiveSubdirs() {
+  local ws="${SANDBOX}/archive-sub" old="${SANDBOX}/archive-old" out files
+
+  git init -q "${ws}"
+  runTs "${ws}" init >/dev/null 2>&1
+  checkContains "init: archive 하위 폴더 제외 줄" "archive/*/*/" "$(cat "${ws}/.gitignore")"
+  git -C "${ws}" add -A && git -C "${ws}" commit -qm init
+  runTs "${ws}" new S-1 >/dev/null 2>&1
+  mkdir -p "${ws}/tasks/S-1/scratch" "${ws}/tasks/S-1/kept"
+  echo "시험 코드" >"${ws}/tasks/S-1/scratch/test.sh"
+  echo "주제 문서" >"${ws}/tasks/S-1/design.md"
+  echo "일부러 추적" >"${ws}/tasks/S-1/kept/plan.md"
+  git -C "${ws}" add -f tasks/S-1/kept/plan.md && git -C "${ws}" commit -qm kept
+  runTs "${ws}" done S-1 >/dev/null 2>&1
+  runTs "${ws}" commit S-1 -m "S-1 완료" >/dev/null 2>&1
+  files="$(git -C "${ws}" ls-files)"
+  checkContains "done → commit: 바로 아래 파일은 올라감" "archive/S-1/design.md" "${files}"
+  checkLacks "done → commit: 무시되던 하위 폴더는 올라가지 않음" "archive/S-1/scratch" "${files}"
+  checkContains "done → commit: 일부러 추적하던 하위 폴더 파일은 옮긴 쪽에서 이어 추적" "archive/S-1/kept/plan.md" "${files}"
+  checkLacks "done → commit: 옮기기 전 경로는 지워짐" "tasks/S-1/" "${files}"
+
+  # 첨부 줄만 있는 옛 워크스페이스 — upgrade 가 줄을 채우고, 이미 추적 중인 archive 하위 폴더는 그대로 둔다
+  git init -q "${old}"
+  mkdir -p "${old}/.bares" "${old}/tasks" "${old}/archive/OLD-1/sub"
+  printf '.bares/\n.local/\nshared/\ntasks/*/*/\narchive/*/attachments/\n' >"${old}/.gitignore"
+  echo "# OLD-1" >"${old}/archive/OLD-1/notes.md"
+  echo "옛 하위 폴더" >"${old}/archive/OLD-1/sub/z.md"
+  git -C "${old}" add -A && git -C "${old}" commit -qm old
+  out="$(runTs "${old}" check 2>&1)"
+  checkContains "옛 .gitignore → check 사유" ".gitignore 에 archive 하위 폴더 제외 규칙 없음" "${out}"
+  out="$(runTs "${old}" upgrade 2>&1)"
+  checkContains "upgrade: 줄 추가" "archive 하위 폴더 제외 규칙 추가" "${out}"
+  checkContains "upgrade: 이미 추적 중인 하위 폴더 알림" "이미 추적 중인 archive 하위 폴더 1개는 그대로 둔다" "${out}"
+  check "upgrade: .gitignore 에 한 번만" "1" "$(grep -cxF 'archive/*/*/' "${old}/.gitignore")"
+  checkContains "upgrade: 추적 중인 파일은 그대로" "archive/OLD-1/sub/z.md" "$(git -C "${old}" ls-files)"
+  out="$(runTs "${old}" upgrade 2>&1)"
+  checkLacks "upgrade 두 번: 다시 넣지 않음" "제외 규칙 추가" "${out}"
+
+  # 일부러 푼 규칙 ("!archive/…") 이 있으면 덮지 않는다
+  printf '.bares/\ntasks/*/*/\n!archive/*/attachments/\n' >"${old}/.gitignore"
+  out="$(runTs "${old}" upgrade 2>&1)"
+  checkLacks "!archive 규칙이 있으면 줄을 넣지 않음" "제외 규칙 추가" "${out}"
+}
+
 # ---------------------------------------------------------------- handoff (다른 장비로 옮기기)
 # 원격은 모두 sandbox 안의 file:// 저장소. 떠나는 쪽 · 도착 쪽 워크스페이스는 루트 · 홈 경로가 다르다
 
@@ -1021,6 +1066,7 @@ testBrokenEnvironment
 testSpeed
 testCommit
 testCommitEdges
+testArchiveSubdirs
 testIntakeModel
 hoGitConfig
 testHandoffRoundTrip

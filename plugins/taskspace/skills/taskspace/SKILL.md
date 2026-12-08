@@ -10,11 +10,11 @@ description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두
 
 ## 1. 구조와 전제
 
-`.bares/` 에 여러 repo 를 bare 저장소로 중앙 등록해 두고, 이슈 하나(TASK-ID)마다 `tasks/<TASK-ID>/` 아래에 관련 repo 의 worktree 를 한 벌 모아 둔다. 태스크가 끝나면(완료·보류·폐기) `archive/<TASK-ID>/` 로 옮겨 진행 중 목록에서 빠진다 — worktree 는 없고 notes.md·CLAUDE.md 등 추적 파일과 받아 둔 원문 첨부 (`attachments/`, ignore) 만 남는다. **워크스페이스 루트 자체가 git repo** 다 (여러 워크스페이스를 묶는 상위 repo 안에 만들면 그 상위 repo 가 대신 추적한다 — 10절) — `.gitignore`·`repos.txt`·`requires.txt` (선택)·`tasks/CLAUDE.md`·`tasks/INDEX.md`·`tasks/*/notes.md`·`tasks/*/CLAUDE.md`·`archive/*/notes.md`·`archive/*/CLAUDE.md`·`.decide/log/` (결정 질문 기록) 만 추적하고, `.bares/`·`.local/`·`shared/`·각 worktree 는 ignore 한다.
+`.bares/` 에 여러 repo 를 bare 저장소로 중앙 등록해 두고, 이슈 하나(TASK-ID)마다 `tasks/<TASK-ID>/` 아래에 관련 repo 의 worktree 를 한 벌 모아 둔다. 태스크가 끝나면(완료·보류·폐기) `archive/<TASK-ID>/` 로 옮겨 진행 중 목록에서 빠진다 — worktree 는 없고 notes.md·CLAUDE.md 등 바로 아래 추적 파일과 하위 폴더 (받아 둔 원문 첨부 `attachments/` 등, ignore) 만 남는다. **워크스페이스 루트 자체가 git repo** 다 (여러 워크스페이스를 묶는 상위 repo 안에 만들면 그 상위 repo 가 대신 추적한다 — 10절) — `.gitignore`·`repos.txt`·`requires.txt` (선택)·`tasks/CLAUDE.md`·`tasks/INDEX.md`·`tasks/*/notes.md`·`tasks/*/CLAUDE.md`·`archive/*/notes.md`·`archive/*/CLAUDE.md`·`.decide/log/` (결정 질문 기록) 만 추적하고, `.bares/`·`.local/`·`shared/`·태스크와 archive 의 하위 폴더 (각 worktree 포함) 는 ignore 한다.
 
 ```
 <워크스페이스 루트>/            ← git repo (notes 추적용)
-├── .gitignore                   # .bares/ · .local/ · shared/ · tasks/*/*/ · archive/*/attachments/ 제외
+├── .gitignore                   # .bares/ · .local/ · shared/ · tasks/*/*/ · archive/*/*/ 제외
 ├── repos.txt                    # 추적 — 등록한 repo 목록 (다른 머신 복원용)
 ├── requires.txt                 # 추적 — 선택. 장비에 있어야 하는 플러그인·경로 선언 (9-1절. 묶는 상위 repo 의 꼭대기에 둬도 된다)
 ├── .decide/log/                 # 추적 — 결정 질문 기록 (workstyle 기록 훅이 세션마다 <날짜>-<세션>.jsonl 로 씀, commit 이 함께 올림)
@@ -36,7 +36,7 @@ description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두
 └── archive/<TASK-ID>/            # 끝난 태스크 (완료·보류·폐기) — worktree 없음, done/hold/abandon 이 이동
     ├── notes.md                  # 추적 — 상태·일시·사유·보존 브랜치 기록
     ├── CLAUDE.md                 # 추적 — 선택 (있었으면 그대로)
-    └── attachments/              # ignore — 선택 (있었으면 그대로)
+    └── attachments/ 등 하위 폴더  # ignore — 선택 (있었으면 그대로. archive/*/*/ 규칙 전에 이미 추적하던 것은 계속 추적)
 ```
 
 루트는 `$TS root` 로 판별한다 (`TASKSPACE_ROOT` 환경변수 > cwd 부터 상위로 `.bares/` 또는 `repos.txt` 탐색 — clone 직후엔 `.bares/` 가 없어서 `repos.txt` 가 마커다). **루트를 찾지 못하면 taskspace 워크스페이스가 아직 없다는 뜻이다** — 추측으로 `.bares/` 를 만들지 말고 사용자에게 두 갈래를 제시해 고르게 한다:
@@ -300,7 +300,7 @@ $TS handoff unpack <TASK-ID> [--dry-run]
 
 같은 훅이 요구 선언 (9-1절) 도 본다 — 필수 항목이 이 장비에 없으면 "taskspace 워크스페이스 … 가 요구하는 것 중 이 장비에 없는 것이 있습니다" 와 항목별 명령을 한 줄로 알린다. upgrade 안내와 따로 나오고 서로 막지 않는다.
 
-**자동으로 채워지는 것:** `.gitignore` 의 첨부 제외 규칙 (`archive/*/attachments/`) 한 줄은 명령을 실행할 때 바로 채우고 `🙈 .gitignore: 첨부 제외 규칙 추가` 를 출력한다 (경로만 묻는 `root` 와 읽기 전용 `check` 는 제외, 다른 줄은 건드리지 않는다). 그 폴더가 이미 ignore 되고 있거나 (상위 repo 의 규칙 포함) `.gitignore` 가 taskspace 가 만든 것이 아니면 (`tasks/*/*/` 줄 없음 — `/tasks/*/*/` 처럼 고쳐 쓴 경우 포함) 건드리지 않는다. 그런 워크스페이스는 `archive/*/attachments/` 를 직접 넣는다. 이 줄이 출력되면 워크스페이스 repo 에 미커밋 변경이 생겼다고 보고에 적는다. 태스크를 옮기거나 `tasks/CLAUDE.md` 를 바꾸는 반영은 `upgrade` 로만 한다.
+**자동으로 채워지는 것:** `.gitignore` 의 archive 하위 폴더 제외 규칙 (`archive/*/*/` — `tasks/*/*/` 로 무시되던 하위 폴더가 `done` 으로 archive 에 간 뒤 커밋되지 않게) 한 줄은 명령을 실행할 때 바로 채우고 `🙈 .gitignore: archive 하위 폴더 제외 규칙 추가` 를 출력한다 (경로만 묻는 `root` 와 읽기 전용 `check` 는 제외, 다른 줄은 건드리지 않는다). 이미 추적 중인 archive 하위 폴더 파일은 그대로 추적되고 (`upgrade` 가 그 수를 알린다), `commit` 은 옮기기 전에 추적하던 하위 폴더 파일을 옮긴 쪽에서도 이어 추적한다. 그 폴더가 이미 ignore 되고 있거나 (상위 repo 의 규칙 포함) `!archive/…` 로 일부러 푼 규칙이 있거나 `.gitignore` 가 taskspace 가 만든 것이 아니면 (`tasks/*/*/` 줄 없음 — `/tasks/*/*/` 처럼 고쳐 쓴 경우 포함) 건드리지 않는다. 그런 워크스페이스는 `archive/*/*/` 를 직접 넣는다. 이 줄이 출력되면 워크스페이스 repo 에 미커밋 변경이 생겼다고 보고에 적는다. 태스크를 옮기거나 `tasks/CLAUDE.md` 를 바꾸는 반영은 `upgrade` 로만 한다.
 
 ```bash
 $TS upgrade

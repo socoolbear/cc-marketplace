@@ -3,7 +3,7 @@
 #
 # 구조:
 #   <root>/                 워크스페이스 repo (notes 추적용)
-#   ├── .gitignore          .bares/ .local/ shared/ tasks/*/*/ archive/*/attachments/
+#   ├── .gitignore          .bares/ .local/ shared/ tasks/*/*/ archive/*/*/
 #   ├── repos.txt           등록한 repo 목록 (<url>[=<name>] 한 줄씩)
 #   ├── requires.txt        선택 — 이 워크스페이스에서 일하는 장비에 있어야 하는 플러그인·경로 선언 (check 가 빠진 것을 알린다.
 #                           워크스페이스를 묶는 상위 repo 의 꼭대기에 둬도 된다)
@@ -16,7 +16,7 @@
 #   ├── tasks/<ID>/         진행 중 — notes.md (추적) · attachments/ 원문 첨부 (ignore) · <repo>/ worktree (ignore) · <repo>/.prompts/ 스크래치 (info/exclude)
 #   ├── .decide/log/        결정 질문 기록 (추적 — workstyle 기록 훅이 세션마다 쓰고 commit 이 함께 올린다)
 #   ├── .handoff/<ID>/      다른 장비로 옮기는 중인 기록 (추적 — handoff pack 이 쓰고 unpack 이 지운다. manifest.md · pause/ · prompts/)
-#   └── archive/<ID>/       끝난 태스크 (완료·보류·폐기) — notes.md 등 추적 파일과 attachments/ (ignore), worktree 없음 (done/hold/abandon 이 이동)
+#   └── archive/<ID>/       끝난 태스크 (완료·보류·폐기) — notes.md 등 바로 아래 추적 파일과 하위 폴더 (attachments/ 등, ignore), worktree 없음 (done/hold/abandon 이 이동)
 #
 # macOS 기본 bash 3.2 호환 (연관배열·mapfile 사용 금지, 빈 배열은 ${arr[@]+"${arr[@]}"}).
 set -euo pipefail
@@ -28,9 +28,10 @@ GITIGNORE_LINES=".bares/
 .local/
 shared/
 tasks/*/*/
-archive/*/attachments/"
-# 2.8.0 에서 추가된 줄 — 기존 워크스페이스에는 require_root 가 이 줄만 채운다 (나머지 줄은 init 이 넣는다)
-ATTACHMENTS_IGNORE_LINE="archive/*/attachments/"
+archive/*/*/"
+# archive 하위 폴더 제외 줄 (2.8.0 의 archive/*/attachments/ 를 2.21.0 에서 넓힘) — 기존 워크스페이스에는 require_root 가
+# 이 줄만 채운다 (나머지 줄은 init 이 넣는다). tasks/ 에서 tasks/*/*/ 로 무시되던 하위 폴더가 archive 로 옮겨진 뒤 커밋되지 않게
+ARCHIVE_IGNORE_LINE="archive/*/*/"
 
 # 표식(<!-- taskspace:begin/end -->) 도입 전, 정확히 이 내용이었던 tasks/CLAUDE.md 의 해시 목록
 # (끝 개행 차이 무시, content_hash 로 계산). upgrade 가 "사용자가 안 고친 구버전 원본"인지 판별하는 데만 쓴다.
@@ -126,17 +127,17 @@ locate_root() {
   log "📁 root: ${ROOT}"
 }
 
-# 루트를 찾고, 되돌리기 쉬운 반영 (첨부 제외 규칙 한 줄) 은 바로 채운다 — 다른 장비에서 upgrade 를 잊어도 채워지게.
+# 루트를 찾고, 되돌리기 쉬운 반영 (archive 하위 폴더 제외 규칙 한 줄) 은 바로 채운다 — 다른 장비에서 upgrade 를 잊어도 채워지게.
 # 경로만 묻는 root 서브커맨드는 locate_root 를 써서 파일을 고치지 않는다. 쓰기에 실패해도 (읽기 전용 등) 명령은 계속한다
 require_root() {
   locate_root
 
   gitignore_needs_update || return 0
 
-  if ensure_line "${ROOT}/.gitignore" "${ATTACHMENTS_IGNORE_LINE}" 2>/dev/null; then
-    log "🙈 .gitignore: 첨부 제외 규칙 추가 (${ATTACHMENTS_IGNORE_LINE}) — 워크스페이스 repo 에 미커밋 변경"
+  if ensure_line "${ROOT}/.gitignore" "${ARCHIVE_IGNORE_LINE}" 2>/dev/null; then
+    log "🙈 .gitignore: archive 하위 폴더 제외 규칙 추가 (${ARCHIVE_IGNORE_LINE}) — 워크스페이스 repo 에 미커밋 변경"
   else
-    log "⚠️  .gitignore 에 첨부 제외 규칙을 넣지 못했습니다 (쓰기 불가) — 계속 진행"
+    log "⚠️  .gitignore 에 archive 하위 폴더 제외 규칙을 넣지 못했습니다 (쓰기 불가) — 계속 진행"
   fi
 }
 
@@ -429,7 +430,7 @@ upgrade_reasons() {
   done < <(grep -l -- '^- 완료 일시:' "${ROOT}"/tasks/*/notes.md 2>/dev/null)
 
   if gitignore_needs_update && [[ -w "${ROOT}/.gitignore" ]]; then
-    printf '.gitignore 에 첨부 제외 규칙 없음\n'
+    printf '.gitignore 에 archive 하위 폴더 제외 규칙 없음\n'
   fi
 
   if claude_upgradable; then
@@ -649,17 +650,18 @@ ensure_gitignore() {
   done <<< "${GITIGNORE_LINES}"
 }
 
-# archive 의 첨부 폴더가 실제로 ignore 되지 않으면 0 (2.8.0 에서 추가된 규칙).
+# archive 의 하위 폴더가 실제로 ignore 되지 않으면 0 (2.8.0 의 첨부 규칙을 2.21.0 에서 하위 폴더 전부로 넓힘).
 # 줄 비교가 아니라 git 의 판정을 쓴다 — 규칙을 상위 repo 의 .gitignore 에 뒀거나 "/archive/..." 처럼 고쳐 쓴 워크스페이스를 오래됐다고 보지 않기 위해.
 # git repo 밖이면 (종료 코드 128) 판정할 수 없으므로 1.
-# 줄이 이미 있는데도 ignore 되지 않으면 (사용자가 "!" 규칙으로 일부러 푼 경우) 더 넣을 것이 없으므로 1
+# 줄이 이미 있는데도 ignore 되지 않거나 "!archive/…" 규칙이 있으면 (사용자가 일부러 푼 경우) 덮지 않으려고 1
 gitignore_needs_update() {
   local status=0
 
-  git -C "${ROOT}" check-ignore -q "archive/_/attachments/" 2>/dev/null || status=$?
+  git -C "${ROOT}" check-ignore -q "archive/_/_/" 2>/dev/null || status=$?
   [[ "${status}" -eq 1 ]] || return 1
 
-  ! grep -qxF -- "${ATTACHMENTS_IGNORE_LINE}" "${ROOT}/.gitignore" 2>/dev/null || return 1
+  ! grep -qxF -- "${ARCHIVE_IGNORE_LINE}" "${ROOT}/.gitignore" 2>/dev/null || return 1
+  ! grep -q -- '^!/\{0,1\}archive/' "${ROOT}/.gitignore" 2>/dev/null || return 1
 
   # taskspace 가 만든 .gitignore 일 때만 (worktree 제외 규칙이 그 표시다) — 루트로 잘못 잡힌 다른 repo 의 .gitignore 를 고치지 않는다
   grep -qxF -- 'tasks/*/*/' "${ROOT}/.gitignore" 2>/dev/null
@@ -1626,7 +1628,7 @@ cmd_resume() {
 cmd_upgrade() {
   require_root
 
-  local d id n finished moved=0 skipped_cwd="" idle_list="" unmovable="" claude_result
+  local d id n finished moved=0 skipped_cwd="" idle_list="" unmovable="" claude_result tracked_subdirs
 
   for d in "${ROOT}"/tasks/*/; do
     [[ -d "${d}" ]] || continue
@@ -1666,10 +1668,20 @@ cmd_upgrade() {
   claude_result="$(upgrade_tasks_claude)"
   log "🗺️  tasks/CLAUDE.md: ${claude_result}"
 
+  tracked_subdirs="$(tracked_archive_subdirs)"
+  if [[ "${tracked_subdirs}" -gt 0 ]]; then
+    log "ℹ️  이미 추적 중인 archive 하위 폴더 ${tracked_subdirs}개는 그대로 둔다 (제외 규칙은 추적하지 않던 파일에만 적용)"
+  fi
+
   write_index
   log "📇 tasks/INDEX.md 갱신"
 
   log "✅ upgrade 요약: 레거시 이전 ${moved}건${skipped_cwd:+ · cwd 로 건너뜀: ${skipped_cwd}}${idle_list:+ · 수동 처리 필요(완료 일시 없는 idle): ${idle_list}}${unmovable:+ · 수동 처리 필요(옮길 수 없음): ${unmovable}} · CLAUDE.md: ${claude_result}"
+}
+
+# 이미 추적 중인 archive 하위 폴더 (archive/<ID>/<폴더>/) 의 수. git repo 밖이면 0
+tracked_archive_subdirs() {
+  git -C "${ROOT}" ls-files -- archive 2>/dev/null | awk -F/ 'NF > 3 { print $1 "/" $2 "/" $3 }' | sort -u | grep -c . || true
 }
 
 # ---------------------------------------------------------------- requires (요구 선언)
@@ -2066,6 +2078,19 @@ up_to_date_with_upstream() {
   [[ -z "$(git -C "${ROOT}" rev-list '@{u}..HEAD' 2>/dev/null)" ]]
 }
 
+# done · hold · abandon · resume 이 태스크를 옮기면, 옮기기 전 경로에서 추적하던 하위 폴더 파일이 옮긴 쪽에서는 무시돼
+# (tasks/*/*/ · archive/*/*/) git add -A 가 지우기만 올린다 — 옮긴 쪽에 같은 파일이 있으면 그것만 -f 로 올려 추적을 잇는다
+carry_tracked_files() {
+  local from=$1 to=$2 path target
+
+  while IFS= read -r path; do
+    target="${to}/${path#"${from}"/}"
+    [[ -f "${ROOT}/${target}" ]] || continue
+    git -C "${ROOT}" check-ignore -q -- "${target}" 2>/dev/null || continue
+    git_retry git -C "${ROOT}" add -f -- "${target}" 2>/dev/null || true
+  done < <(git -C "${ROOT}" ls-files --deleted -- "${from}" 2>/dev/null)
+}
+
 # 워크스페이스 repo 에 이 태스크의 기록만 커밋 · push 한다 (8절 「워크스페이스 repo 커밋」).
 # 대상: tasks/<ID> · archive/<ID> · tasks/INDEX.md · .decide/log (결정 질문 기록) · .handoff/<ID> 중 무시되지 않고 바뀐 것만 —
 # 없는 경로 · git 이 모르는 경로를 commit 에 넘기면 전체가 실패하므로 걸러서 넘긴다. 다른 태스크의 notes.md 는 섞지 않는다.
@@ -2092,6 +2117,9 @@ cmd_commit() {
   if [[ -f "${ROOT}/.handoff/${id}/manifest.md" || -n "$(git -C "${ROOT}" ls-files -- ".handoff/${id}" 2>/dev/null)" ]]; then
     candidates+=(".handoff/${id}")
   fi
+
+  carry_tracked_files "tasks/${id}" "archive/${id}"
+  carry_tracked_files "archive/${id}" "tasks/${id}"
 
   for candidate in "${candidates[@]}"; do
     git -C "${ROOT}" check-ignore -q -- "${candidate}" 2>/dev/null && continue
