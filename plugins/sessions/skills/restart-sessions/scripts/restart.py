@@ -2,6 +2,9 @@
 """열어 둔 Claude Code 세션을 닫고 같은 자리 (tmux pane · Herdr 터미널) 에서 같은 인자 + --resume 으로 다시 연다.
 
 usage: restart.py [--all] [--only NAME]... [--prefix NAME]... [--dry-run] [--timeout SEC]
+       restart.py --prefix NAME --close [--dry-run] [--timeout SEC]
+       restart.py --parked
+       restart.py --reopen NAME [--dry-run]
 
 - 대상: ~/.claude/sessions/<pid>.json 에 적힌 살아 있는 interactive 세션 중 tmux pane 이나 Herdr 터미널에 있는 것.
   기본은 실행 중인 버전이 설치된 버전 (`claude --version`) 과 다른 세션만, --all 이면 전부.
@@ -17,7 +20,15 @@ usage: restart.py [--all] [--only NAME]... [--prefix NAME]... [--dry-run] [--tim
 - 이어가기: 상태 폴더의 pause/<세션 이름>.md (멈춘 지점 기록, 이름이 없으면 세션 ID) 가 있는 세션만 그 기록을 이번 실행 폴더로 옮기고
   기록 경로를 담은 이어가기 지시 (references/resume-prompt.txt) 를 첫 프롬프트로 넘긴다. 기록이 없는 세션은 프롬프트 없이 연다.
 
-출력: 대상 목록과 상태 폴더 경로. 종료코드: 0 시작함 (또는 dry-run) · 1 대상 없음 · 2 인자 오류
+닫아 두기 (--close): 같은 대상 · 순서 · 기다림으로 닫되 다시 열지 않는다. 하위 세션 pane 은 닫고 메인 pane 에는 셸을 남긴다.
+  상태 폴더의 parked/<묶음 이름>/ 에 bundle.json (세션마다 이름 · 세션 ID · cwd · 다시 열 인자 · 환경 변수 · 부모 · 자리) 과
+  pause/ (멈춘 지점 기록) 을 남긴다. tmux 만 (Herdr 세션이 있으면 거절).
+다시 열기 (--reopen): tmux 안에서 메인 → 하위 세션 → 손자 순으로 새 window · pane 을 만들어 --resume 으로 연다
+  (닫을 때의 pane 은 없다고 본다). 다 열리면 parked/<묶음 이름>/ 을 이번 실행 폴더 (restart-<시각>/) 로 옮긴다.
+  일부만 열렸으면 그대로 두고, 다시 실행하면 이미 떠 있는 세션은 넘어간다.
+
+출력: 대상 목록과 상태 폴더 경로. 종료코드: 0 시작함 (또는 dry-run) · 1 대상 없음 · 2 인자 오류 ·
+3 멈춤 (닫아 둔 같은 이름 · Herdr 세션 · tmux 밖 · 대화 기록 없음 · 같은 이름이 떠 있음 · 일부만 열림)
 """
 import argparse
 import ctypes
@@ -38,7 +49,16 @@ SESSIONS_DIR = Path.home() / ".claude" / "sessions"
 STATE_ROOT = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "claude-sessions"
 # 닫기 전에 세션마다 남기는 멈춘 지점 기록 (<세션 이름>.md) — 있으면 다시 열 때 이어가기 지시를 넘긴다
 PAUSE_DIR = STATE_ROOT / "pause"
+# 닫아 둔 묶음 (--close) — parked/<묶음 이름>/bundle.json · pause/
+PARKED_ROOT = STATE_ROOT / "parked"
+# 대화 기록 파일 (~/.claude/projects/<프로젝트>/<세션 ID>.jsonl) — 없으면 --resume 으로 열 수 없다
+PROJECTS_DIR = Path.home() / ".claude" / "projects"
 RESUME_PROMPT_FILE = Path(__file__).resolve().parent.parent / "references" / "resume-prompt.txt"
+# 닫아 뒀다 다시 열 때 이어가기 지시에 덧붙이는 말
+REOPEN_NOTE_FILE = Path(__file__).resolve().parent.parent / "references" / "reopen-note.txt"
+# 다시 열 때 한 window 에 세션 pane 말고 둘 pane 수 — child-session spawn.sh 와 같다 (더 나누면 폭이 좁아짐)
+MAX_SIDE_PANES = 3
+EXIT_STOPPED = 3
 POLL_SECONDS = 2
 EXIT_WAIT_SECONDS = 15
 REOPEN_WAIT_SECONDS = 60
@@ -84,6 +104,8 @@ NOT_CARRIED_ENV = {
 CARRIED_ENV_NAMES = {"STATUSLINE_LINK_URL", "CHILD_SESSION_DEPTH", "CHILD_SESSION_COORDINATOR", "CHILD_SESSION_MAIN"}
 # 아직 닫지 않은 대상의 상태
 OPEN_STATES = ("pending", "waiting")
+# 자리 종류 (닫아 둘 때 적고 다시 열 때 그대로 만든다)
+SEAT_LABELS = {"main": "메인 (새 window)", "window": "자기 window", "pane": "{owner} window 의 pane"}
 
 
 def log(message):
@@ -271,11 +293,16 @@ def movePauseRecord(recordName, stateDir):
     return str(destination)
 
 
-def buildResumePrompt(recordPath):
-    """이어가기 지시 — references 의 지시문에 기록 경로를 넣고 한 줄로 편다."""
+def buildResumePrompt(recordPath, note=""):
+    """이어가기 지시 — references 의 지시문에 기록 경로를 넣고 한 줄로 편다. note 가 있으면 뒤에 덧붙인다."""
     template = " ".join(RESUME_PROMPT_FILE.read_text().split())
+    prompt = template.replace("{record}", recordPath)
 
-    return template.replace("{record}", recordPath)
+    return f"{prompt} {note}" if note else prompt
+
+
+def readReopenNote():
+    return " ".join(REOPEN_NOTE_FILE.read_text().split())
 
 
 def isAlive(pid):
@@ -426,10 +453,10 @@ def collectSessions(args, installedVersion, ownPid):
     return orderTargets(targets), skipped
 
 
-def buildCommand(target, sessionId):
+def buildCommand(target, sessionId, note=""):
     envPrefix = ["env"] + [f"{key}={value}" for key, value in sorted(target["env"].items())] if target["env"] else []
     # 값을 여러 개 받는 플래그 (--add-dir 등) 가 지시를 먹지 않게 -- 로 끊는다
-    prompt = ["--", buildResumePrompt(target["pauseRecord"])] if target.get("pauseRecord") else []
+    prompt = ["--", buildResumePrompt(target["pauseRecord"], note)] if target.get("pauseRecord") else []
 
     return shlex.join(envPrefix + ["claude", "--resume", sessionId] + target["resumeArgs"] + prompt)
 
@@ -536,6 +563,46 @@ def restartTarget(target, planPath, plan):
     target["state"] = "failed: 다시 연 세션이 보이지 않음"
 
 
+def tmuxValue(pane, formatText):
+    """tmux pane 의 값 하나 (#{window_id} 등). 못 읽으면 빈 문자열."""
+    return run(["tmux", "display", "-p", "-t", pane, formatText]).stdout.strip()
+
+
+def closeTarget(target, planPath, plan):
+    """닫아 두기 — 닫고 다시 열지 않는다. 하위 세션 pane 은 닫고, 메인 pane 에는 셸을 남긴다."""
+    target["state"] = "closing"
+    savePlan(planPath, plan)
+    pane = target["place"]["pane"]
+    keepsShell = target["seat"]["kind"] == "main"
+    # claude 가 pane 의 첫 프로세스면 끝날 때 pane 도 닫힌다 — 잡아 두고 셸을 새로 띄운다
+    ownsPane = tmuxValue(pane, "#{pane_pid}") == str(target["pid"])
+
+    if keepsShell and ownsPane:
+        run(["tmux", "set-option", "-p", "-t", pane, "remain-on-exit", "on"])
+
+    os.kill(target["pid"], signal.SIGTERM)
+
+    if not waitForExit(target["pid"]):
+        target["state"] = "failed: 종료되지 않음"
+        return
+
+    target["pauseRecord"] = movePauseRecord(target["recordName"], planPath.parent)
+    target["state"] = "closed"
+
+    if not keepsShell:
+        run(["tmux", "kill-pane", "-t", pane])
+        return
+
+    if not ownsPane:
+        target["shell"] = "메인 pane 에 셸이 남음"
+        return
+
+    shell = os.environ.get("SHELL", "/bin/zsh")
+    result = run(["tmux", "respawn-pane", "-k", "-t", pane, "-c", target["cwd"], shell])
+    run(["tmux", "set-option", "-p", "-u", "-t", pane, "remain-on-exit"])
+    target["shell"] = "메인 pane 에 셸을 새로 띄움" if result.returncode == 0 else "셸을 띄우지 못해 메인 pane 이 빈 채로 남음"
+
+
 def readStatus(target):
     return (readSessionFile(target["pid"]) or {}).get("status")
 
@@ -563,6 +630,12 @@ def work(planPath):
             if not target["self"] and hasOpenDescendant(target, plan["targets"]):
                 continue
 
+            if not isAlive(target["pid"]) and plan.get("mode") == "close":
+                target["pauseRecord"] = movePauseRecord(target["recordName"], planPath.parent)
+                target["state"] = "closed"
+                log(f"{target['name']}: 이미 종료됨 — 닫아 둔 것으로 적음")
+                continue
+
             if not isAlive(target["pid"]):
                 target["state"] = "skipped: 이미 종료됨"
                 log(f"{target['name']}: 이미 종료돼 다시 열지 않음")
@@ -578,6 +651,12 @@ def work(planPath):
                 target["lastStatus"] = status
                 continue
 
+            if plan.get("mode") == "close":
+                log(f"{target['name']}: 닫음 (다시 열지 않음)")
+                closeTarget(target, planPath, plan)
+                log(f"{target['name']}: {target['state']}{' · ' + target['shell'] if target.get('shell') else ''}")
+                continue
+
             log(f"{target['name']}: 닫고 다시 엶")
             restartTarget(target, planPath, plan)
             log(f"{target['name']}: {target['state']}{' · ' + str(target.get('newVersion')) if target.get('newVersion') else ''}")
@@ -586,14 +665,351 @@ def work(planPath):
         time.sleep(POLL_SECONDS)
 
     for target in plan["targets"]:
-        if target["state"] in OPEN_STATES:
-            target["state"] = f"skipped: 제한 시간 넘음 ({target.get('lastStatus')})"
-            log(f"{target['name']}: 제한 시간 안에 {target.get('lastStatus')} 가 끝나지 않아 두었음 — 손으로 다시 열려면 닫은 뒤: "
-                f"{buildCommand(target, target['sessionId'])}")
+        if target["state"] not in OPEN_STATES:
+            continue
+
+        target["state"] = f"skipped: 제한 시간 넘음 ({target.get('lastStatus')})"
+
+        if plan.get("mode") == "close":
+            log(f"{target['name']}: 제한 시간 안에 {target.get('lastStatus')} 가 끝나지 않아 닫지 않고 두었음")
+            continue
+
+        log(f"{target['name']}: 제한 시간 안에 {target.get('lastStatus')} 가 끝나지 않아 두었음 — 손으로 다시 열려면 닫은 뒤: "
+            f"{buildCommand(target, target['sessionId'])}")
+
+    if plan.get("mode") == "close":
+        plan["closedAt"] = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+        savePlan(planPath, plan)
+        closed = sum(target["state"] == "closed" for target in plan["targets"])
+        log(f"끝 — 닫아 둠 {closed}/{len(plan['targets'])} · 다시 열기: --reopen {plan['name']}")
+        return
 
     savePlan(planPath, plan)
     reopened = sum(target["state"] == "reopened" for target in plan["targets"])
     log(f"끝 — 다시 엶 {reopened}/{len(plan['targets'])}")
+
+
+def findParentName(name, names):
+    """child-session 이름은 <부모>-<접미사> — 묶음 안에서 '<이름>-' 로 시작하는 가장 긴 이름이 부모."""
+    parents = [other for other in names if name.startswith(f"{other}-")]
+
+    return max(parents, key=len) if parents else None
+
+
+def assignSeats(targets, bundleName):
+    """닫아 둘 때 세션마다 부모와 자리 종류를 적는다. 한 window 에서 이름이 가장 짧은 세션 (조상) 이 그 window 의 주인이다."""
+    names = [target["name"] for target in targets]
+
+    for target in targets:
+        target["window"] = tmuxValue(target["place"]["pane"], "#{window_id}")
+
+    for target in targets:
+        target["parent"] = findParentName(target["name"], names)
+        owner = min((other for other in targets if other["window"] == target["window"]), key=lambda other: len(other["name"]))
+
+        if target["name"] == bundleName:
+            target["seat"] = {"kind": "main"}
+        elif owner is target:
+            target["seat"] = {"kind": "window"}
+        else:
+            target["seat"] = {"kind": "pane", "owner": owner["name"]}
+
+
+def readModel(resumeArgs):
+    """다시 열 인자의 --model 값 (없으면 None — 대화가 저장된 모델로 열린다)."""
+    for index, token in enumerate(resumeArgs):
+        if token == "--model" and index + 1 < len(resumeArgs):
+            return resumeArgs[index + 1]
+
+        if token.startswith("--model="):
+            return token.split("=", 1)[1]
+
+    return None
+
+
+def findParkedRecord(target, bundleDir):
+    record = bundleDir / "pause" / f"{target['recordName']}.md"
+
+    return str(record) if record.is_file() else None
+
+
+def describeSeat(seat):
+    return SEAT_LABELS[seat["kind"]].format(owner=seat.get("owner"))
+
+
+def closeBundle(args):
+    """--close: 묶음을 닫아 두고 parked/<묶음 이름>/ 에 다시 열 기록을 남긴다."""
+    if len(args.prefix) != 1 or args.only or args.all:
+        print("--close 는 --prefix <묶음 이름> 하나와 씁니다 (--only · --all 과 함께 쓰지 않음)", file=sys.stderr)
+        return 2
+
+    name = args.prefix[0]
+    bundleDir = PARKED_ROOT / name
+
+    if bundleDir.exists():
+        print(f"같은 이름으로 닫아 둔 묶음이 이미 있습니다: {bundleDir} — 먼저 다시 열거나 (--reopen {name}) 정리하세요")
+        return EXIT_STOPPED
+
+    targets, skipped = collectSessions(args, None, findOwnClaudePid())
+
+    for line in skipped:
+        print(f"  두는 세션: {line}")
+
+    herdr = [target["name"] for target in targets if target["place"]["kind"] != "tmux"]
+
+    if herdr:
+        print(f"Herdr 터미널의 세션은 닫아 두기를 지원하지 않습니다: {', '.join(herdr)}")
+        return EXIT_STOPPED
+
+    if not targets:
+        print("닫아 둘 세션이 없습니다")
+        return 1
+
+    assignSeats(targets, name)
+
+    for target in targets:
+        target["model"] = readModel(target["resumeArgs"])
+        print(f"  닫아 둘 세션: {describe(target)} · {describeSeat(target['seat'])}")
+        print(f"    다시 열 때: {describeRecord(target)}")
+
+    if args.dry_run:
+        return 0
+
+    bundleDir.mkdir(parents=True)
+    bundlePath = bundleDir / "bundle.json"
+    startedAt = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+    savePlan(bundlePath, {"mode": "close", "name": name, "startedAt": startedAt, "closedAt": None,
+                          "timeout": args.timeout, "targets": targets})
+    startWorker(bundlePath, bundleDir / "log")
+    print(f"닫기 시작했습니다 — idle 인 세션부터 닫고 다시 열지 않습니다. 진행: {bundleDir / 'log'} · 기록: {bundlePath}")
+    print(f"다시 열기: 아무 Claude 세션에서 \"{name} 묶음 다시 열어줘\", 또는 tmux 안의 셸에서 "
+          f"python3 {shlex.quote(os.path.abspath(__file__))} --reopen {shlex.quote(name)} "
+          f"(플러그인을 갱신하면 이 스크립트 경로가 바뀝니다 — 그때는 Claude 세션에서 부르세요)")
+
+    return 0
+
+
+def readBundle(bundlePath):
+    try:
+        return json.loads(bundlePath.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def findMainTarget(bundle):
+    mains = [target for target in bundle["targets"] if target.get("seat", {}).get("kind") == "main"]
+
+    return mains[0] if mains else min(bundle["targets"], key=lambda target: len(target["name"]))
+
+
+def listParked():
+    """--parked: 닫아 둔 묶음마다 이름 · 닫은 시각 · 세션 수 · 메인의 작업 디렉토리."""
+    readBundles = [readBundle(path) for path in sorted(PARKED_ROOT.glob("*/bundle.json"))]
+    bundles = [bundle for bundle in readBundles if bundle and bundle.get("targets")]
+
+    if not bundles:
+        print("닫아 둔 묶음이 없습니다")
+        return 1
+
+    for bundle in bundles:
+        closedAt = bundle.get("closedAt") or f"닫는 중 (시작 {bundle.get('startedAt')})"
+        print(f"{bundle['name']} · 닫은 시각 {closedAt} · 세션 {len(bundle['targets'])}개 · {findMainTarget(bundle)['cwd']}")
+
+    return 0
+
+
+def listRunningSessions():
+    """살아 있는 interactive 세션을 이름별로."""
+    running = {}
+
+    for path in SESSIONS_DIR.glob("*.json"):
+        info = readSessionFile(path.stem)
+
+        if not info or info.get("kind") != "interactive" or not isAlive(info.get("pid", 0)):
+            continue
+
+        running[info.get("name") or info["sessionId"][:8]] = info
+
+    return running
+
+
+def hasTranscript(sessionId):
+    return any(PROJECTS_DIR.glob(f"*/{sessionId}.jsonl"))
+
+
+def countAncestors(target, targets):
+    return sum(target["name"].startswith(f"{other['name']}-") for other in targets)
+
+
+def checkReopen(targets, running):
+    """다시 열기 전 확인 — 멈출 사유 목록. 같은 세션 ID 로 이미 떠 있는 세션은 넘어갈 것으로 적는다."""
+    problems = []
+
+    for target in targets:
+        live = running.get(target["name"])
+        target["alreadyOpen"] = bool(live) and live.get("sessionId") == target["sessionId"]
+
+        if target["alreadyOpen"]:
+            continue
+
+        if live:
+            problems.append(f"{target['name']}: 같은 이름의 세션이 이미 떠 있음 (세션 ID {live.get('sessionId')})")
+
+        if not hasTranscript(target["sessionId"]):
+            problems.append(f"{target['name']}: 대화 기록 파일이 이 장비에 없음 ({PROJECTS_DIR}/*/{target['sessionId']}.jsonl)")
+
+        if not Path(target["cwd"]).is_dir():
+            problems.append(f"{target['name']}: 작업 디렉토리가 없음 ({target['cwd']})")
+
+    return problems
+
+
+def listSidePanes(anchorPane):
+    """anchor 와 같은 window 의 다른 pane 을 키 큰 순서로."""
+    output = run(["tmux", "list-panes", "-t", anchorPane, "-F", "#{pane_height} #{pane_id}"]).stdout
+    panes = [line.split() for line in output.splitlines() if len(line.split()) == 2 and line.split()[1] != anchorPane]
+
+    return [pane for _, pane in sorted(panes, key=lambda pair: -int(pair[0]))]
+
+
+def openWindow(tmuxSession, name, cwd, command):
+    result = run(["tmux", "new-window", "-d", "-t", f"{tmuxSession}:", "-n", name, "-c", cwd, "-P", "-F", "#{pane_id}", command])
+
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def openPaneBeside(anchorPane, cwd, command):
+    """child-session spawn.sh 와 같은 꼴 — 첫 pane 은 anchor 오른쪽, 그다음은 가장 키 큰 다른 pane 을 위아래로 나누고 높이를 고르게.
+    자리가 다 찼으면 None (호출 쪽이 새 window 로)."""
+    sidePanes = listSidePanes(anchorPane)
+
+    if len(sidePanes) >= MAX_SIDE_PANES:
+        return None
+
+    split = ["-h", "-t", anchorPane] if not sidePanes else ["-v", "-t", sidePanes[0]]
+    result = run(["tmux", "split-window", "-d"] + split + ["-c", cwd, "-P", "-F", "#{pane_id}", command])
+
+    if result.returncode != 0:
+        return None
+
+    if sidePanes:
+        run(["tmux", "select-layout", "-E", "-t", result.stdout.strip()])
+
+    return result.stdout.strip()
+
+
+def waitForSession(sessionId):
+    deadline = time.time() + REOPEN_WAIT_SECONDS
+
+    while time.time() < deadline:
+        if findReopened(sessionId, None):
+            return True
+
+        time.sleep(1)
+
+    return False
+
+
+def copyParkedRecord(target, bundleDir, stateDir):
+    """닫아 둘 때 옮겨 둔 기록을 이번 실행 폴더에 복사해 그 경로를 돌려준다 (묶음 폴더를 옮긴 뒤에도 지시의 경로가 살아 있게)."""
+    record = findParkedRecord(target, bundleDir)
+
+    if not record:
+        return None
+
+    destination = stateDir / "pause" / Path(record).name
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(record, destination)
+
+    return str(destination)
+
+
+def reopenBundle(name, dryRun):
+    """--reopen: 닫아 둔 묶음을 tmux 의 새 window · pane 으로 다시 연다 (메인 → 하위 세션 → 손자)."""
+    bundleDir = PARKED_ROOT / name
+    bundlePath = bundleDir / "bundle.json"
+    bundle = readBundle(bundlePath)
+
+    if not bundle:
+        print(f"닫아 둔 묶음이 없습니다: {bundlePath} (목록: --parked)")
+        return EXIT_STOPPED
+
+    inTmux = bool(os.environ.get("TMUX") and os.environ.get("TMUX_PANE"))
+
+    if not inTmux and not dryRun:
+        print("tmux 안에서만 다시 엽니다 — tmux 세션 안의 Claude 세션이나 셸에서 부르세요")
+        return EXIT_STOPPED
+
+    targets = sorted(bundle["targets"], key=lambda target: (countAncestors(target, bundle["targets"]), target["name"]))
+    problems = checkReopen(targets, listRunningSessions())
+
+    for problem in problems:
+        print(f"  멈춤: {problem}")
+
+    if problems:
+        print("아무것도 열지 않았습니다 — 위 사유를 푼 뒤 다시 실행하세요")
+        return EXIT_STOPPED
+
+    note = readReopenNote()
+
+    if dryRun:
+        if not inTmux:
+            print("  (tmux 밖 — 실제로 열 때는 tmux 안에서 부릅니다)")
+
+        for order, target in enumerate(targets, 1):
+            target["pauseRecord"] = findParkedRecord(target, bundleDir)
+            state = "이미 떠 있음 — 넘어감" if target["alreadyOpen"] else describeRecord(target)
+            print(f"  {order}. {target['name']} · {describeSeat(target['seat'])} · {state}")
+
+            if not target["alreadyOpen"]:
+                print(f"    {buildCommand(target, target['sessionId'], note)}")
+
+        return 0
+
+    stateDir = STATE_ROOT / f"restart-{datetime.now():%Y%m%d-%H%M%S}"
+    stateDir.mkdir(parents=True, exist_ok=True)
+    tmuxSession = tmuxValue(os.environ["TMUX_PANE"], "#{session_name}")
+    shell = os.environ.get("SHELL", "/bin/zsh")
+    running = listRunningSessions()
+    anchors = {}  # 세션 이름 → 그 세션의 pane (그 세션 window 에 pane 으로 여는 세션의 기준)
+
+    for target in targets:
+        if target["alreadyOpen"]:
+            anchors[target["name"]] = (running[target["name"]].get("tmux") or "").rpartition(".")[2] or None
+            print(f"  {target['name']}: 이미 떠 있음 — 넘어감")
+            continue
+
+        target["pauseRecord"] = copyParkedRecord(target, bundleDir, stateDir)
+        command = f"{buildCommand(target, target['sessionId'], note)}; exec {shlex.quote(shell)}"
+        seat = target["seat"]
+        pane = None
+
+        if seat["kind"] == "pane" and anchors.get(seat["owner"]):
+            pane = openPaneBeside(anchors[seat["owner"]], target["cwd"], command)
+
+        if not pane:
+            pane = openWindow(tmuxSession, target["name"], target["cwd"], command)
+
+        if not pane:
+            target["state"] = "failed: window · pane 을 만들지 못함"
+            print(f"  {target['name']}: {target['state']}")
+            continue
+
+        anchors[target["name"]] = pane
+        target["state"] = "reopened" if waitForSession(target["sessionId"]) else "failed: 다시 연 세션이 보이지 않음"
+        print(f"  {target['name']}: {target['state']} · {pane}")
+
+    savePlan(bundlePath, bundle)
+    left = [target["name"] for target in targets if not target["alreadyOpen"] and target.get("state") != "reopened"]
+
+    if left:
+        print(f"일부만 열렸습니다 — 안 열린 세션: {', '.join(left)}. 다시 실행하면 이미 떠 있는 세션은 넘어갑니다")
+        return EXIT_STOPPED
+
+    bundleDir.replace(stateDir / "parked")
+    print(f"다 열었습니다 — 기록은 {stateDir / 'parked'} 로 옮겼습니다")
+
+    return 0
 
 
 def startWorker(planPath, logPath):
@@ -612,6 +1028,10 @@ def parseArgs():
                         help="이름이 NAME 이거나 NAME- 로 시작하는 세션 (한 세션과 그 하위 세션), 버전과 상관없이 (여러 번)")
     parser.add_argument("--dry-run", action="store_true", help="대상과 다시 열 명령만 출력")
     parser.add_argument("--timeout", type=int, default=3600, help="세션이 idle 이 되길 기다리는 최대 초 (기본 3600)")
+    parser.add_argument("--close", action="store_true",
+                        help="--prefix 로 고른 묶음을 닫아 두기만 하고 다시 열지 않음 (기록은 parked/<묶음 이름>/)")
+    parser.add_argument("--parked", action="store_true", help="닫아 둔 묶음 목록")
+    parser.add_argument("--reopen", metavar="NAME", help="닫아 둔 묶음을 tmux 의 새 window · pane 으로 다시 엶")
     parser.add_argument("--work", metavar="PLAN", help=argparse.SUPPRESS)
 
     return parser.parse_args()
@@ -623,6 +1043,15 @@ def main():
     if args.work:
         work(Path(args.work))
         return 0
+
+    if args.parked:
+        return listParked()
+
+    if args.reopen:
+        return reopenBundle(args.reopen, args.dry_run)
+
+    if args.close:
+        return closeBundle(args)
 
     installedVersion = readInstalledVersion()
 

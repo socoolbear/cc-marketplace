@@ -10,8 +10,13 @@
 - 시험 대상은 --only <시험 세션 이름> 으로 좁힌다. 사용자가 쓰는 세션은 닫지 않는다
 """
 import argparse
+import contextlib
 import importlib.util
+import io
+import json
+import os
 import shlex
+import signal
 import shutil
 import subprocess
 import sys
@@ -187,6 +192,201 @@ with tempfile.TemporaryDirectory() as workDir:
     process.wait()
 
 check("환경 변수를 공백 그대로 읽음", procArgs and procArgs[1].get("CLAUDE_CODE_X"), "a b")
+
+
+# ---------------------------------------------------------------- 닫아 두기 · 다시 열기
+# 상태 · 세션 · 대화 기록 폴더는 임시 폴더로 바꾸고, tmux 호출은 가짜로 받아 적기만 한다 (실제 tmux · 세션을 건드리지 않는다)
+
+def startDetachedSleep():
+    """우리 자식이 아닌 sleep — 끝나면 바로 거둬져 (좀비가 남지 않아) 닫힘을 볼 수 있다."""
+    output = subprocess.run(["/bin/sh", "-c", "sleep 60 >/dev/null 2>&1 & echo $!"], capture_output=True, text=True).stdout
+
+    return int(output.strip())
+
+
+def writeSessionFile(pid, name, sessionId, pane="%0"):
+    (restart.SESSIONS_DIR / f"{pid}.json").write_text(json.dumps(
+        {"pid": pid, "name": name, "sessionId": sessionId, "kind": "interactive", "status": "idle", "tmux": f"s:1.{pane}"}))
+
+
+def parkTarget(pid, name, pane):
+    return {"pid": pid, "name": name, "sessionId": f"sid-{name}", "cwd": str(workRoot), "env": {},
+            "resumeArgs": ["-n", name, "--model", "fable"], "place": {"kind": "tmux", "pane": pane}, "self": False,
+            "recordName": name, "state": "pending", "version": "1"}
+
+
+tmuxCalls = []
+fakeDisplay = {}
+fakePaneCounter = [100]
+realRun = restart.run
+
+
+def fakeRun(args, check=False):
+    if args[0] != "tmux":
+        return realRun(args, check)
+
+    tmuxCalls.append(args)
+    stdout = ""
+
+    if args[1] == "display":
+        stdout = fakeDisplay.get((args[-2], args[-1]), "s")
+    elif args[1] in ("new-window", "split-window"):
+        fakePaneCounter[0] += 1
+        stdout = f"%{fakePaneCounter[0]}"
+
+    return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+
+
+def captureOutput(function, *arguments):
+    buffer = io.StringIO()
+
+    with contextlib.redirect_stdout(buffer):
+        code = function(*arguments)
+
+    return code, buffer.getvalue()
+
+
+def tmuxCommands(subcommand):
+    return [call for call in tmuxCalls if call[1] == subcommand]
+
+
+# 이 시험을 tmux 안에서 돌려도 tmux 밖으로 보이게 (tmux 안인 경우는 아래에서 가짜 값으로 따로 본다)
+os.environ.pop("TMUX", None)
+os.environ.pop("TMUX_PANE", None)
+
+with tempfile.TemporaryDirectory() as workDir:
+    workRoot = Path(workDir)
+    restart.STATE_ROOT = workRoot / "state"
+    restart.PAUSE_DIR = restart.STATE_ROOT / "pause"
+    restart.PARKED_ROOT = restart.STATE_ROOT / "parked"
+    restart.SESSIONS_DIR = workRoot / "sessions"
+    restart.PROJECTS_DIR = workRoot / "projects"
+    restart.POLL_SECONDS = 0.1
+    restart.run = fakeRun
+    for folder in (restart.PAUSE_DIR, restart.SESSIONS_DIR, restart.PROJECTS_DIR / "p"):
+        folder.mkdir(parents=True)
+
+    # 묶음 m — m (메인, claude 가 pane 의 첫 프로세스) · m-a (메인 window 의 pane) · m-c (자기 window) · m-c-x (m-c window 의 pane)
+    pids = {name: startDetachedSleep() for name in ("m", "m-a", "m-c", "m-c-x")}
+    panes = {"m": "%1", "m-a": "%2", "m-c": "%3", "m-c-x": "%4"}
+    parkTargets = [parkTarget(pids[name], name, panes[name]) for name in ("m", "m-a", "m-c", "m-c-x")]
+    for name, pane in panes.items():
+        writeSessionFile(pids[name], name, f"sid-{name}", pane)
+        fakeDisplay[(pane, "#{window_id}")] = "@1" if name in ("m", "m-a") else "@2"
+        fakeDisplay[(pane, "#{pane_pid}")] = str(pids[name]) if name == "m" else "1"
+    (restart.PAUSE_DIR / "m.md").write_text("# m 기록")
+    (restart.PAUSE_DIR / "m-c-x.md").write_text("# m-c-x 기록")
+
+    restart.assignSeats(parkTargets, "m")
+    check("닫아 둘 때 자리 종류 — 메인 · 메인 window 의 pane · 자기 window · 조율 window 의 pane",
+          [(target["name"], restart.describeSeat(target["seat"]), target["parent"]) for target in parkTargets],
+          [("m", "메인 (새 window)", None), ("m-a", "m window 의 pane", "m"), ("m-c", "자기 window", "m"),
+           ("m-c-x", "m-c window 의 pane", "m-c")])
+
+    bundleDir = restart.PARKED_ROOT / "m"
+    bundleDir.mkdir(parents=True)
+    bundlePath = bundleDir / "bundle.json"
+    restart.savePlan(bundlePath, {"mode": "close", "name": "m", "startedAt": "2026-12-08 10:00:00", "closedAt": None,
+                                  "timeout": 30, "targets": parkTargets})
+    with contextlib.redirect_stdout(io.StringIO()):
+        restart.work(bundlePath)
+    bundle = json.loads(bundlePath.read_text())
+    check("--close: 모두 닫음", [target["state"] for target in bundle["targets"]], ["closed"] * 4)
+    check("--close: 하위 세션 pane 만 닫음", sorted(call[-1] for call in tmuxCommands("kill-pane")), ["%2", "%3", "%4"])
+    check("--close: 다시 열지 않음 (claude 를 띄우는 tmux 호출 없음)",
+          [call for call in tmuxCalls if any("claude" in part for part in call)], [])
+    mainTarget = next(target for target in bundle["targets"] if target["name"] == "m")
+    check("--close: 메인 pane 에는 셸을 새로 띄움",
+          [[call[-1] for call in tmuxCommands("respawn-pane")], mainTarget.get("shell")],
+          [[os.environ.get("SHELL", "/bin/zsh")], "메인 pane 에 셸을 새로 띄움"])
+    check("--close: 기록을 묶음 폴더로 옮김",
+          [sorted(path.name for path in (bundleDir / "pause").iterdir()), list(restart.PAUSE_DIR.iterdir())],
+          [["m-c-x.md", "m.md"], []])
+    check("--close: 닫은 시각 · 모델 · 부모 · 자리를 bundle.json 에",
+          [bool(bundle["closedAt"]), bundle["targets"][0]["seat"]["kind"] in ("main", "pane", "window"),
+           all("parent" in target and "resumeArgs" in target and "env" in target for target in bundle["targets"])],
+          [True, True, True])
+
+    code, output = captureOutput(restart.closeBundle, argparse.Namespace(prefix=["m"], only=[], all=False, dry_run=False, timeout=10))
+    check("--close: 같은 이름으로 닫아 둔 묶음이 있으면 멈춤 (종료코드 3)", [code, "이미 있습니다" in output], [3, True])
+    with contextlib.redirect_stderr(io.StringIO()):
+        code = restart.closeBundle(argparse.Namespace(prefix=["m", "n"], only=[], all=False, dry_run=True, timeout=10))
+    check("--close: --prefix 하나만", code, 2)
+
+    code, output = captureOutput(restart.listParked)
+    check("--parked: 이름 · 닫은 시각 · 세션 수 · 메인 작업 디렉토리",
+          [code, output.startswith("m · 닫은 시각 "), f"세션 4개 · {workRoot}" in output], [0, True, True])
+
+    # 다시 열기 — 대화 기록 파일 · 떠 있는 세션 확인
+    for pidFile in restart.SESSIONS_DIR.iterdir():
+        pidFile.unlink()
+    for name in panes:
+        (restart.PROJECTS_DIR / "p" / f"sid-{name}.jsonl").write_text("")
+
+    code, output = captureOutput(restart.reopenBundle, "m", True)
+    lines = [line.strip() for line in output.splitlines()]
+    check("--reopen --dry-run: 여는 순서 · 자리 (메인 → 하위 세션 → 손자)",
+          [line.split(" · ")[0:2] for line in lines if line[:1].isdigit()],
+          [["1. m", "메인 (새 window)"], ["2. m-a", "m window 의 pane"], ["3. m-c", "자기 window"],
+           ["4. m-c-x", "m-c window 의 pane"]])
+    commandLines = [line for line in lines if line.startswith("claude --resume")]
+    check("--reopen --dry-run: 명령 — --resume + 이름 · 모델, 기록이 있는 세션만 이어가기 지시 + 닫아 둔 말",
+          [len(commandLines), commandLines[0].startswith("claude --resume sid-m -n m --model fable --"),
+           "닫아 뒀다가" in commandLines[0], "--" in shlex.split(commandLines[1])],
+          [4, True, True, False])
+    check("--reopen --dry-run: 아무것도 바꾸지 않음", [bundleDir.exists(), tmuxCommands("new-window")], [True, []])
+
+    (restart.PROJECTS_DIR / "p" / "sid-m-a.jsonl").unlink()
+    code, output = captureOutput(restart.reopenBundle, "m", True)
+    check("--reopen: 대화 기록 파일이 없으면 그 세션 이름을 내고 멈춤", [code, "m-a: 대화 기록 파일이 이 장비에 없음" in output], [3, True])
+    (restart.PROJECTS_DIR / "p" / "sid-m-a.jsonl").write_text("")
+
+    writeSessionFile(os.getpid(), "m-c", "다른-세션")
+    code, output = captureOutput(restart.reopenBundle, "m", True)
+    check("--reopen: 같은 이름의 세션이 떠 있으면 멈춤", [code, "m-c: 같은 이름의 세션이 이미 떠 있음" in output], [3, True])
+    (restart.SESSIONS_DIR / f"{os.getpid()}.json").unlink()
+
+    code, output = captureOutput(restart.reopenBundle, "m", False)
+    check("--reopen: tmux 밖이면 거절", [code, "tmux 안에서만" in output], [3, True])
+
+    # 일부만 열린 뒤 다시 실행 — 실제로 열지 않고 tmux 호출 · 세션 확인을 가짜로
+    os.environ["TMUX"] = "/tmp/fake,1,0"
+    os.environ["TMUX_PANE"] = "%0"
+    tmuxCalls.clear()
+    restart.waitForSession = lambda sessionId: sessionId != "sid-m-c-x"
+    code, output = captureOutput(restart.reopenBundle, "m", False)
+    newWindows = tmuxCommands("new-window")
+    splits = tmuxCommands("split-window")
+    check("--reopen: 메인 · 자기 window 는 새 window (이름은 세션 이름)",
+          [[call[call.index("-n") + 1] for call in newWindows], all("; exec " in call[-1] for call in newWindows)],
+          [["m", "m-c"], True])
+    check("--reopen: pane 이던 세션은 주인 window 의 새 pane 으로 (첫 pane 은 오른쪽)",
+          [[call[call.index("-t") + 1] for call in splits], [call[2:4] for call in splits]],
+          [["%101", "%103"], [["-d", "-h"], ["-d", "-h"]]])
+    check("--reopen: 일부만 열리면 종료코드 3 · 묶음 기록은 그대로",
+          [code, "안 열린 세션: m-c-x" in output, bundleDir.exists()], [3, True, True])
+
+    for name, pane in (("m", "%101"), ("m-a", "%102"), ("m-c", "%103")):
+        writeSessionFile(os.getpid() if name == "m" else startDetachedSleep(), name, f"sid-{name}", pane)
+    tmuxCalls.clear()
+    restart.waitForSession = lambda sessionId: True
+    code, output = captureOutput(restart.reopenBundle, "m", False)
+    check("--reopen 다시: 이미 떠 있는 세션은 넘어가고 나머지만 엶",
+          [code, output.count("이미 떠 있음 — 넘어감"), len(tmuxCommands("new-window")),
+           [call[call.index("-t") + 1] for call in tmuxCommands("split-window")]],
+          [0, 3, 0, ["%103"]])
+    movedBundles = list(restart.STATE_ROOT.glob("restart-*/parked/bundle.json"))
+    check("--reopen: 다 열리면 묶음 기록을 이번 실행 폴더로 옮김",
+          [bundleDir.exists(), len(movedBundles), len(list(restart.STATE_ROOT.glob("restart-*/pause/m-c-x.md")))],
+          [False, 1, 1])
+
+    os.environ.pop("TMUX")
+    os.environ.pop("TMUX_PANE")
+    restart.run = realRun
+    for pidFile in restart.SESSIONS_DIR.iterdir():
+        stalePid = json.loads(pidFile.read_text())["pid"]
+        if stalePid != os.getpid():
+            os.kill(stalePid, signal.SIGTERM)
 
 print(f"통과 {passed} · 실패 {failed}")
 sys.exit(1 if failed else 0)
