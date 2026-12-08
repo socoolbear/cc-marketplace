@@ -1,6 +1,6 @@
 ---
 name: taskspace
-description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두고, 이슈 단위 TASK-ID 로 `tasks/<TASK-ID>/` 아래에 repo 별 worktree 와 영구 보존 notes.md 를 격리해 관리하는 taskspace 워크스페이스 전용 스킬. "taskspace", "TASK-ID 로 작업 시작", "bare 저장소 등록", "tasks/ 아래에 worktree", "taskspace 워크스페이스 최초 세팅", "태스크 워크스페이스 정리 (done)", "태스크 보류 (hold)", "태스크 폐기 (abandon)", "보류·폐기한 태스크 재개 (resume)", "태스크 worktree 에 최신 main 반영 (sync)", "taskspace 목록", "태스크 색인 (index)", "지난 태스크 찾기", "끝난 태스크를 archive/ 로 옮기기", "스킬 업데이트 반영 (upgrade)", "팀 이동·업무 방식 변경으로 새 워크스페이스 만들기·태스크 이관", "워크스페이스를 새 버전 구조로", "기존 체크아웃의 gitignore 된 로컬 파일을 .local/ 로 가져오기 (migrate)", ".env·키·참조 소스처럼 gitignore 된 필수 파일 공유", "이 태스크 다른 장비로 옮길게", "집에서 이어갈게", "옮겨 온 태스크 이어받아줘", "handoff" 같은 요청에 사용한다. 오류·알림 원문이나 Slack·Notion·Jira 링크를 맡을 태스크와 세션으로 보내 달라는 요청은 `task-intake` 다.
+description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두고, 이슈 단위 TASK-ID 로 `tasks/<TASK-ID>/` 아래에 repo 별 worktree 와 영구 보존 태스크 기록 (progress.md 지금 판 · notes.md 시간순 기록) 을 격리해 관리하는 taskspace 워크스페이스 전용 스킬. "taskspace", "TASK-ID 로 작업 시작", "bare 저장소 등록", "tasks/ 아래에 worktree", "taskspace 워크스페이스 최초 세팅", "태스크 워크스페이스 정리 (done)", "태스크 보류 (hold)", "태스크 폐기 (abandon)", "보류·폐기한 태스크 재개 (resume)", "태스크 worktree 에 최신 main 반영 (sync)", "taskspace 목록", "태스크 색인 (index)", "지난 태스크 찾기", "끝난 태스크를 archive/ 로 옮기기", "스킬 업데이트 반영 (upgrade)", "progress.md 정리", "태스크 문서 크기 (docs)", "팀 이동·업무 방식 변경으로 새 워크스페이스 만들기·태스크 이관", "워크스페이스를 새 버전 구조로", "기존 체크아웃의 gitignore 된 로컬 파일을 .local/ 로 가져오기 (migrate)", ".env·키·참조 소스처럼 gitignore 된 필수 파일 공유", "이 태스크 다른 장비로 옮길게", "집에서 이어갈게", "옮겨 온 태스크 이어받아줘", "handoff" 같은 요청에 사용한다. 오류·알림 원문이나 Slack·Notion·Jira 링크를 맡을 태스크와 세션으로 보내 달라는 요청은 `task-intake` 다.
 ---
 
 # taskspace — bare 저장소 + tasks/<TASK-ID>/ 격리 작업 환경
@@ -10,7 +10,7 @@ description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두
 
 ## 1. 구조와 전제
 
-`.bares/` 에 여러 repo 를 bare 저장소로 중앙 등록해 두고, 이슈 하나(TASK-ID)마다 `tasks/<TASK-ID>/` 아래에 관련 repo 의 worktree 를 한 벌 모아 둔다. 태스크가 끝나면(완료·보류·폐기) `archive/<TASK-ID>/` 로 옮겨 진행 중 목록에서 빠진다 — worktree 는 없고 notes.md·CLAUDE.md 등 바로 아래 추적 파일과 하위 폴더 (받아 둔 원문 첨부 `attachments/` 등, ignore) 만 남는다. **워크스페이스 루트 자체가 git repo** 다 (여러 워크스페이스를 묶는 상위 repo 안에 만들면 그 상위 repo 가 대신 추적한다 — 10절) — `.gitignore`·`repos.txt`·`requires.txt` (선택)·`tasks/CLAUDE.md`·`tasks/INDEX.md`·`tasks/*/notes.md`·`tasks/*/CLAUDE.md`·`archive/*/notes.md`·`archive/*/CLAUDE.md`·`.decide/log/` (결정 질문 기록) 만 추적하고, `.bares/`·`.local/`·`shared/`·태스크와 archive 의 하위 폴더 (각 worktree 포함) 는 ignore 한다.
+`.bares/` 에 여러 repo 를 bare 저장소로 중앙 등록해 두고, 이슈 하나(TASK-ID)마다 `tasks/<TASK-ID>/` 아래에 관련 repo 의 worktree 를 한 벌 모아 둔다. 태스크가 끝나면(완료·보류·폐기) `archive/<TASK-ID>/` 로 옮겨 진행 중 목록에서 빠진다 — worktree 는 없고 notes.md·CLAUDE.md 등 바로 아래 추적 파일과 하위 폴더 (받아 둔 원문 첨부 `attachments/` 등, ignore) 만 남는다. **워크스페이스 루트 자체가 git repo** 다 (여러 워크스페이스를 묶는 상위 repo 안에 만들면 그 상위 repo 가 대신 추적한다 — 10절) — `.gitignore`·`repos.txt`·`requires.txt` (선택)·`tasks/CLAUDE.md`·`tasks/INDEX.md`·태스크 폴더 바로 아래 파일 (`tasks/*/*` · `archive/*/*` — progress.md · notes.md · 주제 문서 · CLAUDE.md)·`.decide/log/` (결정 질문 기록) 만 추적하고, `.bares/`·`.local/`·`shared/`·태스크와 archive 의 하위 폴더 (각 worktree 포함) 는 ignore 한다.
 
 ```
 <워크스페이스 루트>/            ← git repo (notes 추적용)
@@ -26,15 +26,18 @@ description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두
 │   ├── CLAUDE.md                # 추적 — 작업 지도 (init/new 가 없으면 생성. 상위라 worktree 세션에도 실림)
 │   ├── INDEX.md                 # 추적 — 생성 파일 (index 가 다시 씀, 직접 편집 금지)
 │   └── <TASK-ID>/                # 진행 중
-│       ├── notes.md             # 추적 — 영구 보존 (archive 이동 후에도 남음)
+│       ├── progress.md          # 추적 — 지금 판 (고쳐 씀). 7-1절
+│       ├── notes.md             # 추적 — 머리말 (스크립트가 읽음) · 시간순 기록 (끝에 덧붙임). 영구 보존 (archive 이동 후에도 남음)
+│       ├── <주제>.md · progress-<접미사>.md  # 추적 — 선택. 한 주제의 긴 글 · 하위 세션 진행 파일
 │       ├── CLAUDE.md            # 추적 — 선택. repo 가 둘 이상일 때 규칙 문서 경로 표
+│       ├── .prompts/            # ignore — 선택. 스크래치 · 추적하면 안 되는 자료
 │       ├── attachments/         # ignore — 선택. 원문 (Jira·Slack·Notion) 의 첨부 파일. task-intake 가 받아 둠, archive 로 함께 이동
 │       └── <repo>/              # ignore — worktree, 브랜치 feature/<TASK-ID>[-<슬러그>]
 │           ├── .prompts/                                      # info/exclude — 스크래치, done/hold/abandon 때 함께 삭제
 │           ├── .env → ../../../.local/<repo>/.env             # 상대 심링크 (파일)
 │           └── vendor-src → ../../../.local/<repo>/vendor-src  # 상대 심링크 (디렉토리)
 └── archive/<TASK-ID>/            # 끝난 태스크 (완료·보류·폐기) — worktree 없음, done/hold/abandon 이 이동
-    ├── notes.md                  # 추적 — 상태·일시·사유·보존 브랜치 기록
+    ├── notes.md                  # 추적 — 상태·일시·사유·보존 브랜치 기록 (progress.md · 주제 문서도 그대로)
     ├── CLAUDE.md                 # 추적 — 선택 (있었으면 그대로)
     └── attachments/ 등 하위 폴더  # ignore — 선택 (있었으면 그대로. archive/*/*/ 규칙 전에 이미 추적하던 것은 계속 추적)
 ```
@@ -115,7 +118,7 @@ $TS add
 
 ### 4-1. repo 선택
 
-repo 를 지정받지 않았으면 `$TS repos` 출력을 보여 주고 고르게 한다. 원인을 찾아야 repo 가 정해지는 조사 태스크는 repo 없이 `new <TASK-ID> --title <제목>` 으로 notes.md 만 만들고, repo 가 정해지면 `new <TASK-ID> <repo>` 로 추가한다.
+repo 를 지정받지 않았으면 `$TS repos` 출력을 보여 주고 고르게 한다. 원인을 찾아야 repo 가 정해지는 조사 태스크는 repo 없이 `new <TASK-ID> --title <제목>` 으로 태스크 문서 (notes.md · progress.md) 만 만들고, repo 가 정해지면 `new <TASK-ID> <repo>` 로 추가한다.
 
 ### 4-2. 브랜치 규칙 확인 — 앱 규칙이 루트 규칙을 이긴다
 
@@ -141,7 +144,7 @@ $TS new <TASK-ID|next> [--slug <슬러그>] [--title <제목>] [<repo>[=<branch>
 
 ID 를 지정받지 않았으면 `next` 로 자동 배정한다 (`001` 부터, 기존 접두사 계승, 접두사 혼재 시 오류 → ID 를 직접 받는다). 기존 ID 가 이슈 트래커 키 형식 (`PAY-123` 처럼 대문자 접두사 + `-`) 이면 `next` 는 가짜 키를 만들지 않으려고 거부한다 — ID 를 직접 받는다. `task-001` 접두사를 원하면 첫 태스크만 그 ID 로 만들면 이후 `next` 가 따라간다. `--title` 로 제목을 바로 넣는다 — 사후 편집 단계 없음.
 
-성공하면 stdout 마지막 줄에 태스크 디렉토리 절대경로가 출력된다. 실행 후 `notes.md` 의 "이슈 개요" 절을 사용자가 준 이슈 내용·링크로 채운다 (없으면 비워 둔다 — 추측하지 않는다).
+성공하면 stdout 마지막 줄에 태스크 디렉토리 절대경로가 출력된다. `notes.md` 를 새로 만들 때 지금 판 `progress.md` 도 만든다 (7-1절). 실행 후 `notes.md` 의 "이슈 개요" 절을 사용자가 준 이슈 내용·링크로 채운다 (없으면 비워 둔다 — 추측하지 않는다).
 
 ### 4-4. 세션 위치와 CLAUDE.md
 
@@ -249,7 +252,19 @@ $TS repos   # .bares/*.git 목록: 이름 · 기본 브랜치 · 열린 worktree
 
 `list` 는 `tasks/` 만 보여 준다 — 끝난 태스크는 `archive/` 로 옮겨져 있어 목록에 안 나온다. `idle`(worktree 0개)인데 `- 완료 일시:` 가 있으면 1.x 레거시다 — `list`/`new` 끝에 `upgrade` 안내가 뜨면 9절대로 실행해 한 번에 옮긴다(개별로는 `done <ID>` 도 된다).
 
-`tasks/INDEX.md` 는 **진행 중 / 보류 / 폐기 / 완료** 네 섹션이다. 진행 중은 `tasks/<ID>/notes.md` 로, 나머지 셋은 `../archive/<ID>/notes.md` 로 링크한다. **"지난 태스크 찾기" 요청은 `tasks/INDEX.md` 를 먼저 읽고 해당 `notes.md` (진행 중이면 `tasks/`, 아니면 `archive/`) 로 간다.** 제목을 고쳤으면 `$TS index` (또는 `list`) 로 재생성한다 — 색인은 손으로 고치지 않는다.
+`tasks/INDEX.md` 는 **진행 중 / 보류 / 폐기 / 완료** 네 섹션이다. 진행 중은 `tasks/<ID>/notes.md` 로, 나머지 셋은 `../archive/<ID>/notes.md` 로 링크한다. **"지난 태스크 찾기" 요청은 `tasks/INDEX.md` 를 먼저 읽고 해당 태스크 폴더 (진행 중이면 `tasks/`, 아니면 `archive/`) 의 `progress.md` (있으면) · `notes.md` 로 간다.** 제목을 고쳤으면 `$TS index` (또는 `list`) 로 재생성한다 — 색인은 손으로 고치지 않는다.
+
+## 7-1. 태스크 문서
+
+태스크 기록은 `progress.md` (지금 판 — 고쳐 쓴다) 와 `notes.md` (시간순 기록 — 끝에 덧붙인다) 로 나눈다. 어디에 무엇을 쓰는지는 지도 `tasks/CLAUDE.md` 와 두 틀 ([`references/progress-template.md`](references/progress-template.md) · [`references/notes-template.md`](references/notes-template.md)) 의 주석이 전부다. 정리 · 옛 태스크에서 `progress.md` 처음 만들기 · 주제 문서 고르기는 [`references/task-docs.md`](references/task-docs.md).
+
+```bash
+$TS docs <TASK-ID>   # 바로 아래 md 마다 크기 · 줄 수 · 가장 긴 줄. progress.md 는 상한 (30KB · 한 줄 500자) 초과 여부와 절별 크기. 읽기 전용
+```
+
+- `new` 는 `notes.md` 를 새로 만들 때만 `progress.md` 도 만든다. 그 전에 만든 태스크는 처음 쓸 때 만든다
+- 상한을 넘으면 `commit` (이번 커밋에 `progress.md` 가 들 때) 과 세션 시작 훅 (태스크 안에서 연 메인 세션. `progress.md` 가 없고 `notes.md` 가 40KB 를 넘을 때도) 이 한 줄 알린다. 막지는 않는다 — 하던 일을 먼저 하고 task-docs.md 「정리」 대로 지운다
+- 스크립트는 문서 내용을 나누거나 옮기지 않는다. 머리말 (`- 상태:` 등) 은 notes.md 에 남아 INDEX · `done` · `resume` 이 그대로 읽는다
 
 ## 8. 경계
 
@@ -270,9 +285,9 @@ $TS repos   # .bares/*.git 목록: 이름 · 기본 브랜치 · 열린 worktree
 
 ### 워크스페이스 repo 커밋
 
-워크스페이스 repo 는 notes.md·INDEX.md 같은 기록만 담는다. 배포가 걸려 있지 않고 되돌리기 쉬워서 사용자에게 묻지 않는다 — "커밋할까요?" 로 멈추거나 보고에 "미커밋" 으로 남기지 않는다.
+워크스페이스 repo 는 태스크 기록·INDEX.md 같은 기록만 담는다. 배포가 걸려 있지 않고 되돌리기 쉬워서 사용자에게 묻지 않는다 — "커밋할까요?" 로 멈추거나 보고에 "미커밋" 으로 남기지 않는다.
 
-- **언제**: 태스크 상태가 바뀐 직후 (`new`·`done`·`hold`·`abandon`·`resume`·`upgrade` 로 notes.md 이동이나 INDEX.md 갱신이 생겼을 때), 작업 단계를 마치고 보고하기 직전 (notes.md 에 쓴 것이 있을 때), 세션을 닫기 전
+- **언제**: 태스크 상태가 바뀐 직후 (`new`·`done`·`hold`·`abandon`·`resume`·`upgrade` 로 notes.md 이동이나 INDEX.md 갱신이 생겼을 때), 작업 단계를 마치고 보고하기 직전 (태스크 기록에 쓴 것이 있을 때), 세션을 닫기 전
 - **어떻게**: `$TS commit <ID> -m "<ID> <한 일>"` — 이 태스크의 기록 (`tasks/<ID>` · `archive/<ID>` · `tasks/INDEX.md` · manifest.md 가 있는 `.handoff/<ID>`) 과 결정 질문 기록 `.decide/log/` 중 바뀐 경로만 지정해 커밋하고, 원격이 있으면 push 한다. 원격이 앞서 거절되면 가져와 합친 뒤 다시 push 한다 — stash 를 쓰지 않아 다른 세션의 미커밋 notes.md 를 건드리지 않고, 자동으로 못 합치면 되돌리고 멈춘다 (커밋은 로컬에 남음). 원격이 없으면 커밋만 한다. 손으로 할 때도 같은 경로만 지정한다 — 경로 없는 `git add -A`·`git commit -a`, `pull --autostash` 는 쓰지 않는다 (다른 세션이 쓰고 있는 notes.md 가 섞이거나 충돌 표식이 박힌다). 없는 경로를 `git add` 에 넘기면 전체가 실패하니 있는 것만 넘긴다
 - **결정 질문 기록**: `.decide/log/<날짜>-<세션>.jsonl` 은 workstyle 플러그인의 기록 훅이 세션마다 따로 쓰는 파일이다 (훅은 git 을 쓰지 않는다). 세션마다 파일이 달라 충돌이 없고, 어느 태스크의 커밋에 실려도 된다 — 회사 일 기록이 그 회사 워크스페이스 repo 밖으로 나가지 않게 여기서 함께 올린다
 - **메시지**: `<TASK-ID> <한 일>` 한 줄. 워크스페이스에 커밋 관례가 있으면 그쪽을 따른다
@@ -298,7 +313,7 @@ $TS handoff unpack <TASK-ID> [--dry-run]
 
 **세션 시작 안내:** 플러그인의 세션 시작 훅이 `$TS check` (읽기 전용) 를 돌려, 워크스페이스 안에서 연 세션이고 `upgrade` 로 없앨 수 있는 것이 남아 있으면 사유를 한 줄로 알린다 ("taskspace 워크스페이스 … 에 플러그인 업데이트 반영이 남아 있습니다"). 이 안내는 사용자가 taskspace 와 무관한 일로 연 세션에도 오므로, 바로 실행하지 않고 사용자에게 한 줄로 알린 뒤 수락하면 `upgrade` 를 실행한다. 사용자가 지금 하던 요청이 먼저다.
 
-같은 훅이 요구 선언 (9-1절) 도 본다 — 필수 항목이 이 장비에 없으면 "taskspace 워크스페이스 … 가 요구하는 것 중 이 장비에 없는 것이 있습니다" 와 항목별 명령을 한 줄로 알린다. upgrade 안내와 따로 나오고 서로 막지 않는다.
+같은 훅이 태스크 안에서 연 메인 세션에는 지금 판이 상한을 넘었거나 없을 때 한 줄 알린다 (7-1절). 같은 훅이 요구 선언 (9-1절) 도 본다 — 필수 항목이 이 장비에 없으면 "taskspace 워크스페이스 … 가 요구하는 것 중 이 장비에 없는 것이 있습니다" 와 항목별 명령을 한 줄로 알린다. upgrade 안내와 따로 나오고 서로 막지 않는다.
 
 **자동으로 채워지는 것:** `.gitignore` 의 archive 하위 폴더 제외 규칙 (`archive/*/*/` — `tasks/*/*/` 로 무시되던 하위 폴더가 `done` 으로 archive 에 간 뒤 커밋되지 않게) 한 줄은 명령을 실행할 때 바로 채우고 `🙈 .gitignore: archive 하위 폴더 제외 규칙 추가` 를 출력한다 (경로만 묻는 `root` 와 읽기 전용 `check` 는 제외, 다른 줄은 건드리지 않는다). 이미 추적 중인 archive 하위 폴더 파일은 그대로 추적되고 (`upgrade` 가 그 수를 알린다), `commit` 은 옮기기 전에 추적하던 하위 폴더 파일을 옮긴 쪽에서도 이어 추적한다. 그 폴더가 이미 ignore 되고 있거나 (상위 repo 의 규칙 포함) `!archive/…` 로 일부러 푼 규칙이 있거나 `.gitignore` 가 taskspace 가 만든 것이 아니면 (`tasks/*/*/` 줄 없음 — `/tasks/*/*/` 처럼 고쳐 쓴 경우 포함) 건드리지 않는다. 그런 워크스페이스는 `archive/*/*/` 를 직접 넣는다. 이 줄이 출력되면 워크스페이스 repo 에 미커밋 변경이 생겼다고 보고에 적는다. 태스크를 옮기거나 `tasks/CLAUDE.md` 를 바꾸는 반영은 `upgrade` 로만 한다.
 

@@ -71,14 +71,16 @@ checkLacks() {
   fi
 }
 
-# runTs <cwd> <서브커맨드> — 격리한 환경에서 스크립트를 돌린다. 호출 쪽이 앞에 붙인 환경변수 (PATH · FAKE_CLAUDE_MODE 등) 는 그대로 넘어간다
+# runTs <cwd> <서브커맨드> — 격리한 환경에서 스크립트를 돌린다. 호출 쪽이 앞에 붙인 환경변수 (PATH · FAKE_CLAUDE_MODE 등) 는 그대로 넘어간다.
+# 하위 세션 깊이는 이 시험을 돌린 세션의 값을 버리고 TEST_DEPTH 로만 준다
 runTs() {
   local cwd="$1"
   shift
 
   (
     cd "${cwd}" || exit 99
-    env -u TASKSPACE_ROOT -u STATUSLINE_LINK_URL HOME="${TEST_HOME:-${FAKE_HOME}}" CLAUDE_CONFIG_DIR="${FAKE_CONFIG}" \
+    env -u TASKSPACE_ROOT -u STATUSLINE_LINK_URL -u CHILD_SESSION_DEPTH ${TEST_DEPTH:+CHILD_SESSION_DEPTH="${TEST_DEPTH}"} \
+      HOME="${TEST_HOME:-${FAKE_HOME}}" CLAUDE_CONFIG_DIR="${FAKE_CONFIG}" \
       PATH="${TEST_PATH:-${FAKE_BIN}:${JQ_DIR}:/usr/bin:/bin}" \
       TASKSPACE_REQUIRES_SKIP="${TEST_SKIP:-}" FAKE_CLAUDE_MODE="${FAKE_CLAUDE_MODE:-ok}" \
       /bin/bash "${TS}" "$@"
@@ -663,6 +665,70 @@ testArchiveSubdirs() {
   checkLacks "!archive 규칙이 있으면 줄을 넣지 않음" "제외 규칙 추가" "${out}"
 }
 
+# 태스크 문서 — new 가 progress.md 를 만드는 때, docs 출력, commit 의 상한 알림, 세션 시작 훅의 알림, 새 틀의 머리말을 기존 함수가 읽는지
+testTaskDocs() {
+  local ws="${SANDBOX}/docs-ws" out size
+
+  git init -q "${ws}"
+  runTs "${ws}" init >/dev/null 2>&1
+  git -C "${ws}" add -A && git -C "${ws}" commit -qm init
+
+  runTs "${ws}" new D-1 --slug docs-one --title "문서 시험" >/dev/null 2>&1
+  check "new: notes.md · progress.md 를 만듦" "notes.md progress.md" "$(cd "${ws}/tasks/D-1" && ls | tr '\n' ' ' | sed 's/ $//')"
+  check "new: progress.md 제목" "# D-1 지금 판" "$(head -n 1 "${ws}/tasks/D-1/progress.md")"
+  checkLacks "new: notes 틀에 결정 절 없음" "## 결정된 것" "$(cat "${ws}/tasks/D-1/notes.md")"
+  check "new: notes 틀의 마지막 절은 작업 기록" "## 작업 기록" "$(grep '^## ' "${ws}/tasks/D-1/notes.md" | tail -n 1)"
+  mkdir -p "${ws}/tasks/D-2"
+  printf '# D-2 — 옛 태스크\n\n- 생성 일시: 2026-01-01 10:00\n\n## 결정된 것\n' >"${ws}/tasks/D-2/notes.md"
+  runTs "${ws}" new D-2 >/dev/null 2>&1
+  check "new: 이미 notes 가 있는 태스크에는 progress.md 를 만들지 않음" "없음" "$([[ -e "${ws}/tasks/D-2/progress.md" ]] && echo 있음 || echo 없음)"
+
+  # 새 틀의 머리말 — INDEX · list · done 이 그대로 읽는다
+  checkContains "머리말: INDEX 의 제목" "| [D-1](D-1/notes.md) | 문서 시험 |" "$(cat "${ws}/tasks/INDEX.md")"
+  checkContains "머리말: list 의 제목" "문서 시험" "$(runTs "${ws}" list 2>/dev/null)"
+  runTs "${ws}" new D-9 --slug nine --title "끝낼 것" >/dev/null 2>&1
+  runTs "${ws}" done D-9 >/dev/null 2>&1
+  check "머리말: done 이 머리말에 상태를 씀" "- 상태: 완료" "$(sed -n '/^## /q;p' "${ws}/archive/D-9/notes.md" | grep '^- 상태:')"
+  checkContains "머리말: INDEX 완료 절" "[D-9](../archive/D-9/notes.md) | 끝낼 것" "$(sed -n '/^## 완료/,$p' "${ws}/tasks/INDEX.md")"
+  checkContains "머리말: 슬러그를 읽음" "슬러그는 이미 'docs-one'" "$(runTs "${ws}" new D-1 --slug other 2>&1)"
+
+  out="$(runTs "${ws}" docs D-1 2>&1)"
+  checkContains "docs: 파일마다 크기 · 줄 · 가장 긴 줄" "notes.md — " "${out}"
+  checkContains "docs: progress 상한 안" "progress.md: 상한 안 (30KB · 한 줄 500자)" "${out}"
+  checkContains "docs: progress 절별 크기" "  ## 결정된 것 — " "${out}"
+  out="$(runTs "${ws}" docs D-2 2>&1)"
+  checkContains "docs: progress 없음" "progress.md: 없음 — 처음 쓸 때 만든다" "${out}"
+  printf '%s\n' "$(printf '가%.0s' $(seq 1 501))" >>"${ws}/tasks/D-1/progress.md"
+  out="$(runTs "${ws}" docs D-1 2>&1)"
+  checkContains "docs: 한 줄 상한 (글자 수로 셈)" "progress.md: 상한 넘음 — 가장 긴 줄 501자 — 상한 500자" "${out}"
+
+  # commit — 이번 커밋에 progress.md 가 들어 있고 상한을 넘었을 때만
+  head -c 31744 /dev/zero | tr '\0' 'x' | fold -w 100 >>"${ws}/tasks/D-1/progress.md"
+  size="$(( $(wc -c <"${ws}/tasks/D-1/progress.md") / 1024 ))KB"
+  out="$(runTs "${ws}" commit D-1 -m "D-1 큰 판" 2>&1)"
+  checkContains "commit: 넘은 progress.md 가 이번 커밋에 있으면 알림" "progress.md ${size} — 상한 30KB · 가장 긴 줄 501자 — 상한 500자. 끝난 흐름 줄과 경과를 지운다" "${out}"
+  echo "### 2026-12-09 10:00 — 한 일" >>"${ws}/tasks/D-1/notes.md"
+  out="$(runTs "${ws}" commit D-1 -m "D-1 기록" 2>&1)"
+  checkContains "commit: notes 만 바뀜 → 커밋은 함" "D-1 기록" "${out}"
+  checkLacks "commit: 넘었지만 이번 커밋에 없으면 알리지 않음" "상한" "${out}"
+
+  # check — 넘음 / 없음 + 큰 notes / 하위 세션 / 태스크 밖
+  out="$(runTs "${ws}/tasks/D-1" check 2>&1)"
+  checkContains "check: 태스크 안 · progress 넘음 → 한 줄" "taskspace 태스크 D-1 의 progress.md 가 상한을 넘었습니다 (${size} — 상한 30KB" "${out}"
+  out="$(TEST_DEPTH=1 runTs "${ws}/tasks/D-1" check 2>&1)"
+  check "check: 하위 세션이면 알리지 않음" "" "${out}"
+  out="$(runTs "${ws}" check 2>&1)"
+  check "check: 태스크 밖이면 알리지 않음" "" "${out}"
+  head -c 41984 /dev/zero | tr '\0' 'y' | fold -w 100 >>"${ws}/tasks/D-2/notes.md"
+  out="$(runTs "${ws}/tasks/D-2" check 2>&1)"
+  check "check: progress 없음 + 큰 notes → 한 줄" "taskspace 태스크 D-2 (notes.md 41KB) 에 지금 판이 없습니다 — progress.md 에 지금 상태를 쓴다 (notes.md 는 그대로 둔다. 틀은 taskspace 스킬 「태스크 문서」)." "${out}"
+  out="$(TEST_DEPTH=2 runTs "${ws}/tasks/D-2" check 2>&1)"
+  check "check: progress 없음 + 큰 notes · 하위 세션 → 알리지 않음" "" "${out}"
+  rm -f "${ws}/tasks/D-1/progress.md"
+  out="$(runTs "${ws}/tasks/D-1" check 2>&1)"
+  check "check: progress 없음 + 작은 notes → 조용" "" "${out}"
+}
+
 # ---------------------------------------------------------------- handoff (다른 장비로 옮기기)
 # 원격은 모두 sandbox 안의 file:// 저장소. 떠나는 쪽 · 도착 쪽 워크스페이스는 루트 · 홈 경로가 다르다
 
@@ -764,6 +830,7 @@ testHandoffRoundTrip() {
   check "handoff dry-run: manifest 없음" "없음" "$([[ -e "${left}/.handoff/H-1/manifest.md" ]] && echo 있음 || echo 없음)"
   check "handoff dry-run: stash 없음" "" "$(git -C "${code}" stash list)"
 
+  head -c 31744 /dev/zero | tr '\0' 'x' | fold -w 100 >>"${left}/tasks/H-1/progress.md"
   out="$(TEST_HOME="${base}/home-left" runTs "${left}" handoff pack H-1 --main main 2>&1)"
   rc=$?
   check "handoff pack: 종료코드 0" "0" "${rc}"
@@ -777,6 +844,8 @@ testHandoffRoundTrip() {
   checkContains "handoff pack: 큰 파일은 manifest 에" "not_carried: large code/big.bin" "${manifest}"
   checkContains "handoff pack: jsonl 은 manifest 에" "not_carried: record code/run.jsonl" "${manifest}"
   check "handoff pack: 커밋 메시지" "H-1 다른 장비로 옮김" "$(git --git-dir="${base}/remotes/ws.git" log -1 --format=%s main)"
+  checkContains "handoff pack: 넘은 progress.md 를 함께 올림" "H-1/progress.md" "$(git --git-dir="${base}/remotes/ws.git" show --name-only --format= main)"
+  checkLacks "handoff pack: 안에서 부른 commit 은 상한을 알리지 않음" "상한" "${out}"
 
   out="$(TEST_HOME="${base}/home-left" runTs "${left}" handoff pack H-1 --main main 2>&1)"
   rc=$?
@@ -1067,6 +1136,7 @@ testSpeed
 testCommit
 testCommitEdges
 testArchiveSubdirs
+testTaskDocs
 testIntakeModel
 hoGitConfig
 testHandoffRoundTrip

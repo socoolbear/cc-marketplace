@@ -13,7 +13,8 @@
 #   ├── tasks/INDEX.md      태스크 색인 (추적, 생성 파일 — index 가 notes.md 만으로 다시 씀)
 #   ├── tasks/CLAUDE.md     작업 지도 (추적, 없으면 init/new 가 템플릿에서 생성. 상위라 worktree 세션에도 실림.
 #                           <!-- taskspace:begin/end --> 표식 안쪽만 upgrade 가 관리, 밖은 사용자 영역)
-#   ├── tasks/<ID>/         진행 중 — notes.md (추적) · attachments/ 원문 첨부 (ignore) · <repo>/ worktree (ignore) · <repo>/.prompts/ 스크래치 (info/exclude)
+#   ├── tasks/<ID>/         진행 중 — 바로 아래 md (추적: progress.md 지금 판 · notes.md 시간순 기록 · 주제 문서) · attachments/ 원문 첨부 (ignore) ·
+#   │                       <repo>/ worktree (ignore) · <repo>/.prompts/ 스크래치 (info/exclude)
 #   ├── .decide/log/        결정 질문 기록 (추적 — workstyle 기록 훅이 세션마다 쓰고 commit 이 함께 올린다)
 #   ├── .handoff/<ID>/      다른 장비로 옮기는 중인 기록 (추적 — handoff pack 이 쓰고 unpack 이 지운다. manifest.md · pause/ · prompts/)
 #   └── archive/<ID>/       끝난 태스크 (완료·보류·폐기) — notes.md 등 바로 아래 추적 파일과 하위 폴더 (attachments/ 등, ignore), worktree 없음 (done/hold/abandon 이 이동)
@@ -23,6 +24,12 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEMPLATE="${SCRIPT_DIR}/../references/notes-template.md"
+PROGRESS_TEMPLATE="${SCRIPT_DIR}/../references/progress-template.md"
+# 태스크 문서 (references/task-docs.md) — progress.md 상한과, progress.md 가 없을 때 세션 시작 때 알리는 notes.md 크기
+PROGRESS_MAX_BYTES=30720       # 30KB — 한 번에 읽는 한도 (이 문체로 약 42KB 부터 막힘) 보다 넉넉히 아래
+PROGRESS_MAX_LINE=500          # 한 줄 글자 수
+NOTES_NO_PROGRESS_BYTES=40960  # 40KB
+COMMIT_DOCS_NOTICE=1           # commit 이 progress.md 상한을 알릴지 — handoff 가 안에서 부를 때는 0
 TASKS_CLAUDE_TEMPLATE="${SCRIPT_DIR}/../references/tasks-claude-template.md"
 GITIGNORE_LINES=".bares/
 .local/
@@ -52,9 +59,10 @@ usage() {
   add  [<url>[=<name>]...]                   bare 등록. 인자 없으면 repos.txt 의 미등록 항목 전부
   repos                                      등록된 repo 와 기본 브랜치 · 열린 worktree 수
   new  <TASK-ID|next> [--slug <슬러그>] [--title <제목>] [<repo>[=<branch>]...]
-                                             태스크 생성 + worktree + notes.md + 심링크. next 는 다음 번호 자동 배정,
+                                             태스크 생성 + worktree + notes.md · progress.md + 심링크. next 는 다음 번호 자동 배정,
                                              슬러그가 있으면 브랜치 feature/<ID>-<슬러그> (번호만인 ID 는 슬러그 필수).
-                                             repo 를 빼면 notes.md 만 만든다 (repo 미정 조사 태스크, 나중에 new <ID> <repo>)
+                                             repo 를 빼면 두 문서만 만든다 (repo 미정 조사 태스크, 나중에 new <ID> <repo>).
+                                             progress.md 는 notes.md 를 새로 만들 때만 만든다
   link [<TASK-ID> [<repo>...]]               .local/<repo>/ 를 worktree 에 상대 심링크 (디렉토리 통째 가능). 인자 없으면 전 태스크
   migrate <repo> <checkout> <rel-path>...    기존 체크아웃의 gitignore 된 파일을 .local/<repo>/ 로 복사 (원본은 그대로)
   sync <TASK-ID> [<repo>...] [--rebase]      worktree 에 origin/<기본 브랜치> 반영 (merge 기본)
@@ -74,7 +82,10 @@ usage() {
   index                                      tasks/INDEX.md 재생성 (진행 중 · 보류 · 폐기 · 완료 섹션. new · done · list 끝에 자동 실행)
   commit <TASK-ID> [-m <메시지>]             워크스페이스 repo 에 이 태스크의 기록 (tasks/<ID> · archive/<ID> · tasks/INDEX.md ·
                                              .decide/log · manifest.md 가 있는 .handoff/<ID> 중 바뀐 것) 만 커밋하고 원격이 있으면 push
-                                             (원격이 앞서면 합친 뒤 다시, 다른 세션의 미커밋 변경은 건드리지 않음)
+                                             (원격이 앞서면 합친 뒤 다시, 다른 세션의 미커밋 변경은 건드리지 않음).
+                                             이번 커밋에 든 progress.md 가 상한 (30KB · 한 줄 500자) 을 넘으면 한 줄 알림
+  docs <TASK-ID>                             태스크 폴더 바로 아래 md 마다 크기 · 줄 수 · 가장 긴 줄, progress.md 는 상한 초과 여부와
+                                             절별 크기 (읽기 전용)
   handoff pack <TASK-ID> --main <메인 세션 이름> [--skip <디렉토리>]... [--exclude <디렉토리>:<경로>]...
                [--include-large] [--allow-secrets] [--dry-run]
                                              다른 장비로 옮기기. 커밋 안 한 변경을 HEAD 위의 임시 커밋으로 만들어 코드 repo 원격의
@@ -84,7 +95,9 @@ usage() {
                                              다 되면 원격 임시 ref 와 .handoff/<ID> 를 지우고 커밋 · push
   upgrade                                    플러그인 업데이트를 워크스페이스에 반영 (멱등). 레거시 완료 태스크를
                                              done 경로로 archive/ 이전 + tasks/CLAUDE.md 표식 블록 최신화. 자동 실행 안 됨
-  check                                      upgrade 가 필요하거나 requires.txt 의 필수 항목이 이 장비에 없으면 각각 한 줄로 출력
+  check                                      upgrade 가 필요하거나 requires.txt 의 필수 항목이 이 장비에 없으면 각각 한 줄로 출력.
+                                             cwd 가 태스크 안이고 하위 세션이 아니면 progress.md 가 상한을 넘었거나
+                                             (없고 notes.md 가 40KB 를 넘으면) 한 줄
                                              (읽기 전용, 세션 시작 훅용). 워크스페이스 밖이거나 알릴 것이 없으면 아무것도 출력하지 않는다.
                                              항상 종료코드 0
   requires                                   requires.txt 의 선언 전체 (optional 포함) 와 이 장비의 상태를 표로 출력 (읽기 전용, 항상 종료코드 0)
@@ -510,6 +523,17 @@ render_notes() {
   else
     printf '%s\n' "${tpl}" | grep -v -- '{{SLUG}}'
   fi
+}
+
+# progress.md 템플릿을 채워 stdout 으로
+render_progress() {
+  local id=$1 tpl now
+
+  now="$(date '+%Y-%m-%d %H:%M')"
+  tpl="$(cat "${PROGRESS_TEMPLATE}")"
+  tpl="${tpl//\{\{ID\}\}/${id}}"
+  tpl="${tpl//\{\{DATE\}\}/${now}}"
+  printf '%s\n' "${tpl}"
 }
 
 # notes.md 의 '- 상태:' (없으면 '- 완료 일시:' 존재 시 완료) — archive/<ID> 판정용
@@ -1020,8 +1044,14 @@ cmd_new() {
 
   if [[ ! -f "${notes}" ]]; then
     [[ -f "${TEMPLATE}" ]] || die 1 "템플릿이 없습니다: ${TEMPLATE}"
+    [[ -f "${PROGRESS_TEMPLATE}" ]] || die 1 "템플릿이 없습니다: ${PROGRESS_TEMPLATE}"
     render_notes "${id}" "${slug}" "${title}" > "${notes}"
     log "📝 notes.md 생성"
+    # 지금 판은 새 태스크에만 — 이미 notes 가 있는 태스크 (repo 추가 · 옛 태스크) 는 처음 쓸 때 만든다
+    if [[ ! -f "${task_dir}/progress.md" ]]; then
+      render_progress "${id}" > "${task_dir}/progress.md"
+      log "📝 progress.md 생성"
+    fi
   fi
 
   for spec in ${specs[@]+"${specs[@]}"}; do
@@ -2037,8 +2067,104 @@ cmd_check() {
 
   # upgrade 안내를 먼저 낸 뒤에 본다 — 요구 점검 쪽의 실패가 위 안내를 막지 않게 격리한다
   requires_notice 2>/dev/null || true
+  task_docs_notice 2>/dev/null || true
 
   return 0
+}
+
+# ---------------------------------------------------------------- 태스크 문서 (references/task-docs.md)
+
+# 파일에서 가장 긴 줄의 글자 수. UTF-8 의 이어지는 바이트 (0x80-0xBF) 를 빼고 센다 — awk 의 length 는 구현마다 바이트 · 글자로 갈린다
+longest_line_chars() {
+  LC_ALL=C tr -d '\200-\277' < "$1" | LC_ALL=C awk '{ if (length($0) > longest) longest = length($0) } END { print longest + 0 }'
+}
+
+# progress.md 가 상한을 넘었으면 무엇이 넘었는지 한 줄을 stdout 으로 (안 넘었으면 출력 없음)
+progress_over_limit() {
+  local file=$1 bytes longest reasons=""
+
+  bytes="$(file_bytes "${file}")"
+  longest="$(longest_line_chars "${file}")"
+
+  if [[ "${bytes}" -gt "${PROGRESS_MAX_BYTES}" ]]; then
+    reasons="$(human_bytes "${bytes}") — 상한 $(human_bytes "${PROGRESS_MAX_BYTES}")"
+  fi
+
+  if [[ "${longest}" -gt "${PROGRESS_MAX_LINE}" ]]; then
+    reasons="${reasons}${reasons:+ · }가장 긴 줄 ${longest}자 — 상한 ${PROGRESS_MAX_LINE}자"
+  fi
+
+  [[ -z "${reasons}" ]] || printf '%s\n' "${reasons}"
+}
+
+# 세션 시작 훅용 (cmd_check). cwd 가 태스크 안이고 하위 세션이 아닐 때만 — 하위 세션은 태스크 기록을 쓰지 않는다.
+# progress.md 가 상한을 넘었거나, 없는데 notes.md 가 크면 한 줄을 stdout 으로
+task_docs_notice() {
+  local root_dir here id task_dir over bytes
+
+  [[ -z "${CHILD_SESSION_DEPTH:-}" || "${CHILD_SESSION_DEPTH}" == "0" ]] || return 0
+
+  root_dir="$(cd "${ROOT}" && pwd -P)"
+  here="$(pwd -P)/"
+
+  case "${here}" in
+    "${root_dir}/tasks/"*/*) ;;
+    *) return 0 ;;
+  esac
+
+  id="${here#"${root_dir}/tasks/"}"
+  id="${id%%/*}"
+  task_dir="${ROOT}/tasks/${id}"
+  [[ -f "${task_dir}/notes.md" ]] || return 0
+
+  if [[ -f "${task_dir}/progress.md" ]]; then
+    over="$(progress_over_limit "${task_dir}/progress.md")"
+    [[ -z "${over}" ]] || printf 'taskspace 태스크 %s 의 progress.md 가 상한을 넘었습니다 (%s). 하던 일을 먼저 하고, 끝난 흐름 줄과 경과를 지운다 (taskspace 스킬 「태스크 문서」 의 정리).\n' "${id}" "${over}"
+    return 0
+  fi
+
+  bytes="$(file_bytes "${task_dir}/notes.md")"
+  [[ "${bytes}" -gt "${NOTES_NO_PROGRESS_BYTES}" ]] || return 0
+  printf 'taskspace 태스크 %s (notes.md %s) 에 지금 판이 없습니다 — progress.md 에 지금 상태를 쓴다 (notes.md 는 그대로 둔다. 틀은 taskspace 스킬 「태스크 문서」).\n' "${id}" "$(human_bytes "${bytes}")"
+}
+
+# 태스크 폴더 바로 아래 md 마다 크기 · 줄 수 · 가장 긴 줄, progress.md 는 상한 초과 여부와 절별 크기. 읽기 전용
+cmd_docs() {
+  [[ $# -eq 1 ]] || usage
+  local id=$1 task_dir file progress over name bytes lines sep=$'\037'
+
+  validate_id "${id}"
+  ROOT="$(find_root)" || die 2 "taskspace 루트 (.bares/ 또는 repos.txt 가 있는 디렉토리) 를 찾지 못했습니다"
+  task_dir="${ROOT}/tasks/${id}"
+  [[ -d "${task_dir}" ]] || task_dir="${ROOT}/archive/${id}"
+  [[ -d "${task_dir}" ]] || die 1 "태스크가 없습니다: tasks/${id} · archive/${id}"
+
+  for file in "${task_dir}"/*.md; do
+    [[ -f "${file}" ]] || continue
+    printf '%s — %s · %s줄 · 가장 긴 줄 %s자\n' "$(basename "${file}")" "$(human_bytes "$(file_bytes "${file}")")" \
+      "$(wc -l < "${file}" | tr -d ' ')" "$(longest_line_chars "${file}")"
+  done
+
+  progress="${task_dir}/progress.md"
+  if [[ ! -f "${progress}" ]]; then
+    printf 'progress.md: 없음 — 처음 쓸 때 만든다\n'
+    return 0
+  fi
+
+  over="$(progress_over_limit "${progress}")"
+  if [[ -n "${over}" ]]; then
+    printf 'progress.md: 상한 넘음 — %s\n' "${over}"
+  else
+    printf 'progress.md: 상한 안 (%s · 한 줄 %s자)\n' "$(human_bytes "${PROGRESS_MAX_BYTES}")" "${PROGRESS_MAX_LINE}"
+  fi
+
+  while IFS="${sep}" read -r name bytes lines; do
+    printf '  %s — %s · %s줄\n' "${name}" "$(human_bytes "${bytes}")" "${lines}"
+  done < <(LC_ALL=C awk -v sep="${sep}" '
+    /^## / { if (name != "") print name sep bytes sep lines; name = $0; bytes = 0; lines = 0 }
+    name != "" { bytes += length($0) + 1; lines++ }
+    END { if (name != "") print name sep bytes sep lines }
+  ' "${progress}")
 }
 
 # ---------------------------------------------------------------- commit
@@ -2091,6 +2217,20 @@ carry_tracked_files() {
   done < <(git -C "${ROOT}" ls-files --deleted -- "${from}" 2>/dev/null)
 }
 
+# 이번 커밋에 올라갈 (스테이징된 변경이 있는) 이 태스크의 progress.md 절대 경로 — 없으면 출력 없음
+staged_progress() {
+  local id=$1 candidate
+
+  for candidate in "tasks/${id}/progress.md" "archive/${id}/progress.md"; do
+    [[ -f "${ROOT}/${candidate}" ]] || continue
+    git -C "${ROOT}" diff --cached --quiet -- "${candidate}" 2>/dev/null && continue
+    printf '%s\n' "${ROOT}/${candidate}"
+    return 0
+  done
+
+  return 0
+}
+
 # 워크스페이스 repo 에 이 태스크의 기록만 커밋 · push 한다 (8절 「워크스페이스 repo 커밋」).
 # 대상: tasks/<ID> · archive/<ID> · tasks/INDEX.md · .decide/log (결정 질문 기록) · .handoff/<ID> 중 무시되지 않고 바뀐 것만 —
 # 없는 경로 · git 이 모르는 경로를 commit 에 넘기면 전체가 실패하므로 걸러서 넘긴다. 다른 태스크의 notes.md 는 섞지 않는다.
@@ -2112,7 +2252,7 @@ cmd_commit() {
   require_root
   [[ -n "${message}" ]] || message="${id} 기록"
 
-  local candidate paths=() candidates=("tasks/${id}" "archive/${id}" "tasks/INDEX.md" ".decide/log")
+  local candidate progress over="" paths=() candidates=("tasks/${id}" "archive/${id}" "tasks/INDEX.md" ".decide/log")
 
   if [[ -f "${ROOT}/.handoff/${id}/manifest.md" || -n "$(git -C "${ROOT}" ls-files -- ".handoff/${id}" 2>/dev/null)" ]]; then
     candidates+=(".handoff/${id}")
@@ -2130,8 +2270,11 @@ cmd_commit() {
   if [[ ${#paths[@]} -eq 0 ]]; then
     log "ℹ️  바뀐 것이 없습니다 (tasks/${id} · archive/${id} · tasks/INDEX.md · .decide/log)"
   else
+    progress="$(staged_progress "${id}")"
     git_retry git -C "${ROOT}" commit -q -m "${message}" -- "${paths[@]}" || die 1 "커밋 실패 (${paths[*]})"
     log "✅ 커밋: ${message} (${paths[*]})"
+    [[ -z "${progress}" || "${COMMIT_DOCS_NOTICE}" -eq 0 ]] || over="$(progress_over_limit "${progress}")"
+    [[ -z "${over}" ]] || log "ℹ️  progress.md ${over}. 끝난 흐름 줄과 경과를 지운다 (taskspace 스킬 「태스크 문서」)"
   fi
 
   [[ -n "$(git -C "${ROOT}" remote)" ]] || { [[ ${#paths[@]} -eq 0 ]] || log "ℹ️  원격이 없어 push 하지 않습니다"; return 0; }
@@ -2766,7 +2909,7 @@ handoff_pack() {
   } > "${handoff_dir}/manifest.md.tmp.$$"
   mv -- "${handoff_dir}/manifest.md.tmp.$$" "${handoff_dir}/manifest.md"
 
-  if ! ( cmd_commit "${id}" -m "${id} 다른 장비로 옮김" ); then
+  if ! ( COMMIT_DOCS_NOTICE=0; cmd_commit "${id}" -m "${id} 다른 장비로 옮김" ); then
     die 1 "워크스페이스 커밋 · push 실패 — 코드는 원격 ref 에 올라갔고 작업 폴더는 그대로입니다. 원인을 푼 뒤 'commit ${id}' 로 올리세요 (작업 폴더 비우기는 handoff.md 「pack 이 커밋에서 멈췄을 때」)"
   fi
 
@@ -3046,7 +3189,7 @@ handoff_unpack() {
   rm -rf -- "${handoff_dir}"
   rmdir "${ROOT}/.handoff" 2>/dev/null || true
   local rc=0
-  ( cmd_commit "${id}" -m "${id} 옮겨 받음" ) || { log "⚠️  워크스페이스 커밋 · push 실패 — 'commit ${id}' 를 다시 실행하세요"; rc=1; }
+  ( COMMIT_DOCS_NOTICE=0; cmd_commit "${id}" -m "${id} 옮겨 받음" ) || { log "⚠️  워크스페이스 커밋 · push 실패 — 'commit ${id}' 를 다시 실행하세요"; rc=1; }
 
   # 4. 출력 — 기계가 읽는 key: value 줄
   printf 'records: %s\n' "${record_dir}"
@@ -3091,6 +3234,7 @@ case "${cmd}" in
   list)  cmd_list ;;
   index) cmd_index ;;
   commit) cmd_commit "$@" ;;
+  docs)  cmd_docs "$@" ;;
   handoff) cmd_handoff "$@" ;;
   upgrade) cmd_upgrade ;;
   check) cmd_check ;;

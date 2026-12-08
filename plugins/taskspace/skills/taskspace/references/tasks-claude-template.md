@@ -5,12 +5,19 @@
 
 | 무엇 | 어디 |
 |---|---|
-| 진행·결정·열린 쟁점 | `<TASK-ID>/notes.md` — 워크스페이스 repo 가 추적, 영구 보존 |
-| 프롬프트·스크래치 | `<TASK-ID>/<repo>/.prompts/` (worktree 안) — `done`/`hold`/`abandon` 때 worktree 와 함께 사라지므로 남길 것은 notes.md 에 |
+| 지금 판 — 지금 상태 · 결정 · 열린 쟁점 · 문서 목록 | `<TASK-ID>/progress.md` — 이어받을 때 통째로 읽고, 고쳐 쓴다 (끝에 덧붙이지 않는다) |
+| 시간순 기록 — 한 일 · 근거 · 시험 결과 · 보고 요지 | `<TASK-ID>/notes.md` — 끝에 덧붙이고, `grep` · `tail` 로 찾아 읽는다. 워크스페이스 repo 가 추적, 영구 보존 |
+| 한 주제의 긴 글 (설계 · 계획 · 조사 · 초안) · 하위 세션 진행 파일 | `<TASK-ID>/<주제>.md` · `<TASK-ID>/progress-<접미사>.md` — progress 「문서」 에 한 줄 |
+| 프롬프트 · 스크래치 · 추적하면 안 되는 자료 | `<TASK-ID>/.prompts/` · `<TASK-ID>/attachments/` · `<TASK-ID>/<repo>/.prompts/` — 마지막 것은 `done`/`hold`/`abandon` 때 worktree 와 함께 사라진다 |
 | 끝난 태스크 (완료·보류·폐기) | `../archive/<ID>/notes.md` — 상태는 INDEX.md |
 | 태스크 목록·제목 | `INDEX.md` — 생성 파일, 직접 편집 금지 (제목은 `notes.md` 첫 줄) |
 
-- `<TASK-ID>/<repo>/` 는 별개 git worktree 다 — 코드의 git 은 그 안에서만. 워크스페이스 repo (notes.md·INDEX.md) 의 commit·push 는 묻지 않고 한다: 태스크 상태가 바뀐 직후, 단계를 마치고 보고하기 직전, 세션을 닫기 전에 taskspace 스킬 스크립트의 `commit <ID> -m "<ID> <한 일>"` 로 커밋 · push 한다. 스크립트 없이 할 때도 `tasks/<ID>` · `archive/<ID>` · `tasks/INDEX.md` · 결정 질문 기록 `.decide/log/` · 옮기는 중인 기록 `.handoff/<ID>` (manifest.md 가 있을 때) 중 있는 경로만 지정한다
+- 태스크 기록 (`progress.md` · `notes.md`) 은 태스크 메인 세션만 쓴다 (하위 세션 · 서브에이전트는 자기 진행 파일과 보고에). 상태가 바뀌면 progress 「지금 상태」 의 그 줄을 고치고, 한 일 · 근거는 `notes.md` 끝에 `### <날짜 시각> — <제목>` 과 불릿으로 덧붙인다
+- 결정은 progress 「결정된 것」 에 한 줄 (무엇을 — 왜 · 누가 언제 · 되돌릴 조건 → 근거 위치). 경과와 증거 (커밋 해시 · 시험 결과 · 보고 전문) 는 notes 에만 쓴다
+- 이어받을 때: `progress.md` 를 통째로 읽고 `grep -n '^### ' notes.md | tail -20` 을 본다. 「지금 상태」 의 기준 시각보다 뒤의 항목이 있으면 notes 가 맞다 — progress 를 고친 뒤 시작한다. 세션을 닫기 전에도 「지금 상태」 를 맞춘다 (그것이 재개 메모다)
+- `progress.md` 가 없으면 처음 쓸 때 만든다 (틀은 taskspace 스킬 「태스크 문서」). 만든 뒤에는 notes 의 옛 「결정된 것」 · 「열린 쟁점」 절을 더 고치지 않는다
+- 태스크 폴더 바로 아래 파일은 전부 추적 · push 된다 — 비밀 값 · 고객 데이터 · 받은 원문은 `attachments/` · `.prompts/` 에 둔다
+- `<TASK-ID>/<repo>/` 는 별개 git worktree 다 — 코드의 git 은 그 안에서만. 워크스페이스 repo (태스크 기록·INDEX.md) 의 commit·push 는 묻지 않고 한다: 태스크 상태가 바뀐 직후, 단계를 마치고 보고하기 직전, 세션을 닫기 전에 taskspace 스킬 스크립트의 `commit <ID> -m "<ID> <한 일>"` 로 커밋 · push 한다. 스크립트 없이 할 때도 `tasks/<ID>` · `archive/<ID>` · `tasks/INDEX.md` · 결정 질문 기록 `.decide/log/` · 옮기는 중인 기록 `.handoff/<ID>` (manifest.md 가 있을 때) 중 있는 경로만 지정한다
 - 두 repo 를 한 커밋에 섞지 않는다
 - `.local/` 로 향하는 심링크(`.env` 등)는 전 태스크가 공유한다 — 태스크 전용 값은 링크를 지우고 실파일로
 
