@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """열어 둔 Claude Code 세션을 닫고 같은 자리 (tmux pane · Herdr 터미널) 에서 같은 인자 + --resume 으로 다시 연다.
 
-usage: restart.py [--all] [--only NAME]... [--prefix NAME]... [--model ALIAS] [--dry-run] [--timeout SEC]
+usage: restart.py [--model ALIAS] [--dry-run] [--timeout SEC]
+       restart.py (--outdated | --all | --only NAME... | --prefix NAME...) [--model ALIAS] [--dry-run] [--timeout SEC]
        restart.py --prefix NAME --close [--model ALIAS] [--dry-run] [--timeout SEC]
        restart.py --parked
-       restart.py --reopen NAME [--model ALIAS] [--dry-run]
+       restart.py --reopen [NAME] [--model ALIAS] [--dry-run] [--timeout SEC]
 
+- 인자 없이: 이 명령을 부른 세션의 묶음만 다룬다. 묶음 이름은 하위 세션이면 $CHILD_SESSION_MAIN, 아니면 부른 세션 이름,
+  이름이 없으면 태스크 폴더 (.../tasks/<ID> → task-<ID>). 그 이름으로 닫아 둔 묶음이 있으면 그 묶음을 다시 열고 (--reopen),
+  없으면 그 묶음 (--prefix <묶음>) 을 닫았다 다시 연다. 다른 묶음 세션은 잡지 않는다.
 - 대상: ~/.claude/sessions/<pid>.json 에 적힌 살아 있는 interactive 세션 중 tmux pane 이나 Herdr 터미널에 있는 것.
-  기본은 실행 중인 버전이 설치된 버전 (`claude --version`) 과 다른 세션만, --all 이면 전부.
+  --outdated 는 장비 전체에서 실행 중인 버전이 설치된 버전 (`claude --version`) 과 다른 세션, --all 은 전부.
   --only (이름이 같은 세션) · --prefix (이름이 NAME 이거나 NAME- 로 시작하는 세션 — 한 세션과 그 하위 세션) 로 고르면
-  버전과 상관없이 고른 세션 전부다.
+  버전과 상관없이 고른 세션 전부다 (--outdated 와 함께 주면 그 가운데 버전이 다른 세션).
 - 닫기: 세션 상태가 idle 일 때만 닫는다 (busy · waiting 은 턴이 끝날 때까지 기다린다). --timeout 을 넘기면 남은 세션은 두고 끝낸다.
   이 명령을 부른 세션 (조상 claude) 은 맨 마지막에 닫는다. 이름이 '<자기 이름>-' 로 시작하는 대상이 아직 닫히지 않은 세션은
   그 세션들이 닫힌 뒤에 닫는다 (child-session 손자 → 조율 하위 세션 → 메인 순) — 다시 열린 부모가 아직 닫히지 않은 옛 하위 세션을 다시 떴다고 읽지 않게.
@@ -20,6 +24,8 @@ usage: restart.py [--all] [--only NAME]... [--prefix NAME]... [--model ALIAS] [-
 - 모델 (--model): 고른 세션들의 다시 열 인자의 --model 값을 ALIAS 로 바꾼다 (없으면 붙인다). 주지 않으면 원래 인자 그대로.
 - 이어가기: 상태 폴더의 pause/<세션 이름>.md (멈춘 지점 기록, 이름이 없으면 세션 ID) 가 있는 세션만 그 기록을 이번 실행 폴더로 옮기고
   기록 경로를 담은 이어가기 지시 (references/resume-prompt.txt) 를 첫 프롬프트로 넘긴다. 기록이 없는 세션은 프롬프트 없이 연다.
+  기록을 쓴 뒤에도 세션이 일했으면 (대화 기록 파일이 기록보다 STALE_RECORD_SECONDS 넘게 뒤에 고쳐짐) 낡은 기록으로 보고
+  pause-stale/ 로 옮겨 두며 지시 없이 연다 — 이미 지난 지점으로 돌아가 팀원 · 감시 명령을 다시 띄우지 않게.
 
 닫아 두기 (--close): 같은 대상 · 순서 · 기다림으로 닫되 다시 열지 않는다. 하위 세션 pane 은 닫고 메인 pane 에는 셸과 다시 여는 법을 남긴다.
   상태 폴더의 parked/<묶음 이름>/ 에 bundle.json (세션마다 이름 · 세션 ID · cwd · 다시 열 인자 · 환경 변수 · 부모 · 자리) 과
@@ -27,9 +33,12 @@ usage: restart.py [--all] [--only NAME]... [--prefix NAME]... [--model ALIAS] [-
 다시 열기 (--reopen): tmux 안에서 메인 → 하위 세션 → 손자 순으로 새 window · pane 을 만들어 --resume 으로 연다
   (닫을 때의 pane 은 없다고 본다). 다 열리면 parked/<묶음 이름>/ 을 이번 실행 폴더 (restart-<시각>/) 로 옮긴다.
   일부만 열렸으면 그대로 두고, 다시 실행하면 이미 떠 있는 세션은 넘어간다.
+  이름을 주지 않으면 닫아 둔 묶음 가운데 이미 다 떠 있는 것을 빼고 하나면 그것을, 여럿이면 목록만 찍고 멈춘다 (종료코드 4).
+  같은 이름의 세션이 이 명령을 부른 세션이면 막지 않는다 — 일꾼이 부른 세션이 idle 이 되길 기다려 닫고 그 pane 에 그 세션을 연다.
 
 출력: 대상 목록과 상태 폴더 경로. 종료코드: 0 시작함 (또는 dry-run) · 1 대상 없음 · 2 인자 오류 ·
-3 멈춤 (닫아 둔 같은 이름 · Herdr 세션 · tmux 밖 · 대화 기록 없음 · 같은 이름이 떠 있음 · 일부만 열림)
+3 멈춤 (닫아 둔 같은 이름 · Herdr 세션 · tmux 밖 · 대화 기록 없음 · 같은 이름이 떠 있음 · 일부만 열림 · 묶음 이름을 정하지 못함) ·
+4 고를 것 (이름 없는 --reopen 의 후보가 여럿 — 목록을 보고 --reopen NAME 으로 다시)
 """
 import argparse
 import ctypes
@@ -60,8 +69,11 @@ REOPEN_NOTE_FILE = Path(__file__).resolve().parent.parent / "references" / "reop
 # 다시 열 때 한 window 에 세션 pane 말고 둘 pane 수 — child-session spawn.sh 와 같다 (더 나누면 폭이 좁아짐)
 MAX_SIDE_PANES = 3
 EXIT_STOPPED = 3
+EXIT_CHOOSE = 4
 POLL_SECONDS = 2
 EXIT_WAIT_SECONDS = 15
+# 멈춘 지점 기록을 쓴 뒤 이만큼 넘게 대화가 이어졌으면 낡은 기록으로 본다 — 기록을 쓰고 [멈춤 완료] · dry-run · 실행까지 몇 분은 걸린다
+STALE_RECORD_SECONDS = 600
 # 셸 안에서 돈 claude 가 끝난 뒤 셸이 프롬프트를 다시 그릴 때까지
 SHELL_PROMPT_SECONDS = 1
 REOPEN_WAIT_SECONDS = 60
@@ -296,6 +308,38 @@ def movePauseRecord(recordName, stateDir):
     return str(destination)
 
 
+def readLastActivity(sessionId):
+    """세션의 마지막 활동 시각 — 대화 기록 파일 (~/.claude/projects/*/<세션 ID>.jsonl) 의 수정 시각. 없으면 None."""
+    times = [path.stat().st_mtime for path in PROJECTS_DIR.glob(f"*/{sessionId}.jsonl")]
+
+    return max(times) if times else None
+
+
+def isStaleRecord(recordPath, lastActivity):
+    """멈춘 지점 기록을 쓴 뒤에도 세션이 STALE_RECORD_SECONDS 넘게 일했는지."""
+    if lastActivity is None:
+        return False
+
+    return lastActivity - Path(recordPath).stat().st_mtime > STALE_RECORD_SECONDS
+
+
+def takePauseRecord(target, stateDir, lastActivity):
+    """닫힌 세션의 멈춘 지점 기록을 stateDir 로 옮겨 이어가기 지시에 쓸 경로를 돌려준다. 낡은 기록은 pause-stale/ 로 옮겨
+    target["staleRecord"] 에 적고 None (지시 없이 연다 — 이미 지난 지점으로 돌아가지 않게). 기록이 없으면 None."""
+    record = pauseRecordPath(target["recordName"])
+
+    if not record.is_file() or not isStaleRecord(record, lastActivity):
+        return movePauseRecord(target["recordName"], stateDir)
+
+    destination = stateDir / "pause-stale" / record.name
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    record.replace(destination)
+    target["staleRecord"] = str(destination)
+    log(f"{target['name']}: 멈춘 지점 기록을 쓴 뒤에도 세션이 일해 낡은 기록으로 봄 — 이어가기 지시 없이 엶 ({destination})")
+
+    return None
+
+
 def readPromptParts(path):
     """지시문 파일의 (여는 문장, 본문) — 첫 줄이 여는 문장이고, 각각 한 줄로 편다."""
     opening, _, body = path.read_text().partition("\n")
@@ -330,8 +374,8 @@ def buildParkedNotice(name):
     """메인이 닫힌 뒤 그 pane 에 남길 안내 — Claude Code 가 찍는 '이 세션만 다시 여는 명령' 을 따르면 메인만 지시 없이 열린다."""
     return "\n".join([
         f"[restart-sessions] 묶음 {name} 을 닫아 두었습니다 (하위 세션 포함). 다시 열기 — 둘 중 하나:",
-        f"  1. 아무 Claude 세션에서: \"{name} 묶음 다시 열어줘\"",
-        f"  2. tmux 안의 셸에서: {buildReopenCommand(name)}",
+        f"  1. 이 셸에서: {buildReopenCommand(name)}",
+        f"  2. tmux 안의 Claude 세션 (같은 이름 {name} 으로 새로 띄운 세션도 됨) 에서: \"{name} 묶음 다시 열어줘\"",
         "위에 claude --resume … 이 보이면 메인 하나만 이어가기 지시 없이 엽니다 — 쓰지 않습니다.",
     ])
 
@@ -421,6 +465,33 @@ def findOwnClaudePid():
     return None
 
 
+def taskBundleName(cwd):
+    """태스크 폴더 (.../tasks/<ID>, 그 아래 포함) 의 세션 이름 task-<ID> — taskspace 가 태스크 세션에 붙이는 이름. 아니면 None."""
+    parts = Path(cwd).parts
+
+    for index, part in enumerate(parts[:-1]):
+        if part == "tasks":
+            return f"task-{parts[index + 1]}"
+
+    return None
+
+
+def ownBundleName(sessionName, childMain, cwd):
+    """부른 세션의 묶음 이름과 그 근거 — 하위 세션이면 메인 ($CHILD_SESSION_MAIN), 아니면 자기 이름, 이름이 없으면 태스크 폴더."""
+    if childMain:
+        return childMain, "하위 세션의 메인 ($CHILD_SESSION_MAIN)"
+
+    if sessionName:
+        return sessionName, "부른 세션 이름"
+
+    taskName = taskBundleName(cwd)
+
+    if taskName:
+        return taskName, f"태스크 폴더 ({cwd})"
+
+    return None, None
+
+
 def locateSession(info, env, panes):
     """세션이 떠 있는 자리 — tmux pane 이나 Herdr 터미널. 둘 다 아니면 None (Remote Control 로만 붙은 세션 등)."""
     pid = info["pid"]
@@ -448,8 +519,8 @@ def locateSession(info, env, panes):
 
 def collectSessions(args, installedVersion, ownPid):
     panes = listTmuxPanes()
-    # 이름으로 고른 세션은 버전과 상관없이 대상이다 — 규칙 · 플러그인 갱신만 적용할 때도 고른 세션을 다시 열게
-    checksVersion = not (args.all or args.only or args.prefix)
+    # 버전은 --outdated 일 때만 본다 — 이름으로 고른 세션은 규칙 · 플러그인 갱신만 적용할 때도 다시 열게
+    checksVersion = args.outdated
     targets = []
     skipped = []
 
@@ -497,6 +568,10 @@ def collectSessions(args, installedVersion, ownPid):
             "state": "pending",
         })
 
+        if targets[-1]["pauseRecord"] and isStaleRecord(targets[-1]["pauseRecord"], readLastActivity(info["sessionId"])):
+            targets[-1]["staleRecord"] = targets[-1]["pauseRecord"]
+            targets[-1]["pauseRecord"] = None
+
         if args.model:
             applyModel(targets[-1], args.model)
 
@@ -531,6 +606,9 @@ def describe(target):
 
 
 def describeRecord(target):
+    if target.get("staleRecord"):
+        return f"멈춘 지점 기록이 낡음 (쓴 뒤에도 세션이 일함) — 이어가기 지시 없이 엶: {target['staleRecord']}"
+
     if target.get("pauseRecord"):
         return f"멈춘 지점 기록 있음 — 이어가기 지시를 넘김: {target['pauseRecord']}"
 
@@ -577,6 +655,8 @@ def restartTarget(target, planPath, plan):
         # claude 가 끝나며 pane 이 닫히지 않게 (claude 를 바로 실행한 pane) 잡아 두고 같은 pane 에 다시 띄운다
         run(["tmux", "set-option", "-p", "-t", place["pane"], "remain-on-exit", "on"])
 
+    # 마지막 활동은 닫기 전에 읽는다 — 끝나며 대화 기록 파일에 쓰는 것이 있어도 낡은 기록으로 보지 않게
+    lastActivity = readLastActivity(sessionId)
     os.kill(target["pid"], signal.SIGTERM)
 
     if not waitForExit(target["pid"]):
@@ -584,7 +664,7 @@ def restartTarget(target, planPath, plan):
         return
 
     # 닫힌 뒤에 기록을 옮기고 그 경로로 지시를 만든다 (닫히기 전에 세션이 기록을 고쳐 써도 마지막 것을 넘기게)
-    target["pauseRecord"] = movePauseRecord(target["recordName"], planPath.parent)
+    target["pauseRecord"] = takePauseRecord(target, planPath.parent, lastActivity)
     target["command"] = buildCommand(target, sessionId)
     savePlan(planPath, plan)
 
@@ -633,13 +713,14 @@ def closeTarget(target, planPath, plan):
     if keepsShell and ownsPane:
         run(["tmux", "set-option", "-p", "-t", pane, "remain-on-exit", "on"])
 
+    lastActivity = readLastActivity(target["sessionId"])
     os.kill(target["pid"], signal.SIGTERM)
 
     if not waitForExit(target["pid"]):
         target["state"] = "failed: 종료되지 않음"
         return
 
-    target["pauseRecord"] = movePauseRecord(target["recordName"], planPath.parent)
+    target["pauseRecord"] = takePauseRecord(target, planPath.parent, lastActivity)
     target["state"] = "closed"
 
     if not keepsShell:
@@ -668,6 +749,12 @@ def readStatus(target):
 
 def work(planPath):
     plan = json.loads(planPath.read_text())
+
+    if plan.get("mode") == "reopen":
+        log(f"시작 — 닫아 둔 묶음 {plan['name']} 다시 열기 (부른 세션 자리에 엶), 제한 {plan['timeout']}초")
+        openBundle(plan)
+        return
+
     deadline = time.time() + plan["timeout"]
     log(f"시작 — 대상 {len(plan['targets'])}개, 제한 {plan['timeout']}초")
 
@@ -690,7 +777,7 @@ def work(planPath):
                 continue
 
             if not isAlive(target["pid"]) and plan.get("mode") == "close":
-                target["pauseRecord"] = movePauseRecord(target["recordName"], planPath.parent)
+                target["pauseRecord"] = takePauseRecord(target, planPath.parent, readLastActivity(target["sessionId"]))
                 target["state"] = "closed"
                 log(f"{target['name']}: 이미 종료됨 — 닫아 둔 것으로 적음")
                 continue
@@ -836,8 +923,8 @@ def describeSeat(seat):
 
 def closeBundle(args):
     """--close: 묶음을 닫아 두고 parked/<묶음 이름>/ 에 다시 열 기록을 남긴다."""
-    if len(args.prefix) != 1 or args.only or args.all:
-        print("--close 는 --prefix <묶음 이름> 하나와 씁니다 (--only · --all 과 함께 쓰지 않음)", file=sys.stderr)
+    if len(args.prefix) != 1 or args.only or args.all or args.outdated:
+        print("--close 는 --prefix <묶음 이름> 하나와 씁니다 (--only · --all · --outdated 와 함께 쓰지 않음)", file=sys.stderr)
         return 2
 
     name = args.prefix[0]
@@ -879,9 +966,8 @@ def closeBundle(args):
                           "timeout": args.timeout, "targets": targets})
     startWorker(bundlePath, bundleDir / "log")
     print(f"닫기 시작했습니다 — idle 인 세션부터 닫고 다시 열지 않습니다. 진행: {bundleDir / 'log'} · 기록: {bundlePath}")
-    print(f"다시 열기: 아무 Claude 세션에서 \"{name} 묶음 다시 열어줘\", 또는 tmux 안의 셸에서 "
-          f"{buildReopenCommand(name)} "
-          f"(플러그인을 갱신하면 이 스크립트 경로가 바뀝니다 — 그때는 Claude 세션에서 부르세요)")
+    print(f"다시 열기: tmux 안의 셸에서 {buildReopenCommand(name)}, 또는 tmux 안의 Claude 세션 (같은 이름 {name} 으로 새로 띄운 세션도 됨) "
+          f"에서 \"{name} 묶음 다시 열어줘\" (플러그인을 갱신하면 이 스크립트 경로가 바뀝니다 — 그때는 Claude 세션에서 부르세요)")
 
     return 0
 
@@ -899,18 +985,29 @@ def findMainTarget(bundle):
     return mains[0] if mains else min(bundle["targets"], key=lambda target: len(target["name"]))
 
 
-def listParked():
-    """--parked: 닫아 둔 묶음마다 이름 · 닫은 시각 · 세션 수 · 메인의 작업 디렉토리."""
+def listParkedBundles():
     readBundles = [readBundle(path) for path in sorted(PARKED_ROOT.glob("*/bundle.json"))]
-    bundles = [bundle for bundle in readBundles if bundle and bundle.get("targets")]
+
+    return [bundle for bundle in readBundles if bundle and bundle.get("targets")]
+
+
+def describeBundle(bundle):
+    """닫아 둔 묶음 한 줄 — 이름 · 닫은 시각 · 세션 수 · 메인의 작업 디렉토리."""
+    closedAt = bundle.get("closedAt") or f"닫는 중 (시작 {bundle.get('startedAt')})"
+
+    return f"{bundle['name']} · 닫은 시각 {closedAt} · 세션 {len(bundle['targets'])}개 · {findMainTarget(bundle)['cwd']}"
+
+
+def listParked():
+    """--parked: 닫아 둔 묶음 목록."""
+    bundles = listParkedBundles()
 
     if not bundles:
         print("닫아 둔 묶음이 없습니다")
         return 1
 
     for bundle in bundles:
-        closedAt = bundle.get("closedAt") or f"닫는 중 (시작 {bundle.get('startedAt')})"
-        print(f"{bundle['name']} · 닫은 시각 {closedAt} · 세션 {len(bundle['targets'])}개 · {findMainTarget(bundle)['cwd']}")
+        print(describeBundle(bundle))
 
     return 0
 
@@ -938,18 +1035,32 @@ def countAncestors(target, targets):
     return sum(target["name"].startswith(f"{other['name']}-") for other in targets)
 
 
-def checkReopen(targets, running):
-    """다시 열기 전 확인 — 멈출 사유 목록. 같은 세션 ID 로 이미 떠 있는 세션은 넘어갈 것으로 적는다."""
+def isBundleOpen(bundle, running):
+    """닫아 둔 묶음의 세션이 모두 같은 세션 ID 로 이미 떠 있는지 (손으로 다 열었거나 다시 열기가 끝난 뒤 기록만 남은 것)."""
+    return all((running.get(target["name"]) or {}).get("sessionId") == target["sessionId"] for target in bundle["targets"])
+
+
+def paneOf(info):
+    """세션 상태 파일의 tmux 자리 (s:1.%3) 에서 pane id. 없으면 None."""
+    return (info.get("tmux") or "").rpartition(".")[2] or None
+
+
+def checkReopen(targets, running, ownPid=None):
+    """다시 열기 전 확인 — 멈출 사유 목록. 같은 세션 ID 로 이미 떠 있는 세션은 넘어갈 것으로 적는다.
+    같은 이름으로 떠 있는 것이 이 명령을 부른 세션이면 막지 않고 target["caller"] 에 그 pid · pane 을 적는다 (그 자리에 연다)."""
     problems = []
 
     for target in targets:
         live = running.get(target["name"])
         target["alreadyOpen"] = bool(live) and live.get("sessionId") == target["sessionId"]
+        target.pop("caller", None)
 
         if target["alreadyOpen"]:
             continue
 
-        if live:
+        if live and ownPid and live.get("pid") == ownPid:
+            target["caller"] = {"pid": ownPid, "pane": paneOf(live) or os.environ.get("TMUX_PANE")}
+        elif live:
             problems.append(f"{target['name']}: 같은 이름의 세션이 이미 떠 있음 (세션 ID {live.get('sessionId')})")
 
         if not hasTranscript(target["sessionId"]):
@@ -1021,8 +1132,67 @@ def copyParkedRecord(target, bundleDir, stateDir):
     return str(destination)
 
 
-def reopenBundle(name, dryRun, model=None):
-    """--reopen: 닫아 둔 묶음을 tmux 의 새 window · pane 으로 다시 연다 (메인 → 하위 세션 → 손자). model 을 주면 묶음 전부의 모델을 바꾼다."""
+def waitForIdle(pid, timeout):
+    """세션이 idle 이 되거나 끝나길 기다린다. 제한 시간 안에 되면 True."""
+    deadline = time.time() + timeout
+    lastStatus = None
+
+    while time.time() < deadline:
+        status = (readSessionFile(pid) or {}).get("status")
+
+        if not isAlive(pid) or status == "idle":
+            return True
+
+        if status != lastStatus:
+            log(f"부른 세션: {status} — {WAIT_REASONS.get(status, '상태가 idle 이 되길')} 기다림")
+            lastStatus = status
+
+        time.sleep(POLL_SECONDS)
+
+    return False
+
+
+def replaceCaller(target, command, timeout):
+    """이 명령을 부른 세션이 idle 이 되길 기다려 닫고 그 pane 에 command 를 띄운다. (pane, 실패 사유)."""
+    caller = target["caller"]
+
+    if not caller.get("pane"):
+        return None, "부른 세션의 tmux pane 을 찾지 못함"
+
+    if not waitForIdle(caller["pid"], timeout):
+        return None, "제한 시간 안에 부른 세션이 idle 이 되지 않음"
+
+    # 부른 세션이 pane 의 첫 프로세스여도 pane 이 닫히지 않게 잡아 두고 같은 pane 에 띄운다 (restartTarget 과 같은 꼴)
+    run(["tmux", "set-option", "-p", "-t", caller["pane"], "remain-on-exit", "on"])
+
+    if isAlive(caller["pid"]):
+        os.kill(caller["pid"], signal.SIGTERM)
+
+    if not waitForExit(caller["pid"]):
+        return None, "부른 세션이 종료되지 않음"
+
+    result = run(["tmux", "respawn-pane", "-k", "-t", caller["pane"], "-c", target["cwd"], command])
+    run(["tmux", "set-option", "-p", "-u", "-t", caller["pane"], "remain-on-exit"])
+
+    if result.returncode != 0:
+        return None, f"부른 세션 자리에 다시 열지 못함 — {result.stderr.strip()}"
+
+    return caller["pane"], None
+
+
+def describeReopenState(target):
+    if target["alreadyOpen"]:
+        return "이미 떠 있음 — 넘어감"
+
+    if target.get("caller"):
+        return f"이 명령을 부른 세션 자리 ({target['caller']['pane']}) — 부른 세션이 idle 이 되면 닫고 그 자리에 엶 · {describeRecord(target)}"
+
+    return describeRecord(target)
+
+
+def reopenBundle(name, dryRun, model=None, ownPid=None, timeout=3600):
+    """--reopen: 닫아 둔 묶음을 tmux 의 새 window · pane 으로 다시 연다 (메인 → 하위 세션 → 손자). model 을 주면 묶음 전부의 모델을 바꾼다.
+    같은 이름으로 떠 있는 세션이 이 명령을 부른 세션 (ownPid) 이면 일꾼이 그 세션이 idle 이 되길 기다려 닫고 그 pane 에 연다."""
     bundleDir = PARKED_ROOT / name
     bundlePath = bundleDir / "bundle.json"
     bundle = readBundle(bundlePath)
@@ -1043,7 +1213,7 @@ def reopenBundle(name, dryRun, model=None):
         for target in targets:
             applyModel(target, model)
 
-    problems = checkReopen(targets, listRunningSessions())
+    problems = checkReopen(targets, listRunningSessions(), ownPid)
 
     for problem in problems:
         print(f"  멈춤: {problem}")
@@ -1061,9 +1231,8 @@ def reopenBundle(name, dryRun, model=None):
 
         for order, target in enumerate(targets, 1):
             target["pauseRecord"] = findParkedRecord(target, bundleDir)
-            state = "이미 떠 있음 — 넘어감" if target["alreadyOpen"] else describeRecord(target)
             modelMark = f" · {target['modelChange']}" if target.get("modelChange") and not target["alreadyOpen"] else ""
-            print(f"  {order}. {target['name']} · {describeSeat(target['seat'])} · {state}{modelMark}")
+            print(f"  {order}. {target['name']} · {describeSeat(target['seat'])} · {describeReopenState(target)}{modelMark}")
 
             if not target["alreadyOpen"]:
                 print(f"    {buildCommand(target, target['sessionId'], note)}")
@@ -1072,14 +1241,38 @@ def reopenBundle(name, dryRun, model=None):
 
     stateDir = STATE_ROOT / f"restart-{datetime.now():%Y%m%d-%H%M%S}"
     stateDir.mkdir(parents=True, exist_ok=True)
-    tmuxSession = tmuxValue(os.environ["TMUX_PANE"], "#{session_name}")
+    plan = {"mode": "reopen", "name": name, "bundleDir": str(bundleDir), "stateDir": str(stateDir), "note": list(note),
+            "tmuxSession": tmuxValue(os.environ["TMUX_PANE"], "#{session_name}"), "timeout": timeout, "targets": targets}
+    caller = next((target for target in targets if target.get("caller")), None)
+
+    if not caller:
+        return openBundle(plan)
+
+    # 부른 세션은 이 명령이 끝나고 턴을 마쳐야 닫을 수 있다 — 떼어 낸 일꾼이 기다렸다 닫고 연다.
+    # 여는 순서는 그대로 (메인 → 하위 세션) — 부른 세션과 다시 연 세션이 같은 이름으로 함께 떠 있지 않게 (하위 세션의 보고가 엉뚱한 쪽으로 가지 않게)
+    planPath = stateDir / "plan.json"
+    savePlan(planPath, plan)
+    startWorker(planPath, stateDir / "log")
+    print(f"이 명령을 부른 세션이 묶음의 {caller['name']} 와 이름이 같습니다 — 이 세션이 턴을 끝내 idle 이 되면 일꾼이 닫고 "
+          f"그 pane ({caller['caller']['pane']}) 에 {caller['name']} 를 엽니다. 나머지 세션은 여는 순서대로 그 뒤에. 진행: {stateDir / 'log'}")
+
+    return 0
+
+
+def openBundle(plan):
+    """닫아 둔 묶음의 세션을 순서대로 연다 — reopenBundle 이 바로, 또는 부른 세션을 갈아 끼울 때 일꾼이 부른다."""
+    bundleDir = Path(plan["bundleDir"])
+    bundlePath = bundleDir / "bundle.json"
+    stateDir = Path(plan["stateDir"])
+    targets = plan["targets"]
+    note = tuple(plan["note"])
     shell = os.environ.get("SHELL", "/bin/zsh")
     running = listRunningSessions()
     anchors = {}  # 세션 이름 → 그 세션의 pane (그 세션 window 에 pane 으로 여는 세션의 기준)
 
     for target in targets:
         if target["alreadyOpen"]:
-            anchors[target["name"]] = (running[target["name"]].get("tmux") or "").rpartition(".")[2] or None
+            anchors[target["name"]] = paneOf(running.get(target["name"]) or {})
             print(f"  {target['name']}: 이미 떠 있음 — 넘어감")
             continue
 
@@ -1087,15 +1280,19 @@ def reopenBundle(name, dryRun, model=None):
         command = f"{buildCommand(target, target['sessionId'], note)}; exec {shlex.quote(shell)}"
         seat = target["seat"]
         pane = None
+        reason = "window · pane 을 만들지 못함"
 
-        if seat["kind"] == "pane" and anchors.get(seat["owner"]):
+        if target.get("caller"):
+            pane, reason = replaceCaller(target, command, plan["timeout"])
+        elif seat["kind"] == "pane" and anchors.get(seat["owner"]):
             pane = openPaneBeside(anchors[seat["owner"]], target["cwd"], command)
 
-        if not pane:
-            pane = openWindow(tmuxSession, target["name"], target["cwd"], command)
+        # 부른 세션 자리를 못 쓰면 새 window 로 열지 않는다 — 부른 세션이 남아 있으면 같은 이름이 둘이 된다
+        if not pane and not target.get("caller"):
+            pane = openWindow(plan["tmuxSession"], target["name"], target["cwd"], command)
 
         if not pane:
-            target["state"] = "failed: window · pane 을 만들지 못함"
+            target["state"] = f"failed: {reason}"
             print(f"  {target['name']}: {target['state']}")
             continue
 
@@ -1103,7 +1300,7 @@ def reopenBundle(name, dryRun, model=None):
         target["state"] = "reopened" if waitForSession(target["sessionId"]) else "failed: 다시 연 세션이 보이지 않음"
         print(f"  {target['name']}: {target['state']} · {pane}")
 
-    savePlan(bundlePath, bundle)
+    savePlan(bundlePath, {**(readBundle(bundlePath) or {}), "targets": targets})
     left = [target["name"] for target in targets if not target["alreadyOpen"] and target.get("state") != "reopened"]
 
     if left:
@@ -1116,6 +1313,28 @@ def reopenBundle(name, dryRun, model=None):
     return 0
 
 
+def reopenUnnamed(dryRun, model=None, ownPid=None, timeout=3600):
+    """이름 없는 --reopen — 닫아 둔 묶음 가운데 이미 다 떠 있는 것을 빼고, 하나면 열고 여럿이면 목록만 찍고 멈춘다."""
+    running = listRunningSessions()
+    candidates = [bundle for bundle in listParkedBundles() if not isBundleOpen(bundle, running)]
+
+    if not candidates:
+        print("다시 열 닫아 둔 묶음이 없습니다 (세션이 모두 떠 있는 묶음은 뺌)")
+        return 1
+
+    if len(candidates) > 1:
+        print("닫아 둔 묶음이 여럿입니다 — 열 묶음을 골라 --reopen <이름> 으로 다시 실행하세요:")
+
+        for bundle in candidates:
+            print(f"  {describeBundle(bundle)}")
+
+        return EXIT_CHOOSE
+
+    print(f"닫아 둔 묶음 {candidates[0]['name']} 을 다시 엽니다")
+
+    return reopenBundle(candidates[0]["name"], dryRun, model, ownPid, timeout)
+
+
 def startWorker(planPath, logPath):
     """새 프로세스 세션으로 떼어 낸다 — 이 명령을 부른 세션이 닫혀도 일꾼은 남는다."""
     with open(logPath, "a") as logFile:
@@ -1125,6 +1344,8 @@ def startWorker(planPath, logPath):
 
 def parseArgs():
     parser = argparse.ArgumentParser(description="Claude Code 세션을 닫고 같은 자리에서 resume 으로 다시 연다")
+    parser.add_argument("--outdated", action="store_true",
+                        help="장비 전체에서 실행 중인 버전이 설치된 버전과 다른 세션 (새 버전 적용)")
     parser.add_argument("--all", action="store_true", help="버전과 상관없이 전부")
     parser.add_argument("--only", action="append", default=[], metavar="NAME",
                         help="이 이름의 세션만, 버전과 상관없이 (여러 번)")
@@ -1137,35 +1358,58 @@ def parseArgs():
     parser.add_argument("--close", action="store_true",
                         help="--prefix 로 고른 묶음을 닫아 두기만 하고 다시 열지 않음 (기록은 parked/<묶음 이름>/)")
     parser.add_argument("--parked", action="store_true", help="닫아 둔 묶음 목록")
-    parser.add_argument("--reopen", metavar="NAME", help="닫아 둔 묶음을 tmux 의 새 window · pane 으로 다시 엶")
+    parser.add_argument("--reopen", nargs="?", const="", metavar="NAME",
+                        help="닫아 둔 묶음을 tmux 의 새 window · pane 으로 다시 엶 (이름이 없으면 후보가 하나일 때만, 여럿이면 종료코드 4)")
     parser.add_argument("--work", metavar="PLAN", help=argparse.SUPPRESS)
 
     return parser.parse_args()
 
 
-def main():
-    args = parseArgs()
+def isWaitingToReopen(bundle):
+    """닫아 둔 묶음 기록이 있고 그 세션이 아직 다 떠 있지는 않은지 (다 떠 있으면 기록만 남은 것)."""
+    if not bundle or not bundle.get("targets"):
+        return False
 
-    if args.work:
-        work(Path(args.work))
-        return 0
+    return not isBundleOpen(bundle, listRunningSessions())
 
-    if args.parked:
-        return listParked()
 
-    if args.reopen:
-        return reopenBundle(args.reopen, args.dry_run, args.model)
+def restartOwnBundle(args):
+    """인자 없는 실행 — 부른 세션의 묶음만. 그 이름으로 닫아 둔 묶음이 있으면 다시 열고, 없으면 그 묶음을 닫았다 다시 연다."""
+    ownPid = findOwnClaudePid()
+    ownInfo = (readSessionFile(ownPid) if ownPid else None) or {}
+    name, source = ownBundleName(ownInfo.get("name"), os.environ.get("CHILD_SESSION_MAIN"), ownInfo.get("cwd") or os.getcwd())
 
-    if args.close:
-        return closeBundle(args)
+    if not name:
+        print("부른 세션의 묶음 이름을 정하지 못했습니다 (세션 이름 · $CHILD_SESSION_MAIN · 태스크 폴더 모두 없음) — "
+              "--prefix <이름> 으로 고르거나, 장비 전체의 새 버전 적용이면 --outdated")
+        return EXIT_STOPPED
 
+    print(f"부른 세션의 묶음: {name} — {source}")
+    bundle = readBundle(PARKED_ROOT / name / "bundle.json")
+
+    if isWaitingToReopen(bundle):
+        print(f"이 이름으로 닫아 둔 묶음이 있어 그 묶음을 다시 엽니다 ({describeBundle(bundle)})")
+        return reopenBundle(name, args.dry_run, args.model, ownPid, args.timeout)
+
+    args.prefix = [name]
+    # 이름 없는 세션이 태스크 폴더 이름으로 고른 묶음에도 부른 세션은 넣는다
+    ownName = ownInfo.get("name") or (ownInfo.get("sessionId") or "")[:8]
+
+    if ownName and not matchesPrefix(ownName, args.prefix):
+        args.only = [ownName]
+
+    return restartPicked(args, ownPid)
+
+
+def restartPicked(args, ownPid):
+    """고른 세션 (--outdated · --all · --only · --prefix) 을 닫았다 다시 연다."""
     installedVersion = readInstalledVersion()
 
-    if not installedVersion:
+    if not installedVersion and args.outdated:
         print("claude 를 PATH 에서 찾지 못했습니다", file=sys.stderr)
         return 2
 
-    targets, skipped = collectSessions(args, installedVersion, findOwnClaudePid())
+    targets, skipped = collectSessions(args, installedVersion, ownPid)
     print(f"설치된 버전: {installedVersion}")
 
     for line in skipped:
@@ -1195,6 +1439,31 @@ def main():
     print(f"시작했습니다 — idle 인 세션부터 닫고 다시 엽니다. 진행: {logPath} · 기록: {planPath}")
 
     return 0
+
+
+def main():
+    args = parseArgs()
+
+    if args.work:
+        work(Path(args.work))
+        return 0
+
+    if args.parked:
+        return listParked()
+
+    if args.reopen == "":
+        return reopenUnnamed(args.dry_run, args.model, findOwnClaudePid(), args.timeout)
+
+    if args.reopen:
+        return reopenBundle(args.reopen, args.dry_run, args.model, findOwnClaudePid(), args.timeout)
+
+    if args.close:
+        return closeBundle(args)
+
+    if not (args.outdated or args.all or args.only or args.prefix):
+        return restartOwnBundle(args)
+
+    return restartPicked(args, findOwnClaudePid())
 
 
 if __name__ == "__main__":

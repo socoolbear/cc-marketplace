@@ -27,6 +27,8 @@ from pathlib import Path
 # 사용자 tmux 안에서 돌려도 그 tmux 를 가리키지 않게 — tmux 안인 경우는 아래에서 가짜 값으로 따로 본다
 os.environ.pop("TMUX", None)
 os.environ.pop("TMUX_PANE", None)
+# 하위 세션 안에서 돌려도 인자 없는 실행의 묶음 이름이 바뀌지 않게
+os.environ.pop("CHILD_SESSION_MAIN", None)
 
 SCRIPT = Path(__file__).resolve().parent.parent / "skills" / "restart-sessions" / "scripts" / "restart.py"
 spec = importlib.util.spec_from_file_location("restart", SCRIPT)
@@ -345,10 +347,10 @@ with tempfile.TemporaryDirectory() as workDir:
     check("--close: 터미널이 없으면 찍지 않고 파일도 만들지 않음",
           [restart.writeToPane("%9", "x"), (workRoot / "no-such-tty").exists()], [False, False])
 
-    code, output = captureOutput(restart.closeBundle, argparse.Namespace(prefix=["m"], only=[], all=False, dry_run=False, timeout=10))
+    code, output = captureOutput(restart.closeBundle, argparse.Namespace(prefix=["m"], only=[], all=False, outdated=False, dry_run=False, timeout=10))
     check("--close: 같은 이름으로 닫아 둔 묶음이 있으면 멈춤 (종료코드 3)", [code, "이미 있습니다" in output], [3, True])
     with contextlib.redirect_stderr(io.StringIO()):
-        code = restart.closeBundle(argparse.Namespace(prefix=["m", "n"], only=[], all=False, dry_run=True, timeout=10))
+        code = restart.closeBundle(argparse.Namespace(prefix=["m", "n"], only=[], all=False, outdated=False, dry_run=True, timeout=10))
     check("--close: --prefix 하나만", code, 2)
 
     code, output = captureOutput(restart.listParked)
@@ -396,6 +398,9 @@ with tempfile.TemporaryDirectory() as workDir:
     writeSessionFile(os.getpid(), "m-c", "다른-세션")
     code, output = captureOutput(restart.reopenBundle, "m", True)
     check("--reopen: 같은 이름의 세션이 떠 있으면 멈춤", [code, "m-c: 같은 이름의 세션이 이미 떠 있음" in output], [3, True])
+    code, output = captureOutput(restart.reopenBundle, "m", True, None, os.getppid())
+    check("--reopen: 같은 이름의 세션이 부른 세션이 아니면 부른 세션이 있어도 멈춤",
+          [code, "m-c: 같은 이름의 세션이 이미 떠 있음" in output], [3, True])
     (restart.SESSIONS_DIR / f"{os.getpid()}.json").unlink()
 
     code, output = captureOutput(restart.reopenBundle, "m", False)
@@ -440,7 +445,7 @@ with tempfile.TemporaryDirectory() as workDir:
          "status": "idle", "tmux": "s:1.%50", "cwd": str(workRoot), "version": "1"}))
     realListTmuxPanes = restart.listTmuxPanes
     restart.listTmuxPanes = lambda: {"%50": modelSession.pid}
-    modelArgs = argparse.Namespace(only=["model-probe"], prefix=[], all=False, model="opus", dry_run=True, timeout=10)
+    modelArgs = argparse.Namespace(only=["model-probe"], prefix=[], all=False, outdated=False, model="opus", dry_run=True, timeout=10)
     modelTargets, _ = restart.collectSessions(modelArgs, None, None)
     check("--model: 고른 세션의 다시 열 명령 모델을 바꾸고 목록에 바뀐 것이 보임",
           [len(modelTargets), modelTargets[0]["command"], "모델 fable → opus" in restart.describe(modelTargets[0])],
@@ -449,7 +454,7 @@ with tempfile.TemporaryDirectory() as workDir:
     modelTargets, _ = restart.collectSessions(modelArgs, None, None)
     check("--model 없으면 원래 인자 그대로", [modelTargets[0]["command"], "modelChange" in modelTargets[0]],
           ["claude --resume sid-model-probe --model fable", False])
-    modelArgs = argparse.Namespace(only=[], prefix=["model-probe"], all=False, model="opus", dry_run=True, timeout=10)
+    modelArgs = argparse.Namespace(only=[], prefix=["model-probe"], all=False, outdated=False, model="opus", dry_run=True, timeout=10)
     code, output = captureOutput(restart.closeBundle, modelArgs)
     check("--close --model --dry-run: 목록에 모델 바뀜 · 묶음 기록은 만들지 않음",
           [code, "모델 fable → opus" in output, (restart.PARKED_ROOT / "model-probe").exists()], [0, True, False])
@@ -458,12 +463,153 @@ with tempfile.TemporaryDirectory() as workDir:
     modelSession.kill()
     modelSession.wait()
 
+
+    # ------------------------------------------------------------ 인자 없는 실행 · 부른 세션 자리 · 이름 없는 --reopen · 낡은 기록
+    def writeLiveSession(pid, name, sessionId, pane, status="idle"):
+        (restart.SESSIONS_DIR / f"{pid}.json").write_text(json.dumps(
+            {"pid": pid, "name": name, "sessionId": sessionId, "kind": "interactive", "status": status,
+             "tmux": f"s:1.{pane}", "cwd": str(workRoot), "version": "1"}))
+
+    def parkBundle(name, members):
+        """닫아 둔 묶음 — 첫 이름이 메인 (새 window), 나머지는 메인 window 의 pane. 대화 기록 파일도 만든다."""
+        targets = [parkTarget(0, member, "%0") for member in members]
+
+        for target in targets:
+            target["seat"] = {"kind": "main"} if target["name"] == name else {"kind": "pane", "owner": name}
+            target["parent"] = None if target["name"] == name else name
+            (restart.PROJECTS_DIR / "p" / f"{target['sessionId']}.jsonl").write_text("")
+
+        (restart.PARKED_ROOT / name).mkdir(parents=True)
+        restart.savePlan(restart.PARKED_ROOT / name / "bundle.json", {"mode": "close", "name": name, "startedAt": "2026-12-08 10:00:00",
+                                                                     "closedAt": "2026-12-08 10:05:00", "timeout": 30, "targets": targets})
+
+    def ownArgs(dryRun=True):
+        return argparse.Namespace(only=[], prefix=[], all=False, outdated=False, model=None, dry_run=dryRun, timeout=10)
+
+    check("묶음 이름: 하위 세션은 $CHILD_SESSION_MAIN · 아니면 자기 이름 · 이름이 없으면 태스크 폴더 · 그 밖은 정하지 못함",
+          [restart.ownBundleName("m-x", "m", "/w")[0], restart.ownBundleName("task-A", None, "/w/tasks/B")[0],
+           restart.ownBundleName(None, None, "/w/tasks/A/repo")[0], restart.ownBundleName(None, None, "/w/other")[0]],
+          ["m", "task-A", "task-A", None])
+
+    # 떠 있는 세션: task-A (부른 세션) · task-A-y (그 하위 세션) · task-B · task-B-z (다른 묶음) · task-AB (이름만 비슷)
+    livePanes = {}
+    livePids = {}
+    for index, name in enumerate(["task-A", "task-A-y", "task-B", "task-B-z", "task-AB"]):
+        livePids[name] = startDetachedSleep()
+        livePanes[f"%{60 + index}"] = livePids[name]
+        writeLiveSession(livePids[name], name, f"live-{name}", f"%{60 + index}")
+    callerPid = livePids["task-A"]
+    restart.listTmuxPanes = lambda: dict(livePanes)
+    realFindOwnClaudePid = restart.findOwnClaudePid
+    restart.findOwnClaudePid = lambda: callerPid
+    realReadInstalledVersion = restart.readInstalledVersion
+    restart.readInstalledVersion = lambda: "2"
+
+    # 낡은 기록 — task-A-y 는 기록을 쓴 뒤 한 시간 더 일함 (대화 기록 파일이 지금), task-A 는 기록 뒤 바로 멈춤
+    (restart.PAUSE_DIR / "task-A-y.md").write_text("# 낡은 기록")
+    (restart.PAUSE_DIR / "task-A.md").write_text("# 새 기록")
+    (restart.PROJECTS_DIR / "p" / "live-task-A-y.jsonl").write_text("")
+    (restart.PROJECTS_DIR / "p" / "live-task-A.jsonl").write_text("")
+    hourAgo = time.time() - 3600
+    os.utime(restart.PAUSE_DIR / "task-A-y.md", (hourAgo, hourAgo))
+    os.utime(restart.PROJECTS_DIR / "p" / "live-task-A.jsonl", (hourAgo, hourAgo))
+
+    code, output = captureOutput(restart.restartOwnBundle, ownArgs())
+    restartLines = [line.strip() for line in output.splitlines() if line.strip().startswith("다시 열 세션: ")]
+    check("인자 없이: 부른 세션의 묶음만 (다른 묶음 · 이름만 비슷한 세션은 잡지 않음), 부른 세션은 맨 마지막",
+          [code, "부른 세션의 묶음: task-A — 부른 세션 이름" in output,
+           [line.split(" · ")[0].removeprefix("다시 열 세션: ") for line in restartLines]],
+          [0, True, ["task-A-y", "task-A"]])
+    staleLine = next(line for line in output.splitlines() if "task-A-y.md" in line)
+    commandLines = [line.strip() for line in output.splitlines() if line.strip().startswith("claude --resume")]
+    check("낡은 기록: 목록에 낡음 표시 · 그 세션 명령에는 이어가기 지시 없음 · 새 기록은 그대로 넘김",
+          [staleLine.strip().startswith("멈춘 지점 기록이 낡음"), "--" in shlex.split(commandLines[0]), "--" in shlex.split(commandLines[1])],
+          [True, False, True])
+
+    os.environ["CHILD_SESSION_MAIN"] = "task-B"
+    code, output = captureOutput(restart.restartOwnBundle, ownArgs())
+    os.environ.pop("CHILD_SESSION_MAIN")
+    check("인자 없이 하위 세션이 부르면 메인 ($CHILD_SESSION_MAIN) 묶음",
+          [code, "부른 세션의 묶음: task-B — 하위 세션의 메인" in output,
+           sorted(line.strip().split(" · ")[0].removeprefix("다시 열 세션: ") for line in output.splitlines() if "다시 열 세션: " in line)],
+          [0, True, ["task-A", "task-B", "task-B-z"]])
+
+    staleTarget = {"name": "task-A-y", "recordName": "task-A-y"}
+    with contextlib.redirect_stdout(io.StringIO()):
+        taken = restart.takePauseRecord(staleTarget, workRoot / "stale-run", time.time())
+    freshTarget = {"name": "task-A", "recordName": "task-A"}
+    freshTaken = restart.takePauseRecord(freshTarget, workRoot / "stale-run", hourAgo + 60)
+    check("낡은 기록: 닫을 때 pause-stale/ 로 옮겨 지시에 쓰지 않음 · 새 기록은 pause/ 로 옮겨 씀 · 활동을 모르면 낡지 않음",
+          [taken, Path(staleTarget["staleRecord"]).parent.name, (restart.PAUSE_DIR / "task-A-y.md").exists(),
+           Path(freshTaken).parent.name, restart.isStaleRecord(freshTaken, None)],
+          [None, "pause-stale", False, "pause", False])
+
+    # 자기 이름으로 닫아 둔 묶음 — 부른 세션 task-A 가 그 메인과 이름이 같다 (같은 이름으로 새로 띄운 세션)
+    parkBundle("task-A", ["task-A", "task-A-x"])
+    code, output = captureOutput(restart.restartOwnBundle, ownArgs())
+    reopenLines = [line.strip() for line in output.splitlines() if line.strip()[:1].isdigit()]
+    check("인자 없이 · 자기 이름으로 닫아 둔 묶음이 있으면 그 묶음을 다시 엶 (재시작이 아님)",
+          [code, "닫아 둔 묶음이 있어 그 묶음을 다시 엽니다" in output, "다시 열 세션: " in output,
+           [line.split(" · ")[0] for line in reopenLines]],
+          [0, True, False, ["1. task-A", "2. task-A-x"]])
+    check("같은 이름 세션이 부른 세션이면 멈추지 않고 메인 자리는 부른 pane",
+          ["멈춤" in output, "이 명령을 부른 세션 자리 (%60)" in reopenLines[0]], [False, True])
+
+    startedPlans = []
+    realStartWorker = restart.startWorker
+    restart.startWorker = lambda planPath, logPath: startedPlans.append(planPath)
+    tmuxCalls.clear()
+    # 실행 폴더 이름은 초 단위 (restart-<시각>) — 앞 --reopen 시험의 폴더와 겹치지 않게 다음 초로
+    time.sleep(1.1)
+    code, output = captureOutput(restart.restartOwnBundle, ownArgs(dryRun=False))
+    restart.startWorker = realStartWorker
+    check("부른 세션 자리: 바로 열지 않고 일꾼에 맡김 (부른 세션이 턴을 끝내야 닫힘)",
+          [code, len(startedPlans), json.loads(startedPlans[0].read_text())["mode"], tmuxCommands("respawn-pane"),
+           tmuxCommands("new-window"), restart.isAlive(callerPid)],
+          [0, 1, "reopen", [], [], True])
+
+    reopenPlan = json.loads(startedPlans[0].read_text())
+    mainReopen = reopenPlan["targets"][0]
+    writeLiveSession(callerPid, "task-A", "live-task-A", "%60", status="busy")
+    restart.POLL_SECONDS = 0.05
+    with contextlib.redirect_stdout(io.StringIO()):
+        waited = restart.replaceCaller(mainReopen, "true", 0.3)
+    check("부른 세션 자리: 부른 세션이 busy 면 닫지 않고 기다림 (제한 시간을 넘기면 실패로)",
+          [waited, restart.isAlive(callerPid), tmuxCommands("respawn-pane")],
+          [(None, "제한 시간 안에 부른 세션이 idle 이 되지 않음"), True, []])
+
+    writeLiveSession(callerPid, "task-A", "live-task-A", "%60", status="idle")
+    with contextlib.redirect_stdout(io.StringIO()):
+        restart.work(startedPlans[0])
+    opened = [call for call in tmuxCalls if call[1] in ("respawn-pane", "split-window", "new-window")]
+    check("부른 세션 자리: idle 이 되면 부른 세션을 닫고 그 pane 에 메인을 연 뒤 하위 세션을 그 옆 pane 으로",
+          [restart.isAlive(callerPid), [(call[1], call[call.index("-t") + 1]) for call in opened],
+           opened[0][-1].startswith("claude --resume sid-task-A -n task-A"), (restart.PARKED_ROOT / "task-A").exists()],
+          [False, [("respawn-pane", "%60"), ("split-window", "%60")], True, False])
+
+    # 이름 없는 --reopen — 다 떠 있는 묶음은 후보에서 빼고, 하나면 열고 여럿이면 목록 · 종료코드 4
+    parkBundle("task-P", ["task-P", "task-P-x"])
+    parkBundle("task-Q", ["task-Q"])
+    code, output = captureOutput(restart.reopenUnnamed, True)
+    check("이름 없는 --reopen: 후보가 여럿이면 목록만 찍고 종료코드 4",
+          [code, "task-P · 닫은 시각 2026-12-08 10:05:00 · 세션 2개" in output, "task-Q · 닫은 시각" in output, "1. " in output],
+          [restart.EXIT_CHOOSE, True, True, False])
+    writeLiveSession(startDetachedSleep(), "task-Q", "sid-task-Q", "%70")
+    code, output = captureOutput(restart.reopenUnnamed, True)
+    check("이름 없는 --reopen: 이미 다 떠 있는 묶음은 빼고 남은 하나를 엶",
+          [code, "닫아 둔 묶음 task-P 을 다시 엽니다" in output, [line.strip().split(" · ")[0] for line in output.splitlines() if line.strip()[:1].isdigit()]],
+          [0, True, ["1. task-P", "2. task-P-x"]])
+
+    restart.readInstalledVersion = realReadInstalledVersion
+    restart.findOwnClaudePid = realFindOwnClaudePid
+    restart.listTmuxPanes = realListTmuxPanes
+
     os.environ.pop("TMUX")
     os.environ.pop("TMUX_PANE")
     restart.run = realRun
     for pidFile in restart.SESSIONS_DIR.iterdir():
         stalePid = json.loads(pidFile.read_text())["pid"]
-        if stalePid != os.getpid():
+        if stalePid != os.getpid() and restart.isAlive(stalePid):
             os.kill(stalePid, signal.SIGTERM)
 
 print(f"통과 {passed} · 실패 {failed}")
