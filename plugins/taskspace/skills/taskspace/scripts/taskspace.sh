@@ -86,6 +86,9 @@ usage() {
                                              이번 커밋에 든 progress.md 가 상한 (30KB · 한 줄 500자) 을 넘으면 한 줄 알림
   docs <TASK-ID>                             태스크 폴더 바로 아래 md 마다 크기 · 줄 수 · 가장 긴 줄, progress.md 는 상한 초과 여부와
                                              절별 크기 (읽기 전용)
+  statusline-link <TASK-ID> [<주소>]         status line 링크 파일 (tasks/<ID>/.statusline-link) — 주소가 없으면 읽어 한 줄 출력
+                                             (파일이 없으면 출력 없음), 있으면 쓴다 (덮어씀, http(s) 주소만). status line 은
+                                             환경변수 STATUSLINE_LINK_URL 이 없을 때 이 파일을 읽는다
   handoff pack <TASK-ID> --main <메인 세션 이름> [--skip <디렉토리>]... [--exclude <디렉토리>:<경로>]...
                [--include-large] [--allow-secrets] [--dry-run]
                                              다른 장비로 옮기기. 커밋 안 한 변경을 HEAD 위의 임시 커밋으로 만들어 코드 repo 원격의
@@ -2172,6 +2175,54 @@ cmd_docs() {
   ' "${progress}")
 }
 
+# ---------------------------------------------------------------- statusline-link
+#
+# 태스크의 원문 주소를 status line 의 Cmd+클릭 링크로 남기는 파일. status line 스크립트는 환경변수 STATUSLINE_LINK_URL 이 없으면
+# 세션 폴더에서 위로 올라가며 이 파일을 찾아 첫 줄을 쓴다 — 손으로 다시 연 세션 · 그 세션이 띄운 하위 세션에도 링크가 남게.
+# 꼴은 읽는 쪽과 맞춘 계약이다: 첫 줄이 주소, 끝에 개행 하나, ^https?://[[:graph:]]+$ (공백 · 제어 문자 없음)
+
+STATUSLINE_LINK_FILE=".statusline-link"
+
+# status line 링크 꼴이면 0. C 로케일로 본다 — [[:graph:]] 가 ASCII 로 좁혀져 읽는 쪽 로케일과 상관없이 받아들여진다
+is_statusline_url() {
+  ( LC_ALL=C; [[ "$1" =~ ^https?://[[:graph:]]+$ ]] )
+}
+
+# 주소가 없으면 링크를 읽어 stdout 에 한 줄 (파일이 없거나 꼴이 아니면 출력 없이 0), 있으면 쓴다 (덮어씀).
+# 진행 중인 태스크만 다룬다 — archive 로 옮긴 태스크는 세션을 열지 않는다
+cmd_statusline_link() {
+  [[ $# -eq 1 || $# -eq 2 ]] || usage
+  local id=$1 url=${2:-} task_dir file current=""
+
+  validate_id "${id}"
+  ROOT="$(find_root)" || die 2 "taskspace 루트 (.bares/ 또는 repos.txt 가 있는 디렉토리) 를 찾지 못했습니다"
+  task_dir="${ROOT}/tasks/${id}"
+  [[ -d "${task_dir}" ]] || die 1 "진행 중인 태스크가 아닙니다: tasks/${id}"
+  file="${task_dir}/${STATUSLINE_LINK_FILE}"
+  [[ ! -f "${file}" ]] || current="$(head -n 1 "${file}")"
+
+  if [[ $# -eq 1 ]]; then
+    if [[ ! -f "${file}" ]]; then
+      log "ℹ️  status line 링크가 없습니다: tasks/${id}/${STATUSLINE_LINK_FILE}"
+      return 0
+    fi
+
+    if ! is_statusline_url "${current}"; then
+      log "⚠️  status line 링크 파일의 첫 줄이 http(s) 주소 꼴이 아닙니다 (status line 도 무시한다) — 다시 쓰세요: tasks/${id}/${STATUSLINE_LINK_FILE}"
+      return 0
+    fi
+
+    printf '%s\n' "${current}"
+    return 0
+  fi
+
+  is_statusline_url "${url}" || die 1 "status line 링크는 공백 · 제어 문자 없는 http(s) 주소만 씁니다: '${url}'"
+  [[ "${current}" != "${url}" ]] || current=""
+  printf '%s\n' "${url}" > "${file}.tmp.$$"
+  mv -- "${file}.tmp.$$" "${file}"
+  log "🔗 status line 링크: tasks/${id}/${STATUSLINE_LINK_FILE} ← ${url}${current:+ (이전: ${current})}"
+}
+
 # ---------------------------------------------------------------- commit
 
 # git 명령을 index.lock 이 풀릴 때까지 몇 번 다시 시도한다 (여러 세션이 동시에 commit 할 때)
@@ -3275,6 +3326,7 @@ case "${cmd}" in
   index) cmd_index ;;
   commit) cmd_commit "$@" ;;
   docs)  cmd_docs "$@" ;;
+  statusline-link) cmd_statusline_link "$@" ;;
   handoff) cmd_handoff "$@" ;;
   upgrade) cmd_upgrade ;;
   check) cmd_check ;;

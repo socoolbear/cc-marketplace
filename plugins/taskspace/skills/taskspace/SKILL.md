@@ -10,7 +10,7 @@ description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두
 
 ## 1. 구조와 전제
 
-`.bares/` 에 여러 repo 를 bare 저장소로 중앙 등록해 두고, 이슈 하나(TASK-ID)마다 `tasks/<TASK-ID>/` 아래에 관련 repo 의 worktree 를 한 벌 모아 둔다. 태스크가 끝나면(완료·보류·폐기) `archive/<TASK-ID>/` 로 옮겨 진행 중 목록에서 빠진다 — worktree 는 없고 notes.md·CLAUDE.md 등 바로 아래 추적 파일과 하위 폴더 (받아 둔 원문 첨부 `attachments/` 등, ignore) 만 남는다. **워크스페이스 루트 자체가 git repo** 다 (여러 워크스페이스를 묶는 상위 repo 안에 만들면 그 상위 repo 가 대신 추적한다 — 10절) — `.gitignore`·`repos.txt`·`requires.txt` (선택)·`tasks/CLAUDE.md`·`tasks/INDEX.md`·태스크 폴더 바로 아래 파일 (`tasks/*/*` · `archive/*/*` — progress.md · notes.md · 주제 문서 · CLAUDE.md)·`.decide/log/` (결정 질문 기록) 만 추적하고, `.bares/`·`.local/`·`shared/`·태스크와 archive 의 하위 폴더 (각 worktree 포함) 는 ignore 한다.
+`.bares/` 에 여러 repo 를 bare 저장소로 중앙 등록해 두고, 이슈 하나(TASK-ID)마다 `tasks/<TASK-ID>/` 아래에 관련 repo 의 worktree 를 한 벌 모아 둔다. 태스크가 끝나면(완료·보류·폐기) `archive/<TASK-ID>/` 로 옮겨 진행 중 목록에서 빠진다 — worktree 는 없고 notes.md·CLAUDE.md 등 바로 아래 추적 파일과 하위 폴더 (받아 둔 원문 첨부 `attachments/` 등, ignore) 만 남는다. **워크스페이스 루트 자체가 git repo** 다 (여러 워크스페이스를 묶는 상위 repo 안에 만들면 그 상위 repo 가 대신 추적한다 — 10절) — `.gitignore`·`repos.txt`·`requires.txt` (선택)·`tasks/CLAUDE.md`·`tasks/INDEX.md`·태스크 폴더 바로 아래 파일 (`tasks/*/*` · `archive/*/*` — progress.md · notes.md · 주제 문서 · CLAUDE.md · .statusline-link)·`.decide/log/` (결정 질문 기록) 만 추적하고, `.bares/`·`.local/`·`shared/`·태스크와 archive 의 하위 폴더 (각 worktree 포함) 는 ignore 한다.
 
 ```
 <워크스페이스 루트>/            ← git repo (notes 추적용)
@@ -30,6 +30,7 @@ description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두
 │       ├── notes.md             # 추적 — 머리말 (스크립트가 읽음) · 시간순 기록 (끝에 덧붙임). 영구 보존 (archive 이동 후에도 남음)
 │       ├── <주제>.md · progress-<접미사>.md  # 추적 — 선택. 한 주제의 긴 글 · 하위 세션 진행 파일
 │       ├── CLAUDE.md            # 추적 — 선택. repo 가 둘 이상일 때 규칙 문서 경로 표
+│       ├── .statusline-link     # 추적 — 선택. 원문 주소 한 줄 (status line 링크). 7-1절
 │       ├── .prompts/            # ignore — 선택. 스크래치 · 추적하면 안 되는 자료
 │       ├── attachments/         # ignore — 선택. 원문 (Jira·Slack·Notion) 의 첨부 파일. task-intake 가 받아 둠, archive 로 함께 이동
 │       └── <repo>/              # ignore — worktree, 브랜치 feature/<TASK-ID>[-<슬러그>]
@@ -265,6 +266,13 @@ taskspace.sh docs <TASK-ID>   # 바로 아래 md 마다 크기 · 줄 수 · 가
 - `new` 는 `notes.md` 를 새로 만들 때만 `progress.md` 도 만든다. 그 전에 만든 태스크는 처음 쓸 때 만든다
 - 상한을 넘으면 `commit` (이번 커밋에 `progress.md` 가 들 때) 과 세션 시작 훅 (태스크 안에서 연 메인 세션. `progress.md` 가 없고 `notes.md` 가 40KB 를 넘을 때도) 이 한 줄 알린다. 막지는 않는다 — 하던 일을 먼저 하고 task-docs.md 「정리」 대로 지운다
 - 스크립트는 문서 내용을 나누거나 옮기지 않는다. 머리말 (`- 상태:` 등) 은 notes.md 에 남아 INDEX · `done` · `resume` 이 그대로 읽는다
+
+**status line 링크:** 태스크의 원문 주소 (이슈 · 쓰레드) 는 `tasks/<ID>/.statusline-link` 에 한 줄로 둔다. status line 스크립트는 환경변수 `STATUSLINE_LINK_URL` 이 있으면 그것을, 없으면 세션 폴더에서 위로 올라가며 이 파일을 찾아 Cmd+클릭 링크로 띄운다 — 손으로 다시 연 세션 · 그 세션이 띄운 하위 세션에도 링크가 남는다. task-intake 가 원문 링크로 태스크를 열 때 써 둔다.
+
+```bash
+taskspace.sh statusline-link <TASK-ID>          # 링크 한 줄 출력 (없거나 꼴이 아니면 출력 없음, 종료코드 0)
+taskspace.sh statusline-link <TASK-ID> '<주소>'  # 쓴다 (덮어씀). 공백 · 제어 문자 없는 http(s) 주소만. 진행 중인 태스크만
+```
 
 ## 8. 경계
 

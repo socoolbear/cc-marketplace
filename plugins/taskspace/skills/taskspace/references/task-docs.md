@@ -8,6 +8,7 @@
 | `notes.md` | 머리말 (스크립트가 읽음) · 이슈 개요 · 시간순 기록 | `grep` · `tail` 로 찾아서 | 끝에 덧붙인다. `### <YYYY-MM-DD HH:MM> — <제목>` + 짧은 불릿 |
 | `<주제>.md` | 한 주제의 긴 글 (30줄 넘는) — 설계 · 계획 · 조사 · 초안 | 필요할 때 그 파일만 | 그 주제를 맡은 쪽이 고쳐 쓴다. progress 「문서」 에 한 줄 |
 | `progress-<접미사>.md` | 하위 세션의 진행 파일 | 필요할 때 | 그 하위 세션이 쓴다 |
+| `.statusline-link` | 원문 주소 한 줄 — status line 이 환경변수 `STATUSLINE_LINK_URL` 이 없을 때 읽는 링크 | status line 스크립트 | `taskspace.sh statusline-link <ID> '<주소>'` (task-intake 가 처음 링크로 쓴다) |
 | `.prompts/` · `attachments/` (추적 안 됨) | 스크래치 · 비밀 값 · 고객 데이터 · 받은 원문 · 운영 QA 증거 | — | — |
 
 ## 결정 줄

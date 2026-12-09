@@ -8,6 +8,7 @@
 | 지금 판 — 지금 상태 · 결정 · 열린 쟁점 · 문서 목록 | `<TASK-ID>/progress.md` — 이어받을 때 통째로 읽고, 고쳐 쓴다 (끝에 덧붙이지 않는다) |
 | 시간순 기록 — 한 일 · 근거 · 시험 결과 · 보고 요지 (보고 전문은 보낸 세션의 진행 파일에 있다) | `<TASK-ID>/notes.md` — 끝에 덧붙이고, `grep` · `tail` 로 찾아 읽는다. 워크스페이스 repo 가 추적, 영구 보존 |
 | 한 주제의 긴 글 (30줄 넘는 설계 · 계획 · 조사 · 초안) · 하위 세션 진행 파일 | `<TASK-ID>/<주제>.md` · `<TASK-ID>/progress-<접미사>.md` — progress 「문서」 에 한 줄 |
+| status line 링크 | `<TASK-ID>/.statusline-link` — 원문 주소 한 줄. status line 이 환경 변수가 없을 때 읽는다 |
 | 프롬프트 · 스크래치 · 추적하면 안 되는 자료 | `<TASK-ID>/.prompts/` · `<TASK-ID>/attachments/` · `<TASK-ID>/<repo>/.prompts/` — 마지막 것은 `done`/`hold`/`abandon` 때 worktree 와 함께 사라진다 |
 | 끝난 태스크 (완료·보류·폐기) | `../archive/<ID>/` — 태스크 폴더째 옮겨진다 (상태는 INDEX.md) |
 | 태스크 목록·제목 | `INDEX.md` — 생성 파일, 직접 편집 금지 (제목은 `notes.md` 첫 줄) |

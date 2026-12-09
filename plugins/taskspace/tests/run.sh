@@ -729,6 +729,62 @@ testTaskDocs() {
   check "check: progress 없음 + 작은 notes → 조용" "" "${out}"
 }
 
+# status line 링크 파일 — 쓰기 · 읽기 · 덮어쓰기 · 잘못된 주소 거부 · 없는 태스크, 그리고 기존 명령 (commit · docs · check · done) 이 그 파일과 함께 도는지
+testStatuslineLink() {
+  local ws="${SANDBOX}/link-ws" link="${SANDBOX}/link-ws/tasks/L-1/.statusline-link" out err rc
+
+  git init -q "${ws}"
+  runTs "${ws}" init >/dev/null 2>&1
+  git -C "${ws}" add -A && git -C "${ws}" commit -qm init
+  runTs "${ws}" new L-1 >/dev/null 2>&1
+
+  out="$(runTs "${ws}" statusline-link L-1 2>"${SANDBOX}/link.err")"; rc=$?
+  err="$(cat "${SANDBOX}/link.err")"
+  check "statusline-link 읽기: 파일이 없으면 출력 없음" "" "${out}"
+  check "statusline-link 읽기: 파일이 없어도 종료코드 0" "0" "${rc}"
+  checkContains "statusline-link 읽기: 없다는 안내는 stderr 로" "status line 링크가 없습니다" "${err}"
+
+  runTs "${ws}" statusline-link L-1 "https://example.com/browse/PROJ-123" >/dev/null 2>&1; rc=$?
+  check "statusline-link 쓰기: 종료코드 0" "0" "${rc}"
+  check "statusline-link 쓰기: 첫 줄이 주소, 끝에 개행 하나뿐" "$(printf 'https://example.com/browse/PROJ-123\n' | od -c)" "$(od -c <"${link}")"
+  check "statusline-link 읽기: 쓴 주소 한 줄" "https://example.com/browse/PROJ-123" "$(runTs "${ws}/tasks/L-1" statusline-link L-1 2>/dev/null)"
+
+  runTs "${ws}" statusline-link L-1 "https://example.com/archives/C1/p1?thread_ts=1.2&cid=C1" >/dev/null 2>&1
+  check "statusline-link 덮어쓰기: 새 주소 (& 든 쓰레드 주소)" "https://example.com/archives/C1/p1?thread_ts=1.2&cid=C1" "$(cat "${link}")"
+
+  rc="$(runTs "${ws}" statusline-link L-1 "https://example.com/a b" >/dev/null 2>&1; echo $?)"
+  check "statusline-link: 공백 든 주소 → 오류" "1" "${rc}"
+  rc="$(runTs "${ws}" statusline-link L-1 "ftp://example.com/file" >/dev/null 2>&1; echo $?)"
+  check "statusline-link: http 가 아닌 주소 → 오류" "1" "${rc}"
+  rc="$(runTs "${ws}" statusline-link L-1 "$(printf 'https://example.com/a\nhttps://example.com/b')" >/dev/null 2>&1; echo $?)"
+  check "statusline-link: 개행 든 주소 → 오류" "1" "${rc}"
+  check "statusline-link: 거부한 주소는 쓰지 않음" "https://example.com/archives/C1/p1?thread_ts=1.2&cid=C1" "$(cat "${link}")"
+
+  printf 'not a link\n' >"${SANDBOX}/link-bad"
+  cp "${link}" "${SANDBOX}/link-keep"
+  cp "${SANDBOX}/link-bad" "${link}"
+  out="$(runTs "${ws}" statusline-link L-1 2>/dev/null)"; rc=$?
+  check "statusline-link 읽기: 꼴이 아닌 파일 → 출력 없음 · 종료코드 0" "0:" "${rc}:${out}"
+  cp "${SANDBOX}/link-keep" "${link}"
+
+  out="$(runTs "${ws}" statusline-link NOPE-1 "https://example.com/browse/PROJ-123" 2>&1)"; rc=$?
+  check "statusline-link: 없는 태스크 → 오류" "1" "${rc}"
+  checkContains "statusline-link: 없는 태스크 알림" "진행 중인 태스크가 아닙니다: tasks/NOPE-1" "${out}"
+
+  # 기존 명령 — commit 이 함께 싣고, docs · check 는 그 파일을 보지 않고, done 이 archive 로 함께 옮긴다
+  runTs "${ws}" commit L-1 -m "L-1 링크" >/dev/null 2>&1
+  checkContains "commit: 링크 파일을 함께 커밋" "tasks/L-1/.statusline-link" "$(git -C "${ws}" show --name-only --format= HEAD)"
+  out="$(runTs "${ws}" docs L-1 2>&1)"
+  checkLacks "docs: 링크 파일은 목록에 없음" "statusline-link" "${out}"
+  out="$(runTs "${ws}/tasks/L-1" check 2>&1)"
+  check "check: 링크 파일이 있어도 조용" "" "${out}"
+  runTs "${ws}" done L-1 >/dev/null 2>&1
+  runTs "${ws}" commit L-1 -m "L-1 완료" >/dev/null 2>&1
+  checkContains "done → commit: 링크 파일이 archive 로 함께" "archive/L-1/.statusline-link" "$(git -C "${ws}" ls-files)"
+  rc="$(runTs "${ws}" statusline-link L-1 "https://example.com/browse/PROJ-123" >/dev/null 2>&1; echo $?)"
+  check "statusline-link: archive 로 옮긴 태스크 → 오류" "1" "${rc}"
+}
+
 # ---------------------------------------------------------------- handoff (다른 장비로 옮기기)
 # 원격은 모두 sandbox 안의 file:// 저장소. 떠나는 쪽 · 도착 쪽 워크스페이스는 루트 · 홈 경로가 다르다
 
@@ -1149,6 +1205,7 @@ testCommit
 testCommitEdges
 testArchiveSubdirs
 testTaskDocs
+testStatuslineLink
 testIntakeModel
 hoGitConfig
 testHandoffRoundTrip
