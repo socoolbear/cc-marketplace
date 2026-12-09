@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """열어 둔 Claude Code 세션을 닫고 같은 자리 (tmux pane · Herdr 터미널) 에서 같은 인자 + --resume 으로 다시 연다.
 
-usage: restart.py [--all] [--only NAME]... [--prefix NAME]... [--dry-run] [--timeout SEC]
-       restart.py --prefix NAME --close [--dry-run] [--timeout SEC]
+usage: restart.py [--all] [--only NAME]... [--prefix NAME]... [--model ALIAS] [--dry-run] [--timeout SEC]
+       restart.py --prefix NAME --close [--model ALIAS] [--dry-run] [--timeout SEC]
        restart.py --parked
-       restart.py --reopen NAME [--dry-run]
+       restart.py --reopen NAME [--model ALIAS] [--dry-run]
 
 - 대상: ~/.claude/sessions/<pid>.json 에 적힌 살아 있는 interactive 세션 중 tmux pane 이나 Herdr 터미널에 있는 것.
   기본은 실행 중인 버전이 설치된 버전 (`claude --version`) 과 다른 세션만, --all 이면 전부.
@@ -17,6 +17,7 @@ usage: restart.py [--all] [--only NAME]... [--prefix NAME]... [--dry-run] [--tim
 - 실행: 계획을 출력한 뒤 새 프로세스 세션으로 떼어 낸 일꾼이 닫기·다시 열기를 한다 (부른 세션이 닫혀도 계속 돈다). 진행은 log 파일에.
 - 다시 열기: tmux 는 닫기 전에 pane 에 remain-on-exit 를 걸고 respawn-pane 으로 같은 pane 에 다시 띄운다.
   Herdr 는 claude 가 끝난 뒤 터미널에 남은 셸에 hc send 로 명령을 친다.
+- 모델 (--model): 고른 세션들의 다시 열 인자의 --model 값을 ALIAS 로 바꾼다 (없으면 붙인다). 주지 않으면 원래 인자 그대로.
 - 이어가기: 상태 폴더의 pause/<세션 이름>.md (멈춘 지점 기록, 이름이 없으면 세션 ID) 가 있는 세션만 그 기록을 이번 실행 폴더로 옮기고
   기록 경로를 담은 이어가기 지시 (references/resume-prompt.txt) 를 첫 프롬프트로 넘긴다. 기록이 없는 세션은 프롬프트 없이 연다.
 
@@ -495,6 +496,10 @@ def collectSessions(args, installedVersion, ownPid):
             "pauseRecord": findPauseRecord(recordNameOf(info)),
             "state": "pending",
         })
+
+        if args.model:
+            applyModel(targets[-1], args.model)
+
         targets[-1]["command"] = buildCommand(targets[-1], info["sessionId"])
 
     return orderTargets(targets), skipped
@@ -517,11 +522,12 @@ def savePlan(planPath, plan):
 def describe(target):
     place = target["place"]
     where = f"tmux {place['pane']}" if place["kind"] == "tmux" else f"herdr {place['terminal']}"
+    modelMark = f" · {target['modelChange']}" if target.get("modelChange") else ""
     selfMark = " (이 명령을 부른 세션 — 맨 마지막)" if target["self"] else ""
     status = readStatus(target)
     waitMark = f" · 지금 {status} — {WAIT_REASONS.get(status, '상태가 idle 이 되길')} 기다린 뒤 닫음" if status != "idle" and not target["self"] else ""
 
-    return f"{target['name']} · {target['version']} · {where} · {target['sessionId']}{selfMark}{waitMark}"
+    return f"{target['name']} · {target['version']} · {where} · {target['sessionId']}{modelMark}{selfMark}{waitMark}"
 
 
 def describeRecord(target):
@@ -780,6 +786,44 @@ def readModel(resumeArgs):
     return None
 
 
+def replaceModel(resumeArgs, model):
+    """다시 열 인자의 --model 값을 model 로 바꾼다 (--model 값 · --model=값 꼴). 없으면 끝에 붙인다."""
+    replaced = []
+    found = False
+    index = 0
+
+    while index < len(resumeArgs):
+        token = resumeArgs[index]
+        index += 1
+
+        if token == "--model" and index < len(resumeArgs):
+            replaced += ["--model", model]
+            found = True
+            index += 1
+            continue
+
+        if token.startswith("--model="):
+            replaced.append(f"--model={model}")
+            found = True
+            continue
+
+        replaced.append(token)
+
+    return replaced if found else replaced + ["--model", model]
+
+
+def applyModel(target, model):
+    """--model: 다시 열 인자의 모델을 model 로 바꾸고 바뀐 것을 대상 목록에 보일 구절로 적는다."""
+    before = readModel(target["resumeArgs"])
+    target["resumeArgs"] = replaceModel(target["resumeArgs"], model)
+
+    if before == model:
+        target["modelChange"] = f"모델 {model} 그대로"
+        return
+
+    target["modelChange"] = f"모델 {before or '(실행 인자에 없음 — 저장된 모델)'} → {model}"
+
+
 def findParkedRecord(target, bundleDir):
     record = bundleDir / "pause" / f"{target['recordName']}.md"
 
@@ -977,8 +1021,8 @@ def copyParkedRecord(target, bundleDir, stateDir):
     return str(destination)
 
 
-def reopenBundle(name, dryRun):
-    """--reopen: 닫아 둔 묶음을 tmux 의 새 window · pane 으로 다시 연다 (메인 → 하위 세션 → 손자)."""
+def reopenBundle(name, dryRun, model=None):
+    """--reopen: 닫아 둔 묶음을 tmux 의 새 window · pane 으로 다시 연다 (메인 → 하위 세션 → 손자). model 을 주면 묶음 전부의 모델을 바꾼다."""
     bundleDir = PARKED_ROOT / name
     bundlePath = bundleDir / "bundle.json"
     bundle = readBundle(bundlePath)
@@ -994,6 +1038,11 @@ def reopenBundle(name, dryRun):
         return EXIT_STOPPED
 
     targets = sorted(bundle["targets"], key=lambda target: (countAncestors(target, bundle["targets"]), target["name"]))
+
+    if model:
+        for target in targets:
+            applyModel(target, model)
+
     problems = checkReopen(targets, listRunningSessions())
 
     for problem in problems:
@@ -1013,7 +1062,8 @@ def reopenBundle(name, dryRun):
         for order, target in enumerate(targets, 1):
             target["pauseRecord"] = findParkedRecord(target, bundleDir)
             state = "이미 떠 있음 — 넘어감" if target["alreadyOpen"] else describeRecord(target)
-            print(f"  {order}. {target['name']} · {describeSeat(target['seat'])} · {state}")
+            modelMark = f" · {target['modelChange']}" if target.get("modelChange") and not target["alreadyOpen"] else ""
+            print(f"  {order}. {target['name']} · {describeSeat(target['seat'])} · {state}{modelMark}")
 
             if not target["alreadyOpen"]:
                 print(f"    {buildCommand(target, target['sessionId'], note)}")
@@ -1080,6 +1130,8 @@ def parseArgs():
                         help="이 이름의 세션만, 버전과 상관없이 (여러 번)")
     parser.add_argument("--prefix", action="append", default=[], metavar="NAME",
                         help="이름이 NAME 이거나 NAME- 로 시작하는 세션 (한 세션과 그 하위 세션), 버전과 상관없이 (여러 번)")
+    parser.add_argument("--model", metavar="ALIAS",
+                        help="고른 세션을 이 모델로 다시 엶 — 다시 열 인자의 --model 값을 바꾸거나 붙임 (--close · --reopen 에도)")
     parser.add_argument("--dry-run", action="store_true", help="대상과 다시 열 명령만 출력")
     parser.add_argument("--timeout", type=int, default=3600, help="세션이 idle 이 되길 기다리는 최대 초 (기본 3600)")
     parser.add_argument("--close", action="store_true",
@@ -1102,7 +1154,7 @@ def main():
         return listParked()
 
     if args.reopen:
-        return reopenBundle(args.reopen, args.dry_run)
+        return reopenBundle(args.reopen, args.dry_run, args.model)
 
     if args.close:
         return closeBundle(args)

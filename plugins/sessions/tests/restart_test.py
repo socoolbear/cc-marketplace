@@ -96,6 +96,18 @@ check("child-session 의 세션 구조 세 변수도 넘김 (빠지면 다시 �
       restart.pickCarriedEnv({"CHILD_SESSION_DEPTH": "1", "CHILD_SESSION_COORDINATOR": "1", "CHILD_SESSION_MAIN": "m",
                               "CHILD_SESSION_OTHER": "x"}),
       {"CHILD_SESSION_DEPTH": "1", "CHILD_SESSION_COORDINATOR": "1", "CHILD_SESSION_MAIN": "m"})
+check("--model: 다시 열 인자의 --model 값을 바꿈 (값 · = 꼴), 없으면 끝에 붙임",
+      [restart.replaceModel(["-n", "m", "--model", "fable", "--dangerously-skip-permissions"], "opus"),
+       restart.replaceModel(["--model=fable", "-n", "m"], "opus"),
+       restart.replaceModel(["-n", "m"], "opus")],
+      [["-n", "m", "--model", "opus", "--dangerously-skip-permissions"], ["--model=opus", "-n", "m"],
+       ["-n", "m", "--model", "opus"]])
+modelSamples = [{"resumeArgs": ["--model", "fable"]}, {"resumeArgs": []}, {"resumeArgs": ["--model", "opus"]}]
+for modelSample in modelSamples:
+    restart.applyModel(modelSample, "opus")
+check("--model: 대상 목록에 보일 구절",
+      [modelSample["modelChange"] for modelSample in modelSamples],
+      ["모델 fable → opus", "모델 (실행 인자에 없음 — 저장된 모델) → opus", "모델 opus 그대로"])
 check("다시 열 명령은 셸 인용",
       restart.buildCommand({"env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}, "resumeArgs": ["-n", "a b"]}, "sid"),
       "env CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 claude --resume sid -n 'a b'")
@@ -368,6 +380,14 @@ with tempfile.TemporaryDirectory() as workDir:
           [f'git log --since="{bundle["closedAt"]}"' in reopenPrompt, "{closedAt}" in reopenPrompt], [True, False])
     check("--reopen --dry-run: 아무것도 바꾸지 않음", [bundleDir.exists(), tmuxCommands("new-window")], [True, []])
 
+    code, output = captureOutput(restart.reopenBundle, "m", True, "opus")
+    lines = [line.strip() for line in output.splitlines()]
+    check("--reopen --model --dry-run: 목록에 모델 바뀜 · 명령에 바뀐 모델 · 묶음 기록은 그대로",
+          [sum("모델 fable → opus" in line for line in lines if line[:1].isdigit()),
+           all("--model opus" in line and "--model fable" not in line for line in lines if line.startswith("claude --resume")),
+           all(target["resumeArgs"][-1] == "fable" for target in json.loads(bundlePath.read_text())["targets"])],
+          [4, True, True])
+
     (restart.PROJECTS_DIR / "p" / "sid-m-a.jsonl").unlink()
     code, output = captureOutput(restart.reopenBundle, "m", True)
     check("--reopen: 대화 기록 파일이 없으면 그 세션 이름을 내고 멈춤", [code, "m-a: 대화 기록 파일이 이 장비에 없음" in output], [3, True])
@@ -411,6 +431,32 @@ with tempfile.TemporaryDirectory() as workDir:
     check("--reopen: 다 열리면 묶음 기록을 이번 실행 폴더로 옮김",
           [bundleDir.exists(), len(movedBundles), len(list(restart.STATE_ROOT.glob("restart-*/pause/m-c-x.md")))],
           [False, 1, 1])
+
+    # --model 로 고른 세션 — 가짜 세션 (실행 인자에 --model fable 이 든 프로세스) 을 가짜 pane 에 둔다
+    modelSession = subprocess.Popen(["/bin/sh", "-c", "sleep 30; :", "--model", "fable"])
+    time.sleep(0.3)
+    (restart.SESSIONS_DIR / f"{modelSession.pid}.json").write_text(json.dumps(
+        {"pid": modelSession.pid, "name": "model-probe", "sessionId": "sid-model-probe", "kind": "interactive",
+         "status": "idle", "tmux": "s:1.%50", "cwd": str(workRoot), "version": "1"}))
+    realListTmuxPanes = restart.listTmuxPanes
+    restart.listTmuxPanes = lambda: {"%50": modelSession.pid}
+    modelArgs = argparse.Namespace(only=["model-probe"], prefix=[], all=False, model="opus", dry_run=True, timeout=10)
+    modelTargets, _ = restart.collectSessions(modelArgs, None, None)
+    check("--model: 고른 세션의 다시 열 명령 모델을 바꾸고 목록에 바뀐 것이 보임",
+          [len(modelTargets), modelTargets[0]["command"], "모델 fable → opus" in restart.describe(modelTargets[0])],
+          [1, "claude --resume sid-model-probe --model opus", True])
+    modelArgs.model = None
+    modelTargets, _ = restart.collectSessions(modelArgs, None, None)
+    check("--model 없으면 원래 인자 그대로", [modelTargets[0]["command"], "modelChange" in modelTargets[0]],
+          ["claude --resume sid-model-probe --model fable", False])
+    modelArgs = argparse.Namespace(only=[], prefix=["model-probe"], all=False, model="opus", dry_run=True, timeout=10)
+    code, output = captureOutput(restart.closeBundle, modelArgs)
+    check("--close --model --dry-run: 목록에 모델 바뀜 · 묶음 기록은 만들지 않음",
+          [code, "모델 fable → opus" in output, (restart.PARKED_ROOT / "model-probe").exists()], [0, True, False])
+    restart.listTmuxPanes = realListTmuxPanes
+    (restart.SESSIONS_DIR / f"{modelSession.pid}.json").unlink()
+    modelSession.kill()
+    modelSession.wait()
 
     os.environ.pop("TMUX")
     os.environ.pop("TMUX_PANE")
