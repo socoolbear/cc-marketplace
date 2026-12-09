@@ -10,11 +10,11 @@ description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두
 
 ## 1. 구조와 전제
 
-`.bares/` 에 여러 repo 를 bare 저장소로 중앙 등록해 두고, 이슈 하나(TASK-ID)마다 `tasks/<TASK-ID>/` 아래에 관련 repo 의 worktree 를 한 벌 모아 둔다. 태스크가 끝나면(완료·보류·폐기) `archive/<TASK-ID>/` 로 옮겨 진행 중 목록에서 빠진다 — worktree 는 없고 notes.md·CLAUDE.md 등 바로 아래 추적 파일과 하위 폴더 (받아 둔 원문 첨부 `attachments/` 등, ignore) 만 남는다. **워크스페이스 루트 자체가 git repo** 다 (여러 워크스페이스를 묶는 상위 repo 안에 만들면 그 상위 repo 가 대신 추적한다 — 10절) — `.gitignore`·`repos.txt`·`requires.txt` (선택)·`tasks/CLAUDE.md`·`tasks/INDEX.md`·태스크 폴더 바로 아래 파일 (`tasks/*/*` · `archive/*/*` — progress.md · notes.md · 주제 문서 · CLAUDE.md · .statusline-link)·`.decide/log/` (결정 질문 기록) 만 추적하고, `.bares/`·`.local/`·`shared/`·태스크와 archive 의 하위 폴더 (각 worktree 포함) 는 ignore 한다.
+`.bares/` 에 여러 repo 를 bare 저장소로 중앙 등록해 두고, 이슈 하나(TASK-ID)마다 `tasks/<TASK-ID>/` 아래에 관련 repo 의 worktree 를 한 벌 모아 둔다. 태스크가 끝나면(완료·보류·폐기) `archive/<TASK-ID>/` 로 옮겨 진행 중 목록에서 빠진다 — worktree 는 없고 notes.md·CLAUDE.md 등 바로 아래 추적 파일 · 태스크 문서 자리 `_docs/` 의 md 와 하위 폴더 (받아 둔 원문 첨부 `attachments/` 등, ignore) 만 남는다. **워크스페이스 루트 자체가 git repo** 다 (여러 워크스페이스를 묶는 상위 repo 안에 만들면 그 상위 repo 가 대신 추적한다 — 10절) — `.gitignore`·`repos.txt`·`requires.txt` (선택)·`tasks/CLAUDE.md`·`tasks/INDEX.md`·태스크 폴더 바로 아래 파일 (`tasks/*/*` · `archive/*/*` — progress.md · notes.md · CLAUDE.md · .statusline-link · 옛 태스크의 주제 문서)·태스크 문서 자리의 바로 아래 md (`tasks/*/_docs/*.md` · `archive/*/_docs/*.md` — 주제 문서 · 진행 파일 · 브리프 · decisions.md)·`.decide/log/` (결정 질문 기록) 만 추적하고, `.bares/`·`.local/`·`shared/`·그 밖의 태스크와 archive 의 하위 폴더 (각 worktree, `_docs/` 아래 하위 폴더 · md 가 아닌 파일 포함) 는 ignore 한다.
 
 ```
 <워크스페이스 루트>/            ← git repo (notes 추적용)
-├── .gitignore                   # .bares/ · .local/ · shared/ · tasks/*/*/ · archive/*/*/ 제외
+├── .gitignore                   # .bares/ · .local/ · shared/ · tasks/*/*/ · archive/*/*/ 제외, 그 뒤 _docs/ 바로 아래 md 만 다시 추적 (9절)
 ├── repos.txt                    # 추적 — 등록한 repo 목록 (다른 머신 복원용)
 ├── requires.txt                 # 추적 — 선택. 장비에 있어야 하는 플러그인·경로 선언 (9-1절. 묶는 상위 repo 의 꼭대기에 둬도 된다)
 ├── .decide/log/                 # 추적 — 결정 질문 기록 (workstyle 기록 훅이 세션마다 <날짜>-<세션>.jsonl 로 씀, commit 이 함께 올림)
@@ -28,7 +28,8 @@ description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두
 │   └── <TASK-ID>/                # 진행 중
 │       ├── progress.md          # 추적 — 지금 판 (고쳐 씀). 7-1절
 │       ├── notes.md             # 추적 — 머리말 (스크립트가 읽음) · 시간순 기록 (끝에 덧붙임). 영구 보존 (archive 이동 후에도 남음)
-│       ├── <주제>.md · progress-<접미사>.md  # 추적 — 선택. 한 주제의 긴 글 · 하위 세션 진행 파일
+│       ├── _docs/               # 태스크 문서 자리 (새 태스크) — 바로 아래 md 만 추적: <주제>.md · progress-<접미사>.md · child-brief-<접미사>.md · decisions.md. 7-1절
+│       ├── <주제>.md · progress-<접미사>.md  # 추적 — 옛 태스크 (문서 자리가 태스크 폴더 바로 아래) 만
 │       ├── CLAUDE.md            # 추적 — 선택. repo 가 둘 이상일 때 규칙 문서 경로 표
 │       ├── .statusline-link     # 추적 — 선택. 원문 주소 한 줄 (status line 링크). 7-1절
 │       ├── .prompts/            # ignore — 선택. 스크래치 · 추적하면 안 되는 자료
@@ -38,7 +39,7 @@ description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두
 │           ├── .env → ../../../.local/<repo>/.env             # 상대 심링크 (파일)
 │           └── vendor-src → ../../../.local/<repo>/vendor-src  # 상대 심링크 (디렉토리)
 └── archive/<TASK-ID>/            # 끝난 태스크 (완료·보류·폐기) — worktree 없음, done/hold/abandon 이 이동
-    ├── notes.md                  # 추적 — 상태·일시·사유·보존 브랜치 기록 (progress.md · 주제 문서도 그대로)
+    ├── notes.md                  # 추적 — 상태·일시·사유·보존 브랜치 기록 (progress.md · _docs/ 의 md · 주제 문서도 그대로)
     ├── CLAUDE.md                 # 추적 — 선택 (있었으면 그대로)
     └── attachments/ 등 하위 폴더  # ignore — 선택 (있었으면 그대로. archive/*/*/ 규칙 전에 이미 추적하던 것은 계속 추적)
 ```
@@ -257,14 +258,15 @@ taskspace.sh repos   # .bares/*.git 목록: 이름 · 기본 브랜치 · 열린
 
 ## 7-1. 태스크 문서
 
-태스크 기록은 `progress.md` (지금 판 — 고쳐 쓴다) 와 `notes.md` (시간순 기록 — 끝에 덧붙인다) 로 나눈다. 어디에 무엇을 쓰는지는 지도 `tasks/CLAUDE.md` 와 두 틀 ([`references/progress-template.md`](references/progress-template.md) · [`references/notes-template.md`](references/notes-template.md)) 의 주석이 전부다. 정리 · 옛 태스크에서 `progress.md` 처음 만들기 · 주제 문서 고르기는 [`references/task-docs.md`](references/task-docs.md).
+태스크 기록은 `progress.md` (지금 판 — 고쳐 쓴다) 와 `notes.md` (시간순 기록 — 끝에 덧붙인다) 로 나눈다. 어디에 무엇을 쓰는지는 지도 `tasks/CLAUDE.md` 와 두 틀 ([`references/progress-template.md`](references/progress-template.md) · [`references/notes-template.md`](references/notes-template.md)) 의 주석이 전부다. 그 밖의 태스크 문서 (주제 문서 · 하위 세션 진행 파일 · 브리프 · 계획 · 끝난 흐름의 결정 `decisions.md`) 는 **문서 자리** 에 둔다 — progress 「문서」 의 `문서 자리:` 줄이 정하고, 새 태스크는 `_docs/` (바로 아래 md 만 추적), 태스크 폴더 바로 아래에 이미 주제 문서 · 진행 파일이 있는 옛 태스크는 그 자리를 끝까지 쓴다. 문서 자리 · 정리 (끝난 결정 묶음을 `decisions.md` 로 옮기기 포함) · 옛 태스크에서 `progress.md` 처음 만들기 · 주제 문서 고르기는 [`references/task-docs.md`](references/task-docs.md).
 
 ```bash
-taskspace.sh docs <TASK-ID>   # 바로 아래 md 마다 크기 · 줄 수 · 가장 긴 줄. progress.md 는 상한 (30KB · 한 줄 500자) 초과 여부와 절별 크기. 읽기 전용
+taskspace.sh docs <TASK-ID>   # 바로 아래와 _docs/ 의 md 마다 크기 · 줄 수 · 가장 긴 줄 (같은 이름이 두 자리에 다 있으면 알림). progress.md 는 상한 (30KB · 한 줄 500자) 초과 여부와 절별 크기. 읽기 전용
 ```
 
 - `new` 는 `notes.md` 를 새로 만들 때만 `progress.md` 도 만든다. 그 전에 만든 태스크는 처음 쓸 때 만든다
 - 상한을 넘으면 `commit` (이번 커밋에 `progress.md` 가 들 때) 과 세션 시작 훅 (태스크 안에서 연 메인 세션. `progress.md` 가 없고 `notes.md` 가 40KB 를 넘을 때도) 이 한 줄 알린다. 막지는 않는다 — 하던 일을 먼저 하고 task-docs.md 「정리」 대로 지운다
+- `new` 는 `_docs/` 를 미리 만들지 않는다 (빈 폴더는 추적되지 않는다). `commit` 은 `_docs/` 의 md 가 워크스페이스 `.gitignore` 에 막혀 있으면 알린다
 - 스크립트는 문서 내용을 나누거나 옮기지 않는다. 머리말 (`- 상태:` 등) 은 notes.md 에 남아 INDEX · `done` · `resume` 이 그대로 읽는다
 
 **status line 링크:** 태스크의 원문 주소 (이슈 · 쓰레드) 는 `tasks/<ID>/.statusline-link` 에 한 줄로 둔다. status line 스크립트는 환경변수 `STATUSLINE_LINK_URL` 이 있으면 그것을, 없으면 세션 폴더에서 위로 올라가며 이 파일을 찾아 Cmd+클릭 링크로 띄운다 — 손으로 다시 연 세션 · 그 세션이 띄운 하위 세션에도 링크가 남는다. task-intake 가 원문 링크로 태스크를 열 때 써 둔다.
@@ -280,6 +282,7 @@ taskspace.sh statusline-link <TASK-ID> '<주소>'  # 쓴다 (덮어씀). 공백 
 - 워크스페이스 repo(루트)의 commit·push 는 묻지 않고 한다 — 아래 「워크스페이스 repo 커밋」. 첫 커밋과 원격 연결만 사용자 몫이다 (2절).
 - 코드 수정·커밋·PR 은 지시할 때만 한다.
 - TASK-ID 는 `^[A-Za-z0-9][A-Za-z0-9._-]*$` 이면서 `git check-ref-format --branch "feature/<ID>"` 를 통과해야 한다 (`new`/`done` 이 스크립트에서 검증한다). `.`·`..`·`-x` 로 시작하는 값은 거부된다. `next` 는 예약어라 TASK-ID 로 못 쓴다.
+- 저장소 이름 `_docs` 는 태스크 문서 자리라 `add` · `new` 가 거부한다 — 그런 저장소는 `<url>=<다른 이름>` 으로 등록한다.
 - 슬러그는 `^[a-z0-9][a-z0-9-]*$` 만 허용한다. 한 태스크 안에서 슬러그를 바꾸지 않는다 (계승된 값과 다른 `--slug` 는 오류).
 - `tasks/INDEX.md` 는 생성 파일이다 — 직접 편집하지 않는다. 제목을 고치려면 `notes.md` 첫 줄을 고친 뒤 `taskspace.sh index` 로 재생성한다.
 - 로컬 파일 후보의 내용은 어느 위치에서도 읽거나 출력하지 않는다 — 경로만 다룬다.
@@ -323,7 +326,11 @@ taskspace.sh handoff unpack <TASK-ID> [--dry-run]
 
 같은 훅이 태스크 안에서 연 메인 세션에는 지금 판이 상한을 넘었거나 없을 때 한 줄 알린다 (7-1절). 같은 훅이 요구 선언 (9-1절) 도 본다 — 필수 항목이 이 장비에 없으면 "taskspace 워크스페이스 … 가 요구하는 것 중 이 장비에 없는 것이 있습니다" 와 항목별 명령을 한 줄로 알린다. upgrade 안내와 따로 나오고 서로 막지 않는다.
 
-**자동으로 채워지는 것:** `.gitignore` 의 archive 하위 폴더 제외 규칙 (`archive/*/*/` — `tasks/*/*/` 로 무시되던 하위 폴더가 `done` 으로 archive 에 간 뒤 커밋되지 않게) 한 줄은 명령을 실행할 때 바로 채우고 `🙈 .gitignore: archive 하위 폴더 제외 규칙 추가` 를 출력한다 (경로만 묻는 `root` 와 읽기 전용 `check` 는 제외, 다른 줄은 건드리지 않는다). 이미 추적 중인 archive 하위 폴더 파일은 그대로 추적되고 (`upgrade` 가 그 수를 알린다), `commit` 은 옮기기 전에 추적하던 하위 폴더 파일을 옮긴 쪽에서도 이어 추적한다. 그 폴더가 이미 ignore 되고 있거나 (상위 repo 의 규칙 포함) `!archive/…` 로 일부러 푼 규칙이 있거나 `.gitignore` 가 taskspace 가 만든 것이 아니면 (`tasks/*/*/` 줄 없음 — `/tasks/*/*/` 처럼 고쳐 쓴 경우 포함) 건드리지 않는다. 그런 워크스페이스는 `archive/*/*/` 를 직접 넣는다. 이 줄이 출력되면 워크스페이스 repo 에 미커밋 변경이 생겼다고 보고에 적는다. 태스크를 옮기거나 `tasks/CLAUDE.md` 를 바꾸는 반영은 `upgrade` 로만 한다.
+**자동으로 채워지는 것:** `.gitignore` 의 archive 하위 폴더 제외 규칙 (`archive/*/*/` — `tasks/*/*/` 로 무시되던 하위 폴더가 `done` 으로 archive 에 간 뒤 커밋되지 않게) 한 줄은 명령을 실행할 때 바로 채우고 `🙈 .gitignore: archive 하위 폴더 제외 규칙 추가` 를 출력한다 (경로만 묻는 `root` 와 읽기 전용 `check` 는 제외, 다른 줄은 건드리지 않는다). 이미 추적 중인 archive 하위 폴더 파일은 그대로 추적되고 (`upgrade` 가 그 수를 알린다), `commit` 은 옮기기 전에 추적하던 하위 폴더 파일을 옮긴 쪽에서도 이어 추적한다. 그 폴더가 이미 ignore 되고 있거나 (상위 repo 의 규칙 포함) `!archive/…` 로 일부러 푼 규칙이 있거나 `.gitignore` 가 taskspace 가 만든 것이 아니면 (`tasks/*/*/` 줄 없음 — `/tasks/*/*/` 처럼 고쳐 쓴 경우 포함) 건드리지 않는다. 그런 워크스페이스는 `archive/*/*/` 를 직접 넣는다.
+
+같은 방식으로 태스크 문서 자리 추적 규칙 여섯 줄 (`!tasks/*/_docs/` · `tasks/*/_docs/*` · `!tasks/*/_docs/*.md` 와 `archive/` 쪽 같은 세 줄 — `_docs/` 바로 아래 md 만 추적) 을 한꺼번에 채우고 `🙈 .gitignore: 태스크 문서 자리 (_docs/ 바로 아래 md) 추적 규칙 추가` 를 출력한다. `.gitignore` 가 taskspace 가 만든 것이고 (`tasks/*/*/` 줄), `_docs` 를 언급한 줄이 하나도 없고, `tasks/<ID>/_docs/*.md` 가 실제로 무시될 때만 넣는다 — 사용자가 고친 줄을 하나씩 되살리지 않는다. 사용자가 숨긴 태스크 (`tasks/<ID>/` 줄) 는 부모 폴더가 무시돼 그대로 숨겨진다. `_docs` 줄은 `!archive/…` 로 일부러 푼 규칙으로 세지 않고, archive 줄은 `_docs` 줄보다 앞에 넣는다.
+
+이 두 줄 (🙈) 이 출력되면 워크스페이스 repo 에 미커밋 변경이 생겼다고 보고에 적는다. `commit <ID>` 는 `.gitignore` 를 올리지 않는다 — 경로를 지정해 손으로 커밋 · push 한다 (`git add .gitignore && git commit -m … -- .gitignore`). 다른 장비가 같은 줄을 먼저 push 했어도 `commit` 의 원격 합치기는 멈추지 않는다 — 작업 폴더의 `.gitignore` · `tasks/CLAUDE.md` 가 원격과 내용이 같으면 되돌린 뒤 합친다. 다른 장비에서는 워크스페이스 repo 를 먼저 pull 한 뒤 플러그인을 갱신한다. 태스크를 옮기거나 `tasks/CLAUDE.md` 를 바꾸는 반영은 `upgrade` 로만 한다.
 
 ```bash
 taskspace.sh upgrade
@@ -335,7 +342,7 @@ taskspace.sh upgrade
 2. `tasks/CLAUDE.md` 를 표식(`<!-- taskspace:begin -->`~`<!-- taskspace:end -->`) 형식으로 최신화한다 — 온전한 표식 한 쌍 (시작·끝이 각각 한 번씩, 그 줄에 표식만) 이 있으면 안쪽만 최신 템플릿으로 바꾸고 표식 밖(사용자가 추가한 내용)은 그대로 둔다. 표식이 없고 파일이 표식 도입 전 템플릿과 정확히 같으면 통째로 새 형식으로 바꾸고, 사용자가 고친 파일이면 건드리지 않고 표식을 넣는 방법만 안내한다. 표식 문자열은 있는데 온전한 한 쌍이 아니면 (표식 줄에 공백·다른 글자가 섞임, 짝이 안 맞음) 건드리지 않고 그 사실을 알린다.
 3. `tasks/INDEX.md` 를 다시 쓴다.
 
-실행 후 무엇을 옮겼는지, `tasks/CLAUDE.md` 를 어떻게 처리했는지, 수동으로 처리해야 할 항목(완료 일시 없는 idle 태스크, 사용자 수정 CLAUDE.md 등)을 보고하고, 워크스페이스 repo 의 변경을 커밋·push 한다 (8절 「워크스페이스 repo 커밋」).
+실행 후 무엇을 옮겼는지, `tasks/CLAUDE.md` 를 어떻게 처리했는지, 수동으로 처리해야 할 항목(완료 일시 없는 idle 태스크, 사용자 수정 CLAUDE.md 등)을 보고하고, 워크스페이스 repo 의 변경을 커밋·push 한다 (8절 「워크스페이스 repo 커밋」). `commit <ID>` 가 올리지 않는 `.gitignore` · `tasks/CLAUDE.md` 는 경로를 지정해 따로 커밋한다 (`git commit -m … -- .gitignore tasks/CLAUDE.md`) — 상위 repo 로 묶은 워크스페이스는 그 상위 repo 에서 워크스페이스마다의 두 파일을 한 커밋에.
 
 ## 9-1. 요구 선언 (requires.txt)
 

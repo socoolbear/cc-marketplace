@@ -3,7 +3,7 @@
 #
 # 구조:
 #   <root>/                 워크스페이스 repo (notes 추적용)
-#   ├── .gitignore          .bares/ .local/ shared/ tasks/*/*/ archive/*/*/
+#   ├── .gitignore          .bares/ .local/ shared/ tasks/*/*/ archive/*/*/ — 그 뒤에 태스크 문서 자리 _docs/ 의 바로 아래 md 만 다시 추적
 #   ├── repos.txt           등록한 repo 목록 (<url>[=<name>] 한 줄씩)
 #   ├── requires.txt        선택 — 이 워크스페이스에서 일하는 장비에 있어야 하는 플러그인·경로 선언 (check 가 빠진 것을 알린다.
 #                           워크스페이스를 묶는 상위 repo 의 꼭대기에 둬도 된다)
@@ -13,11 +13,12 @@
 #   ├── tasks/INDEX.md      태스크 색인 (추적, 생성 파일 — index 가 notes.md 만으로 다시 씀)
 #   ├── tasks/CLAUDE.md     작업 지도 (추적, 없으면 init/new 가 템플릿에서 생성. 상위라 worktree 세션에도 실림.
 #                           <!-- taskspace:begin/end --> 표식 안쪽만 upgrade 가 관리, 밖은 사용자 영역)
-#   ├── tasks/<ID>/         진행 중 — 바로 아래 md (추적: progress.md 지금 판 · notes.md 시간순 기록 · 주제 문서) · attachments/ 원문 첨부 (ignore) ·
+#   ├── tasks/<ID>/         진행 중 — 바로 아래 md (추적: progress.md 지금 판 · notes.md 시간순 기록 · 옛 태스크의 주제 문서) ·
+#   │                       _docs/ 태스크 문서 자리 (바로 아래 md 만 추적: 주제 문서 · 진행 파일 · 브리프 · decisions.md) · attachments/ 원문 첨부 (ignore) ·
 #   │                       <repo>/ worktree (ignore) · <repo>/.prompts/ 스크래치 (info/exclude)
 #   ├── .decide/log/        결정 질문 기록 (추적 — workstyle 기록 훅이 세션마다 쓰고 commit 이 함께 올린다)
 #   ├── .handoff/<ID>/      다른 장비로 옮기는 중인 기록 (추적 — handoff pack 이 쓰고 unpack 이 지운다. manifest.md · pause/ · prompts/)
-#   └── archive/<ID>/       끝난 태스크 (완료·보류·폐기) — notes.md 등 바로 아래 추적 파일과 하위 폴더 (attachments/ 등, ignore), worktree 없음 (done/hold/abandon 이 이동)
+#   └── archive/<ID>/       끝난 태스크 (완료·보류·폐기) — notes.md 등 바로 아래 추적 파일 · _docs/ 의 md 와 하위 폴더 (attachments/ 등, ignore), worktree 없음 (done/hold/abandon 이 이동)
 #
 # macOS 기본 bash 3.2 호환 (연관배열·mapfile 사용 금지, 빈 배열은 ${arr[@]+"${arr[@]}"}).
 set -euo pipefail
@@ -31,13 +32,24 @@ PROGRESS_MAX_LINE=500          # 한 줄 글자 수
 NOTES_NO_PROGRESS_BYTES=40960  # 40KB
 COMMIT_DOCS_NOTICE=1           # commit 이 progress.md 상한을 알릴지 — handoff 가 안에서 부를 때는 0
 TASKS_CLAUDE_TEMPLATE="${SCRIPT_DIR}/../references/tasks-claude-template.md"
+# 태스크 문서 자리 (2.26.0) — 새 태스크의 주제 문서 · 하위 세션 진행 파일 · 브리프 · decisions.md 를 두는 폴더. 저장소 이름으로 쓸 수 없다
+DOCS_DIR="_docs"
+# 그 폴더의 바로 아래 md 만 다시 추적하는 줄 묶음 — tasks/*/*/ · archive/*/*/ 뒤에 와야 풀린다. 하위 폴더 · md 가 아닌 파일은 계속 무시
+# (비밀 값 · 스크래치가 _docs/ 아래에 놓여도 push 되지 않게). 사용자가 숨긴 태스크 (tasks/<ID>/ 줄) 는 부모 폴더가 무시돼 되살아나지 않는다
+DOCS_IGNORE_LINES="!tasks/*/${DOCS_DIR}/
+tasks/*/${DOCS_DIR}/*
+!tasks/*/${DOCS_DIR}/*.md
+!archive/*/${DOCS_DIR}/
+archive/*/${DOCS_DIR}/*
+!archive/*/${DOCS_DIR}/*.md"
 GITIGNORE_LINES=".bares/
 .local/
 shared/
 tasks/*/*/
-archive/*/*/"
+archive/*/*/
+${DOCS_IGNORE_LINES}"
 # archive 하위 폴더 제외 줄 (2.8.0 의 archive/*/attachments/ 를 2.21.0 에서 넓힘) — 기존 워크스페이스에는 require_root 가
-# 이 줄만 채운다 (나머지 줄은 init 이 넣는다). tasks/ 에서 tasks/*/*/ 로 무시되던 하위 폴더가 archive 로 옮겨진 뒤 커밋되지 않게
+# 이 줄과 태스크 문서 자리 줄 묶음만 채운다 (나머지 줄은 init 이 넣는다). tasks/ 에서 tasks/*/*/ 로 무시되던 하위 폴더가 archive 로 옮겨진 뒤 커밋되지 않게
 ARCHIVE_IGNORE_LINE="archive/*/*/"
 
 # 표식(<!-- taskspace:begin/end -->) 도입 전, 정확히 이 내용이었던 tasks/CLAUDE.md 의 해시 목록
@@ -56,7 +68,7 @@ usage() {
 
   root                                       루트 절대경로 출력 (아무것도 만들지 않음)
   init [<dir>] [<url>[=<name>]...]           최초 세팅 (디렉토리 · git init · .gitignore · tasks/CLAUDE.md · bare 등록)
-  add  [<url>[=<name>]...]                   bare 등록. 인자 없으면 repos.txt 의 미등록 항목 전부
+  add  [<url>[=<name>]...]                   bare 등록. 인자 없으면 repos.txt 의 미등록 항목 전부 (이름 _docs 는 태스크 문서 자리라 거부)
   repos                                      등록된 repo 와 기본 브랜치 · 열린 worktree 수
   new  <TASK-ID|next> [--slug <슬러그>] [--title <제목>] [<repo>[=<branch>]...]
                                              태스크 생성 + worktree + notes.md · progress.md + 심링크. next 는 다음 번호 자동 배정,
@@ -84,8 +96,8 @@ usage() {
                                              .decide/log · manifest.md 가 있는 .handoff/<ID> 중 바뀐 것) 만 커밋하고 원격이 있으면 push
                                              (원격이 앞서면 합친 뒤 다시, 다른 세션의 미커밋 변경은 건드리지 않음).
                                              이번 커밋에 든 progress.md 가 상한 (30KB · 한 줄 500자) 을 넘으면 한 줄 알림
-  docs <TASK-ID>                             태스크 폴더 바로 아래 md 마다 크기 · 줄 수 · 가장 긴 줄, progress.md 는 상한 초과 여부와
-                                             절별 크기 (읽기 전용)
+  docs <TASK-ID>                             태스크 폴더 바로 아래와 태스크 문서 자리 (_docs/) 의 md 마다 크기 · 줄 수 · 가장 긴 줄
+                                             (같은 이름이 두 자리에 다 있으면 알림), progress.md 는 상한 초과 여부와 절별 크기 (읽기 전용)
   statusline-link <TASK-ID> [<주소>]         status line 링크 파일 (tasks/<ID>/.statusline-link) — 주소가 없으면 읽어 한 줄 출력
                                              (파일이 없으면 출력 없음), 있으면 쓴다 (덮어씀, http(s) 주소만). status line 은
                                              환경변수 STATUSLINE_LINK_URL 이 없을 때 이 파일을 읽는다
@@ -148,17 +160,32 @@ locate_root() {
   mkdir -p "${ROOT}/.bares" "${ROOT}/tasks"
 }
 
-# 루트를 찾고, 되돌리기 쉬운 반영 (archive 하위 폴더 제외 규칙 한 줄) 은 바로 채운다 — 다른 장비에서 upgrade 를 잊어도 채워지게.
+# 루트를 찾고, 되돌리기 쉬운 반영 (archive 하위 폴더 제외 규칙 한 줄 · 태스크 문서 자리 줄 묶음) 은 바로 채운다 — 다른 장비에서
+# upgrade 를 잊어도 채워지게. archive 줄을 먼저 넣는다 — 문서 자리 줄 뒤에 오면 풀어 둔 archive/*/_docs/ 를 다시 막는다.
 # 경로만 묻는 root 서브커맨드는 find_root_or_die 를 써서 폴더 · 파일을 만들지 않는다. 쓰기에 실패해도 (읽기 전용 등) 명령은 계속한다
 require_root() {
+  local line failed=0
+
   locate_root
 
-  gitignore_needs_update || return 0
+  if gitignore_needs_update; then
+    if insert_before_docs_lines "${ROOT}/.gitignore" "${ARCHIVE_IGNORE_LINE}" 2>/dev/null; then
+      log "🙈 .gitignore: archive 하위 폴더 제외 규칙 추가 (${ARCHIVE_IGNORE_LINE}) — 워크스페이스 repo 에 미커밋 변경"
+    else
+      log "⚠️  .gitignore 에 archive 하위 폴더 제외 규칙을 넣지 못했습니다 (쓰기 불가) — 계속 진행"
+    fi
+  fi
 
-  if ensure_line "${ROOT}/.gitignore" "${ARCHIVE_IGNORE_LINE}" 2>/dev/null; then
-    log "🙈 .gitignore: archive 하위 폴더 제외 규칙 추가 (${ARCHIVE_IGNORE_LINE}) — 워크스페이스 repo 에 미커밋 변경"
+  docs_ignore_needs_update || return 0
+
+  while IFS= read -r line; do
+    ensure_line "${ROOT}/.gitignore" "${line}" 2>/dev/null || failed=1
+  done <<< "${DOCS_IGNORE_LINES}"
+
+  if [[ "${failed}" -eq 0 ]]; then
+    log "🙈 .gitignore: 태스크 문서 자리 (${DOCS_DIR}/ 바로 아래 md) 추적 규칙 추가 — 워크스페이스 repo 에 미커밋 변경"
   else
-    log "⚠️  .gitignore 에 archive 하위 폴더 제외 규칙을 넣지 못했습니다 (쓰기 불가) — 계속 진행"
+    log "⚠️  .gitignore 에 태스크 문서 자리 추적 규칙을 넣지 못했습니다 (쓰기 불가) — 계속 진행"
   fi
 }
 
@@ -454,6 +481,10 @@ upgrade_reasons() {
     printf '.gitignore 에 archive 하위 폴더 제외 규칙 없음\n'
   fi
 
+  if docs_ignore_needs_update && [[ -w "${ROOT}/.gitignore" ]]; then
+    printf '.gitignore 에 태스크 문서 자리 (%s/) 추적 규칙 없음\n' "${DOCS_DIR}"
+  fi
+
   if claude_upgradable; then
     printf 'tasks/CLAUDE.md 가 없거나 구버전\n'
   fi
@@ -685,7 +716,8 @@ ensure_gitignore() {
 # archive 의 하위 폴더가 실제로 ignore 되지 않으면 0 (2.8.0 의 첨부 규칙을 2.21.0 에서 하위 폴더 전부로 넓힘).
 # 줄 비교가 아니라 git 의 판정을 쓴다 — 규칙을 상위 repo 의 .gitignore 에 뒀거나 "/archive/..." 처럼 고쳐 쓴 워크스페이스를 오래됐다고 보지 않기 위해.
 # git repo 밖이면 (종료 코드 128) 판정할 수 없으므로 1.
-# 줄이 이미 있는데도 ignore 되지 않거나 "!archive/…" 규칙이 있으면 (사용자가 일부러 푼 경우) 덮지 않으려고 1
+# 줄이 이미 있는데도 ignore 되지 않거나 "!archive/…" 규칙이 있으면 (사용자가 일부러 푼 경우) 덮지 않으려고 1.
+# 태스크 문서 자리 줄 (!archive/*/_docs/ 등) 은 taskspace 가 넣은 것이라 일부러 푼 규칙으로 세지 않는다
 gitignore_needs_update() {
   local status=0
 
@@ -693,10 +725,35 @@ gitignore_needs_update() {
   [[ "${status}" -eq 1 ]] || return 1
 
   ! grep -qxF -- "${ARCHIVE_IGNORE_LINE}" "${ROOT}/.gitignore" 2>/dev/null || return 1
-  ! grep -q -- '^!/\{0,1\}archive/' "${ROOT}/.gitignore" 2>/dev/null || return 1
+  ! awk -v docs="/${DOCS_DIR}/" '/^!\/?archive\// && !index($0, docs) { found = 1 } END { exit !found }' "${ROOT}/.gitignore" 2>/dev/null || return 1
 
   # taskspace 가 만든 .gitignore 일 때만 (worktree 제외 규칙이 그 표시다) — 루트로 잘못 잡힌 다른 repo 의 .gitignore 를 고치지 않는다
   grep -qxF -- 'tasks/*/*/' "${ROOT}/.gitignore" 2>/dev/null
+}
+
+# 태스크 문서 자리 (_docs/ 바로 아래 md) 가 실제로 무시되고 있어 줄 묶음을 넣어야 하면 0 (2.26.0).
+# 줄 묶음은 한꺼번에만 넣는다 — 빠진 줄을 하나씩 채우면 사용자가 일부러 지운 줄이 되살아난다. 그래서 _docs 를 언급한 줄이 하나라도 있으면
+# (사용자가 고쳐 쓴 경우 포함) 1. git repo 밖이거나 이미 추적되고 있으면 (상위 repo 의 규칙 포함) 1. taskspace 가 만든 .gitignore 일 때만
+docs_ignore_needs_update() {
+  git -C "${ROOT}" check-ignore -q "tasks/_/${DOCS_DIR}/x.md" 2>/dev/null || return 1
+  ! grep -qF -- "${DOCS_DIR}" "${ROOT}/.gitignore" 2>/dev/null || return 1
+
+  grep -qxF -- 'tasks/*/*/' "${ROOT}/.gitignore" 2>/dev/null
+}
+
+# 줄을 넣되 (이미 있으면 통과), 태스크 문서 자리 줄이 이미 있으면 그 첫 줄 앞에 넣는다 — 뒤에 오면 풀어 둔 _docs/ 를 다시 막는다
+insert_before_docs_lines() {
+  local file=$1 line=$2 tmp
+
+  if ! grep -qF -- "/${DOCS_DIR}/" "${file}" 2>/dev/null; then
+    ensure_line "${file}" "${line}"
+    return
+  fi
+
+  grep -qxF -- "${line}" "${file}" && return 0
+  tmp="${file}.tmp.$$"
+  awk -v line="${line}" -v docs="/${DOCS_DIR}/" '!inserted && index($0, docs) { print line; inserted = 1 } { print }' "${file}" > "${tmp}"
+  mv -- "${tmp}" "${file}"
 }
 
 # 파일에서 정확히 같은 줄만 제거 (없으면 통과)
@@ -719,6 +776,12 @@ is_bad_name() {
     *[\#\!\[\]\*\?\\]*|" "*|*" ") return 0 ;;
   esac
   return 1
+}
+
+# 저장소 (worktree 폴더) 이름으로 쓸 수 없으면 0 — 태스크 문서 자리와 같은 이름의 worktree 는 commit 의 git add -A 가
+# 내장 저장소 (gitlink) 로 올리고, 문서와 코드가 한 폴더에 섞인다
+is_reserved_repo_name() {
+  [[ "$1" == "${DOCS_DIR}" ]]
 }
 
 # 태스크 아래의 worktree 디렉토리 이름 목록 (.git 파일이 있는 하위 디렉토리)
@@ -777,10 +840,17 @@ record_repo() {
 }
 
 add_specs() {
-  local spec rc=0
+  local spec name rc=0
 
   for spec in "$@"; do
-    if add_one "$(spec_url "${spec}")" "$(spec_name "${spec}")"; then
+    name="$(spec_name "${spec}")"
+    if is_reserved_repo_name "${name}"; then
+      log "❌ [${name}] 태스크 문서 자리와 같은 이름이라 저장소 이름으로 쓸 수 없습니다 — <url>=<다른 이름> 으로 등록하세요"
+      rc=1
+      continue
+    fi
+
+    if add_one "$(spec_url "${spec}")" "${name}"; then
       record_repo "${spec}"
     else
       rc=1
@@ -1064,6 +1134,12 @@ cmd_new() {
 
   for spec in ${specs[@]+"${specs[@]}"}; do
     name="${spec%%=*}"
+    if is_reserved_repo_name "${name}"; then
+      log "⚠️  [${name}] 태스크 문서 자리와 같은 이름이라 worktree 로 만들 수 없습니다 — 다른 이름으로 등록한 저장소를 쓰세요"
+      rc=1
+      continue
+    fi
+
     br="feature/${id}${slug:+-${slug}}"
     [[ "${spec}" == *=* ]] && br="${spec#*=}"
     git check-ref-format --branch "${br}" >/dev/null 2>&1 \
@@ -1717,9 +1793,9 @@ cmd_upgrade() {
   log "✅ upgrade 요약: 레거시 이전 ${moved}건${skipped_cwd:+ · cwd 로 건너뜀: ${skipped_cwd}}${idle_list:+ · 수동 처리 필요(완료 일시 없는 idle): ${idle_list}}${unmovable:+ · 수동 처리 필요(옮길 수 없음): ${unmovable}} · CLAUDE.md: ${claude_result}"
 }
 
-# 이미 추적 중인 archive 하위 폴더 (archive/<ID>/<폴더>/) 의 수. git repo 밖이면 0
+# 이미 추적 중인 archive 하위 폴더 (archive/<ID>/<폴더>/) 의 수. 태스크 문서 자리 (_docs/) 는 규칙대로 추적되는 것이라 세지 않는다. git repo 밖이면 0
 tracked_archive_subdirs() {
-  git -C "${ROOT}" ls-files -- archive 2>/dev/null | awk -F/ 'NF > 3 { print $1 "/" $2 "/" $3 }' | sort -u | grep -c . || true
+  git -C "${ROOT}" ls-files -- archive 2>/dev/null | awk -F/ -v docs="${DOCS_DIR}" 'NF > 3 && $3 != docs { print $1 "/" $2 "/" $3 }' | sort -u | grep -c . || true
 }
 
 # ---------------------------------------------------------------- requires (요구 선언)
@@ -2136,10 +2212,11 @@ task_docs_notice() {
   printf 'taskspace 태스크 %s (notes.md %s) 에 지금 판이 없습니다 — progress.md 에 지금 상태를 쓴다 (notes.md 는 그대로 둔다. 틀은 taskspace 스킬 「태스크 문서」).\n' "${id}" "$(human_bytes "${bytes}")"
 }
 
-# 태스크 폴더 바로 아래 md 마다 크기 · 줄 수 · 가장 긴 줄, progress.md 는 상한 초과 여부와 절별 크기. 읽기 전용
+# 태스크 폴더 바로 아래 md 와 태스크 문서 자리 (_docs/) 의 md 마다 크기 · 줄 수 · 가장 긴 줄, 같은 이름이 두 자리에 다 있으면 알림,
+# progress.md 는 상한 초과 여부와 절별 크기. 읽기 전용
 cmd_docs() {
   [[ $# -eq 1 ]] || usage
-  local id=$1 task_dir file progress over name bytes lines sep=$'\037'
+  local id=$1 task_dir file progress over name bytes lines both="" sep=$'\037'
 
   validate_id "${id}"
   ROOT="$(find_root)" || die 2 "taskspace 루트 (.bares/ 또는 repos.txt 가 있는 디렉토리) 를 찾지 못했습니다"
@@ -2147,11 +2224,18 @@ cmd_docs() {
   [[ -d "${task_dir}" ]] || task_dir="${ROOT}/archive/${id}"
   [[ -d "${task_dir}" ]] || die 1 "태스크가 없습니다: tasks/${id} · archive/${id}"
 
-  for file in "${task_dir}"/*.md; do
+  for file in "${task_dir}"/*.md "${task_dir}/${DOCS_DIR}"/*.md; do
     [[ -f "${file}" ]] || continue
-    printf '%s — %s · %s줄 · 가장 긴 줄 %s자\n' "$(basename "${file}")" "$(human_bytes "$(file_bytes "${file}")")" \
+    printf '%s — %s · %s줄 · 가장 긴 줄 %s자\n' "${file#"${task_dir}/"}" "$(human_bytes "$(file_bytes "${file}")")" \
       "$(wc -l < "${file}" | tr -d ' ')" "$(longest_line_chars "${file}")"
+    [[ "${file}" != "${task_dir}/${DOCS_DIR}/"* && -f "${task_dir}/${DOCS_DIR}/$(basename "${file}")" ]] || continue
+    both="${both}${both:+, }$(basename "${file}")"
   done
+
+  if [[ -n "${both}" ]]; then
+    printf '같은 이름이 태스크 폴더 바로 아래와 %s/ 에 다 있음: %s — 문서 자리는 태스크마다 하나 (progress 「문서」 의 `문서 자리:`), 한쪽으로 합친다\n' \
+      "${DOCS_DIR}" "${both}"
+  fi
 
   progress="${task_dir}/progress.md"
   if [[ ! -f "${progress}" ]]; then
@@ -2238,10 +2322,31 @@ git_retry() {
   return 1
 }
 
+# 장비마다 따로 채운 워크스페이스 설정 (.gitignore 자동 채우기 · upgrade 의 tasks/CLAUDE.md) 이 미커밋으로 남아 있고 다른 장비가 같은 내용을
+# 먼저 push 했으면, 내용이 같아도 merge 가 "would be overwritten" 으로 멈춘다. 작업 폴더 내용이 원격과 똑같은 그 파일만 HEAD 로 되돌린다 —
+# 합치면 같은 내용이 되므로 잃는 것이 없다. 되돌린 경로를 stdout 으로 (ROOT 기준. 상위 repo 안의 워크스페이스도 같다)
+revert_settings_same_as_remote() {
+  local path
+
+  for path in .gitignore tasks/CLAUDE.md; do
+    [[ -f "${ROOT}/${path}" ]] || continue
+    git -C "${ROOT}" cat-file -e "HEAD:./${path}" 2>/dev/null || continue
+    git -C "${ROOT}" diff --quiet HEAD -- "${path}" 2>/dev/null && continue
+    git -C "${ROOT}" cat-file -e "@{u}:./${path}" 2>/dev/null || continue
+    cmp -s <(git -C "${ROOT}" show "@{u}:./${path}") "${ROOT}/${path}" || continue
+    git -C "${ROOT}" checkout -q HEAD -- "${path}" 2>/dev/null || continue
+    printf '%s\n' "${path}"
+  done
+}
+
 # 원격이 앞서 push 가 거절됐을 때 원격 변경을 가져와 합친다. 다른 세션의 미커밋 변경은 건드리지 않는다 (stash 를 쓰지 않음):
-# 추적 파일에 미커밋 변경이 없으면 rebase, 있으면 merge (그 파일을 덮어야 하면 git 이 거절). 실패하면 되돌리고 멈춘다
+# 추적 파일에 미커밋 변경이 없으면 rebase, 있으면 merge (그 파일을 덮어야 하면 git 이 거절). 실패하면 되돌리고 멈춘다 —
+# 합치기 전에 HEAD 로 되돌린 설정 파일은 원격 내용으로 다시 써 둔다 (되돌리기 전과 같은 내용)
 commit_integrate_remote() {
+  local reverted path
+
   git -C "${ROOT}" fetch -q || die 1 "fetch 실패 — 네트워크 · 인증을 확인하세요. 커밋은 로컬에 있습니다"
+  reverted="$(revert_settings_same_as_remote)"
 
   if [[ -z "$(git -C "${ROOT}" status --porcelain --untracked-files=no)" ]]; then
     git -C "${ROOT}" rebase -q '@{u}' >/dev/null 2>&1 && return 0
@@ -2250,6 +2355,11 @@ commit_integrate_remote() {
     git -C "${ROOT}" merge -q --no-edit '@{u}' >/dev/null 2>&1 && return 0
     git -C "${ROOT}" merge --abort >/dev/null 2>&1 || true
   fi
+
+  while IFS= read -r path; do
+    [[ -n "${path}" ]] || continue
+    git -C "${ROOT}" show "@{u}:./${path}" > "${ROOT}/${path}" 2>/dev/null || true
+  done <<< "${reverted}"
 
   die 1 "원격 변경과 자동으로 합치지 못했습니다 (충돌, 또는 다른 세션의 미커밋 파일과 겹침) — 커밋은 로컬에 있습니다. 직접 합친 뒤 push 하세요"
 }
@@ -2287,6 +2397,24 @@ staged_progress() {
   return 0
 }
 
+# 이 태스크의 태스크 문서 자리 (_docs/) 에서 무시되고 있는 md 의 수 — .gitignore 에 문서 자리 규칙이 없는 워크스페이스.
+# 태스크 폴더째 무시되면 (사용자가 숨긴 태스크) 셀 것이 아니므로 0
+ignored_task_docs() {
+  local id=$1 dir file count=0
+
+  for dir in "tasks/${id}" "archive/${id}"; do
+    [[ -d "${ROOT}/${dir}/${DOCS_DIR}" ]] || continue
+    git -C "${ROOT}" check-ignore -q -- "${dir}/" 2>/dev/null && continue
+
+    for file in "${ROOT}/${dir}/${DOCS_DIR}"/*.md; do
+      [[ -f "${file}" ]] || continue
+      git -C "${ROOT}" check-ignore -q -- "${dir}/${DOCS_DIR}/$(basename "${file}")" 2>/dev/null && count=$((count + 1))
+    done
+  done
+
+  printf '%s\n' "${count}"
+}
+
 # 워크스페이스 repo 에 이 태스크의 기록만 커밋 · push 한다 (8절 「워크스페이스 repo 커밋」).
 # 대상: tasks/<ID> · archive/<ID> · tasks/INDEX.md · .decide/log (결정 질문 기록) · .handoff/<ID> 중 무시되지 않고 바뀐 것만 —
 # 없는 경로 · git 이 모르는 경로를 commit 에 넘기면 전체가 실패하므로 걸러서 넘긴다. 다른 태스크의 notes.md 는 섞지 않는다.
@@ -2308,7 +2436,7 @@ cmd_commit() {
   require_root
   [[ -n "${message}" ]] || message="${id} 기록"
 
-  local candidate progress over="" paths=() candidates=("tasks/${id}" "archive/${id}" "tasks/INDEX.md" ".decide/log")
+  local candidate progress ignored_docs over="" paths=() candidates=("tasks/${id}" "archive/${id}" "tasks/INDEX.md" ".decide/log")
 
   if [[ -f "${ROOT}/.handoff/${id}/manifest.md" || -n "$(git -C "${ROOT}" ls-files -- ".handoff/${id}" 2>/dev/null)" ]]; then
     candidates+=(".handoff/${id}")
@@ -2331,6 +2459,11 @@ cmd_commit() {
     log "✅ 커밋: ${message} (${paths[*]})"
     [[ -z "${progress}" || "${COMMIT_DOCS_NOTICE}" -eq 0 ]] || over="$(progress_over_limit "${progress}")"
     [[ -z "${over}" ]] || log "ℹ️  progress.md ${over}. 끝난 흐름 줄과 경과를 지운다 (taskspace 스킬 「태스크 문서」)"
+  fi
+
+  ignored_docs="$(ignored_task_docs "${id}")"
+  if [[ "${ignored_docs}" -gt 0 ]]; then
+    log "⚠️  ${DOCS_DIR}/ 의 md ${ignored_docs}개가 워크스페이스 .gitignore 에 막혀 커밋되지 않았습니다 — 고쳐 쓴 .gitignore 라 자동으로 채우지 않았습니다. 태스크 문서 자리 규칙 여섯 줄 (taskspace 스킬 9절) 을 넣고 .gitignore 를 커밋하세요"
   fi
 
   [[ -n "$(git -C "${ROOT}" remote)" ]] || { [[ ${#paths[@]} -eq 0 ]] || log "ℹ️  원격이 없어 push 하지 않습니다"; return 0; }

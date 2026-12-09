@@ -729,6 +729,188 @@ testTaskDocs() {
   check "check: progress 없음 + 작은 notes → 조용" "" "${out}"
 }
 
+# ignoredBy <워크스페이스> <경로> — 전역 무시 파일 없이 git 이 그 경로를 무시하면 "무시", 아니면 "추적"
+ignoredBy() {
+  if git -C "$1" -c core.excludesFile=/dev/null check-ignore -q -- "$2"; then
+    echo 무시
+  else
+    echo 추적
+  fi
+}
+
+# 태스크 문서 자리 (_docs/) — 바로 아래 md 만 추적, 하위 폴더 · md 가 아닌 파일 · worktree · .prompts/ 는 무시, done 뒤 archive 에서도 추적,
+# 숨긴 태스크는 그대로 숨김, 옛 .gitignore 자동 채우기 (멱등 · archive 줄 순서 · 고친 파일은 그대로), 저장소 이름 거부, docs 의 같은 이름 알림
+testTaskDocsDir() {
+  local ws="${SANDBOX}/docsdir-ws" old="${SANDBOX}/docsdir-old" files out task
+
+  git init -q "${ws}"
+  runTs "${ws}" init >/dev/null 2>&1
+  checkContains "init: _docs 바로 아래 md 를 다시 추적하는 줄" '!tasks/*/_docs/*.md' "$(cat "${ws}/.gitignore")"
+  check "init: _docs 줄은 archive 줄 뒤" "archive/*/*/" "$(grep -B1 -xF '!tasks/*/_docs/' "${ws}/.gitignore" | head -n 1)"
+  git -C "${ws}" add -A && git -C "${ws}" commit -qm init
+  runTs "${ws}" new N-1 >/dev/null 2>&1
+  task="${ws}/tasks/N-1"
+  check "new: _docs/ 를 미리 만들지 않음" "notes.md progress.md" "$(cd "${task}" && ls | tr '\n' ' ' | sed 's/ $//')"
+  checkContains "new: progress 「문서」 에 문서 자리 줄" "문서 자리: _docs/" "$(sed -n '/^## 문서/,$p' "${task}/progress.md")"
+
+  mkdir -p "${task}/_docs/sub" "${task}/_docs/attachments" "${task}/_docs/.prompts" "${task}/.prompts" "${task}/repo"
+  echo "설계" >"${task}/_docs/a.md"
+  echo "깊은 곳" >"${task}/_docs/sub/b.md"
+  echo "로그" >"${task}/_docs/x.log"
+  echo "비밀" >"${task}/_docs/attachments/secret.txt"
+  echo "스크래치" >"${task}/_docs/.prompts/p.md"
+  echo "스크래치" >"${task}/.prompts/p.md"
+  echo "코드" >"${task}/repo/f.md"
+  runTs "${ws}" commit N-1 -m "N-1 문서" >/dev/null 2>&1
+  files="$(git -C "${ws}" ls-files)"
+  checkContains "_docs: 바로 아래 md 는 추적" "tasks/N-1/_docs/a.md" "${files}"
+  checkLacks "_docs: 하위 폴더 md 는 무시" "tasks/N-1/_docs/sub" "${files}"
+  checkLacks "_docs: md 가 아닌 파일은 무시" "tasks/N-1/_docs/x.log" "${files}"
+  checkLacks "_docs: 그 아래 attachments 는 무시" "secret.txt" "${files}"
+  checkLacks "_docs: 그 아래 .prompts 는 무시" "tasks/N-1/_docs/.prompts" "${files}"
+  checkLacks "태스크 .prompts/ 는 그대로 무시" "tasks/N-1/.prompts" "${files}"
+  checkLacks "worktree 자리는 그대로 무시" "tasks/N-1/repo" "${files}"
+
+  # 사용자가 숨긴 태스크는 그대로 숨겨진다 (부모 폴더가 무시돼 _docs 규칙이 되살리지 않는다)
+  printf 'tasks/HID/\narchive/HID/\n' >>"${ws}/.gitignore"
+  check "숨긴 태스크: _docs md 도 무시" "무시" "$(ignoredBy "${ws}" tasks/HID/_docs/a.md)"
+  check "숨긴 태스크: archive 쪽도 무시" "무시" "$(ignoredBy "${ws}" archive/HID/_docs/a.md)"
+  git -C "${ws}" checkout -q -- .gitignore
+
+  # done 뒤 archive 에서도 바로 아래 md 만 추적, upgrade 의 "이미 추적 중인 archive 하위 폴더" 에 _docs 를 세지 않는다
+  runTs "${ws}" done N-1 >/dev/null 2>&1
+  runTs "${ws}" commit N-1 -m "N-1 완료" >/dev/null 2>&1
+  files="$(git -C "${ws}" ls-files)"
+  checkContains "done → commit: archive/_docs 의 md 추적" "archive/N-1/_docs/a.md" "${files}"
+  checkLacks "done → commit: archive/_docs 의 하위 폴더는 무시" "archive/N-1/_docs/sub" "${files}"
+  checkLacks "done → commit: 옮기기 전 경로는 지워짐" "tasks/N-1/" "${files}"
+  out="$(runTs "${ws}" upgrade 2>&1)"
+  checkLacks "upgrade: _docs 는 이미 추적 중인 archive 하위 폴더로 세지 않음" "이미 추적 중인 archive 하위 폴더" "${out}"
+
+  # 저장소 이름 _docs 는 add · new 가 거부한다
+  git init -q --bare "${SANDBOX}/_docs.git"
+  out="$(runTs "${ws}" add "file://${SANDBOX}/_docs.git" 2>&1)"
+  check "add: 이름 _docs 거부 (실패 코드)" "1" "$(runTs "${ws}" add "file://${SANDBOX}/_docs.git" >/dev/null 2>&1; echo $?)"
+  checkContains "add: 거부 사유" "태스크 문서 자리와 같은 이름" "${out}"
+  check "add: bare 를 만들지 않음" "없음" "$([[ -e "${ws}/.bares/_docs.git" ]] && echo 있음 || echo 없음)"
+  checkLacks "add: repos.txt 에 적지 않음" "_docs" "$(cat "${ws}/repos.txt")"
+  out="$(runTs "${ws}" new N-2 _docs 2>&1)"
+  checkContains "new: 이름 _docs worktree 거부" "태스크 문서 자리와 같은 이름" "${out}"
+
+  # docs — _docs 의 md 도 세고, 같은 이름이 두 자리에 다 있으면 알린다
+  mkdir -p "${ws}/tasks/N-2/_docs"
+  echo "위" >"${ws}/tasks/N-2/design.md"
+  echo "아래" >"${ws}/tasks/N-2/_docs/design.md"
+  echo "아래만" >"${ws}/tasks/N-2/_docs/plan.md"
+  out="$(runTs "${ws}" docs N-2 2>&1)"
+  checkContains "docs: _docs 의 md 도 셈" "_docs/plan.md — " "${out}"
+  checkContains "docs: 같은 이름 알림" "같은 이름이 태스크 폴더 바로 아래와 _docs/ 에 다 있음: design.md" "${out}"
+  checkLacks "docs: 한 자리에만 있으면 알리지 않음" "plan.md —  문서 자리는" "${out}"
+  rm -f "${ws}/tasks/N-2/design.md"
+  out="$(runTs "${ws}" docs N-2 2>&1)"
+  checkLacks "docs: 겹치지 않으면 알리지 않음" "같은 이름이" "${out}"
+
+  # 옛 .gitignore (2.21.0 꼴) — 아무 명령이나 실행하면 여섯 줄을 한꺼번에 채운다. 두 번 돌려도 한 번만
+  git init -q "${old}"
+  mkdir -p "${old}/.bares" "${old}/tasks/O-1/_docs" "${old}/archive/O-2/_docs"
+  printf '.bares/\n.local/\nshared/\ntasks/*/*/\narchive/*/*/\n' >"${old}/.gitignore"
+  echo "# O-1" >"${old}/tasks/O-1/notes.md"
+  echo "옛" >"${old}/archive/O-2/notes.md"
+  git -C "${old}" add -A && git -C "${old}" commit -qm old
+  out="$(runTs "${old}" check 2>&1)"
+  checkContains "옛 .gitignore → check 사유" ".gitignore 에 태스크 문서 자리 (_docs/) 추적 규칙 없음" "${out}"
+  check "옛 .gitignore → check 는 쓰지 않음" "무시" "$(ignoredBy "${old}" tasks/O-1/_docs/a.md)"
+  out="$(runTs "${old}" list 2>&1)"
+  checkContains "옛 .gitignore → 명령 실행 때 채움" "태스크 문서 자리 (_docs/ 바로 아래 md) 추적 규칙 추가" "${out}"
+  check "채운 뒤: tasks/_docs md 추적" "추적" "$(ignoredBy "${old}" tasks/O-1/_docs/a.md)"
+  check "채운 뒤: archive/_docs md 추적" "추적" "$(ignoredBy "${old}" archive/O-2/_docs/a.md)"
+  check "채운 뒤: _docs 하위 폴더는 무시" "무시" "$(ignoredBy "${old}" tasks/O-1/_docs/s/a.md)"
+  runTs "${old}" list >/dev/null 2>&1
+  out="$(runTs "${old}" upgrade 2>&1)"
+  checkLacks "두 번째부터: 다시 넣지 않음" "추적 규칙 추가" "${out}"
+  check "두 번째부터: 줄은 한 번씩" "1 1" "$(grep -cxF '!tasks/*/_docs/*.md' "${old}/.gitignore") $(grep -cxF 'archive/*/_docs/*' "${old}/.gitignore")"
+  check "채운 뒤: check 는 조용" "" "$(runTs "${old}" check 2>&1)"
+
+  # archive 줄도 없는 더 옛 .gitignore — archive 줄과 _docs 줄을 둘 다, archive 줄을 앞에
+  printf '.bares/\ntasks/*/*/\narchive/*/attachments/\n' >"${old}/.gitignore"
+  out="$(runTs "${old}" list 2>&1)"
+  checkContains "더 옛 .gitignore: archive 줄 채움" "archive 하위 폴더 제외 규칙 추가" "${out}"
+  checkContains "더 옛 .gitignore: _docs 줄 채움" "태스크 문서 자리" "${out}"
+  check "더 옛 .gitignore: archive 줄이 _docs 줄 앞" "archive/*/*/" "$(grep -B1 -xF '!tasks/*/_docs/' "${old}/.gitignore" | head -n 1)"
+  check "더 옛 .gitignore: archive/_docs md 추적" "추적" "$(ignoredBy "${old}" archive/O-2/_docs/a.md)"
+  check "더 옛 .gitignore: archive 하위 폴더는 무시" "무시" "$(ignoredBy "${old}" archive/O-2/sub/a.md)"
+
+  # _docs 줄만 있고 archive 줄이 없으면 — _docs 의 !archive 줄을 일부러 푼 규칙으로 세지 않고, archive 줄은 _docs 줄 앞에 넣는다
+  { printf '.bares/\ntasks/*/*/\n'; printf '%s\n' '!tasks/*/_docs/' 'tasks/*/_docs/*' '!tasks/*/_docs/*.md' '!archive/*/_docs/' 'archive/*/_docs/*' '!archive/*/_docs/*.md'; } >"${old}/.gitignore"
+  out="$(runTs "${old}" list 2>&1)"
+  checkContains "_docs 줄만 있음: archive 줄 채움" "archive 하위 폴더 제외 규칙 추가" "${out}"
+  check "_docs 줄만 있음: archive 줄을 _docs 줄 앞에" "archive/*/*/" "$(grep -B1 -xF '!tasks/*/_docs/' "${old}/.gitignore" | head -n 1)"
+  check "_docs 줄만 있음: archive/_docs md 추적" "추적" "$(ignoredBy "${old}" archive/O-2/_docs/a.md)"
+
+  # 사용자가 고친 .gitignore (_docs 를 언급) 는 건드리지 않고, commit 이 막힌 md 를 알린다
+  printf '.bares/\ntasks/*/*/\narchive/*/*/\n# _docs 는 내 방식으로\n' >"${old}/.gitignore"
+  git -C "${old}" add .gitignore && git -C "${old}" commit -qm mine
+  echo "막힌 문서" >"${old}/tasks/O-1/_docs/a.md"
+  out="$(runTs "${old}" commit O-1 2>&1)"
+  checkLacks "고친 .gitignore: 채우지 않음" "추적 규칙 추가" "${out}"
+  check "고친 .gitignore: 그대로" "" "$(git -C "${old}" status --porcelain -- .gitignore)"
+  checkContains "commit: _docs md 가 막혔으면 알림" "_docs/ 의 md 1개가 워크스페이스 .gitignore 에 막혀" "${out}"
+
+  # 일부러 푼 !archive 규칙이 있으면 archive 줄은 넣지 않고, _docs 줄은 넣는다
+  printf '.bares/\ntasks/*/*/\n!archive/*/attachments/\n' >"${old}/.gitignore"
+  out="$(runTs "${old}" list 2>&1)"
+  checkLacks "!archive 규칙: archive 줄은 넣지 않음" "archive 하위 폴더 제외 규칙 추가" "${out}"
+  checkContains "!archive 규칙: _docs 줄은 넣음" "태스크 문서 자리" "${out}"
+}
+
+# 두 장비가 같은 설정 줄 (.gitignore 자동 채우기 · upgrade 의 tasks/CLAUDE.md) 을 따로 가질 때 — 먼저 push 한 장비 뒤에 다른 장비의 commit 이
+# 원격 합치기에서 멈추지 않는다. 워크스페이스는 상위 repo 안 (그룹) 에 둔다 — 상위 repo 기준 경로 계산도 함께 본다
+testDocsRemoteMerge() {
+  local remote="${SANDBOX}/merge-remote.git" seed="${SANDBOX}/merge-seed" one="${SANDBOX}/merge-one" two="${SANDBOX}/merge-two" out
+
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+  git init -q --bare "${remote}"
+  git init -q "${seed}"
+  mkdir -p "${seed}/grp/tasks/M-1"
+  : >"${seed}/grp/repos.txt"
+  printf '.bares/\n.local/\nshared/\ntasks/*/*/\narchive/*/*/\n' >"${seed}/grp/.gitignore"
+  # upgrade 가 바꿀 옛 지도 — 표식 안쪽이 지금 틀과 다르다
+  printf '<!-- taskspace:begin -->\n# 옛 지도\n<!-- taskspace:end -->\n' >"${seed}/grp/tasks/CLAUDE.md"
+  echo "# M-1" >"${seed}/grp/tasks/M-1/notes.md"
+  git -C "${seed}" add -A && git -C "${seed}" commit -qm seed
+  git -C "${seed}" remote add origin "${remote}"
+  git -C "${seed}" push -q -u origin HEAD 2>/dev/null
+  git clone -q "${remote}" "${one}"
+  git clone -q "${remote}" "${two}"
+
+  # 첫 장비: upgrade → 두 파일을 경로를 지정해 커밋 · push
+  runTs "${one}/grp" upgrade >/dev/null 2>&1
+  git -C "${one}" commit -qm "설정 반영" -- grp/.gitignore grp/tasks/CLAUDE.md
+  git -C "${one}" push -q 2>/dev/null
+
+  # 둘째 장비: pull 없이 플러그인만 갱신 → 같은 내용이 미커밋으로 생김 → 태스크 기록 commit
+  runTs "${two}/grp" upgrade >/dev/null 2>&1
+  check "둘째 장비: 같은 내용이 미커밋으로" "$(git -C "${one}" show HEAD:grp/.gitignore)" "$(cat "${two}/grp/.gitignore")"
+  echo "둘째 장비 기록" >>"${two}/grp/tasks/M-1/notes.md"
+  out="$(runTs "${two}/grp" commit M-1 -m "M-1 둘째" 2>&1)"
+  checkContains "같은 설정 줄: 합친 뒤 push" "push 완료 (원격 변경을 합친 뒤)" "${out}"
+  checkLacks "같은 설정 줄: 멈추지 않음" "합치지 못했습니다" "${out}"
+  check "같은 설정 줄: 원격과 같아짐" "$(git -C "${two}" rev-parse HEAD)" "$(git -C "${remote}" rev-parse HEAD)"
+  check "같은 설정 줄: 두 파일 모두 미커밋 변경 없음" "" "$(git -C "${two}" status --porcelain -- grp/.gitignore grp/tasks/CLAUDE.md)"
+  checkContains "같은 설정 줄: _docs 줄 그대로" '!tasks/*/_docs/*.md' "$(cat "${two}/grp/.gitignore")"
+
+  # 내용이 다르면 되돌리지 않는다 — 합치지 못하고 멈추며 미커밋 변경은 그대로
+  rm -f "${one}/grp/tasks/INDEX.md"   # upgrade 가 쓴 미추적 색인 — 둘째 장비가 올린 것과 겹쳐 pull 이 멈추지 않게
+  git -C "${one}" pull -q --no-rebase --no-edit 2>/dev/null
+  echo "# 첫 장비 줄" >>"${one}/grp/.gitignore"
+  git -C "${one}" commit -qm "첫 장비 줄" -- grp/.gitignore && git -C "${one}" push -q 2>/dev/null
+  echo "# 둘째 장비 줄" >>"${two}/grp/.gitignore"
+  echo "둘째 장비 셋째" >>"${two}/grp/tasks/M-1/notes.md"
+  out="$(runTs "${two}/grp" commit M-1 -m "M-1 셋째" 2>&1)"
+  checkContains "다른 설정 줄: 합치지 못하면 멈춤" "합치지 못했습니다" "${out}"
+  check "다른 설정 줄: 미커밋 변경 그대로" "# 둘째 장비 줄" "$(tail -n 1 "${two}/grp/.gitignore")"
+}
+
 # status line 링크 파일 — 쓰기 · 읽기 · 덮어쓰기 · 잘못된 주소 거부 · 없는 태스크, 그리고 기존 명령 (commit · docs · check · done) 이 그 파일과 함께 도는지
 testStatuslineLink() {
   local ws="${SANDBOX}/link-ws" link="${SANDBOX}/link-ws/tasks/L-1/.statusline-link" out err rc
@@ -1209,6 +1391,8 @@ testCommit
 testCommitEdges
 testArchiveSubdirs
 testTaskDocs
+testTaskDocsDir
+testDocsRemoteMerge
 testStatuslineLink
 testIntakeModel
 hoGitConfig
