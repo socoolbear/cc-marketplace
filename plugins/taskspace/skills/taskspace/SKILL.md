@@ -261,12 +261,12 @@ taskspace.sh repos   # .bares/*.git 목록: 이름 · 기본 브랜치 · 열린
 태스크 기록은 `progress.md` (지금 판 — 고쳐 쓴다) 와 `notes.md` (시간순 기록 — 끝에 덧붙인다) 로 나눈다. 어디에 무엇을 쓰는지는 지도 `tasks/CLAUDE.md` 와 두 틀 ([`references/progress-template.md`](references/progress-template.md) · [`references/notes-template.md`](references/notes-template.md)) 의 주석이 전부다. 그 밖의 태스크 문서 (주제 문서 · 하위 세션 진행 파일 · 브리프 · 계획 · 끝난 흐름의 결정 `decisions.md`) 는 **문서 자리** 에 둔다 — progress 「문서」 의 `문서 자리:` 줄이 정하고, 새 태스크는 `_docs/` (바로 아래 md 만 추적), 태스크 폴더 바로 아래에 이미 주제 문서 · 진행 파일이 있는 옛 태스크는 그 자리를 끝까지 쓴다. 문서 자리 · 정리 (끝난 결정 묶음을 `decisions.md` 로 옮기기 포함) · 옛 태스크에서 `progress.md` 처음 만들기 · 주제 문서 고르기는 [`references/task-docs.md`](references/task-docs.md).
 
 ```bash
-taskspace.sh docs <TASK-ID>   # 바로 아래와 _docs/ 의 md 마다 크기 · 줄 수 · 가장 긴 줄 (같은 이름이 두 자리에 다 있으면 알림). progress.md 는 상한 (30KB · 한 줄 500자) 초과 여부와 절별 크기. 읽기 전용
+taskspace.sh docs <TASK-ID>   # 바로 아래와 _docs/ 의 md 마다 크기 · 줄 수 · 가장 긴 줄 (같은 이름이 두 자리에 다 있거나, `문서 자리:` 줄과 다른 자리에 문서가 있거나, 줄 없이 두 자리를 다 쓰면 알림). progress.md 는 상한 (30KB · 한 줄 500자) 초과 여부와 절별 크기. 읽기 전용
 ```
 
 - `new` 는 `notes.md` 를 새로 만들 때만 `progress.md` 도 만든다. 그 전에 만든 태스크는 처음 쓸 때 만든다
 - 상한을 넘으면 `commit` (이번 커밋에 `progress.md` 가 들 때) 과 세션 시작 훅 (태스크 안에서 연 메인 세션. `progress.md` 가 없고 `notes.md` 가 40KB 를 넘을 때도) 이 한 줄 알린다. 막지는 않는다 — 하던 일을 먼저 하고 task-docs.md 「정리」 대로 지운다
-- `new` 는 `_docs/` 를 미리 만들지 않는다 (빈 폴더는 추적되지 않는다). `commit` 은 `_docs/` 의 md 가 워크스페이스 `.gitignore` 에 막혀 있으면 알린다
+- `new` 는 `_docs/` 를 미리 만들지 않는다 (빈 폴더는 추적되지 않는다). `commit` 은 `_docs/` 의 md 가 워크스페이스 `.gitignore` 에 막혀 있으면 알리고, 이번에 오를 `_docs/` 의 md 에 비밀 값 꼴 (키 · 토큰 · 개인키 · 접속 문자열 · `password=` 등 — handoff 의 내장 검사와 같은 꼴) 이 있으면 그 파일만 빼고 커밋한 뒤 경로를 알린다 (값은 출력하지 않는다)
 - 스크립트는 문서 내용을 나누거나 옮기지 않는다. 머리말 (`- 상태:` 등) 은 notes.md 에 남아 INDEX · `done` · `resume` 이 그대로 읽는다
 
 **status line 링크:** 태스크의 원문 주소 (이슈 · 쓰레드) 는 `tasks/<ID>/.statusline-link` 에 한 줄로 둔다. status line 스크립트는 환경변수 `STATUSLINE_LINK_URL` 이 있으면 그것을, 없으면 세션 폴더에서 위로 올라가며 이 파일을 찾아 Cmd+클릭 링크로 띄운다 — 손으로 다시 연 세션 · 그 세션이 띄운 하위 세션에도 링크가 남는다. task-intake 가 원문 링크로 태스크를 열 때 써 둔다.
@@ -328,7 +328,7 @@ taskspace.sh handoff unpack <TASK-ID> [--dry-run]
 
 **자동으로 채워지는 것:** `.gitignore` 의 archive 하위 폴더 제외 규칙 (`archive/*/*/` — `tasks/*/*/` 로 무시되던 하위 폴더가 `done` 으로 archive 에 간 뒤 커밋되지 않게) 한 줄은 명령을 실행할 때 바로 채우고 `🙈 .gitignore: archive 하위 폴더 제외 규칙 추가` 를 출력한다 (경로만 묻는 `root` 와 읽기 전용 `check` 는 제외, 다른 줄은 건드리지 않는다). 이미 추적 중인 archive 하위 폴더 파일은 그대로 추적되고 (`upgrade` 가 그 수를 알린다), `commit` 은 옮기기 전에 추적하던 하위 폴더 파일을 옮긴 쪽에서도 이어 추적한다. 그 폴더가 이미 ignore 되고 있거나 (상위 repo 의 규칙 포함) `!archive/…` 로 일부러 푼 규칙이 있거나 `.gitignore` 가 taskspace 가 만든 것이 아니면 (`tasks/*/*/` 줄 없음 — `/tasks/*/*/` 처럼 고쳐 쓴 경우 포함) 건드리지 않는다. 그런 워크스페이스는 `archive/*/*/` 를 직접 넣는다.
 
-같은 방식으로 태스크 문서 자리 추적 규칙 여섯 줄 (`!tasks/*/_docs/` · `tasks/*/_docs/*` · `!tasks/*/_docs/*.md` 와 `archive/` 쪽 같은 세 줄 — `_docs/` 바로 아래 md 만 추적) 을 한꺼번에 채우고 `🙈 .gitignore: 태스크 문서 자리 (_docs/ 바로 아래 md) 추적 규칙 추가` 를 출력한다. `.gitignore` 가 taskspace 가 만든 것이고 (`tasks/*/*/` 줄), `_docs` 를 언급한 줄이 하나도 없고, `tasks/<ID>/_docs/*.md` 가 실제로 무시될 때만 넣는다 — 사용자가 고친 줄을 하나씩 되살리지 않는다. 사용자가 숨긴 태스크 (`tasks/<ID>/` 줄) 는 부모 폴더가 무시돼 그대로 숨겨진다. `_docs` 줄은 `!archive/…` 로 일부러 푼 규칙으로 세지 않고, archive 줄은 `_docs` 줄보다 앞에 넣는다.
+같은 방식으로 태스크 문서 자리 추적 규칙 여섯 줄 (`!tasks/*/_docs/` · `tasks/*/_docs/*` · `!tasks/*/_docs/*.md` 와 `archive/` 쪽 같은 세 줄 — `_docs/` 바로 아래 md 만 추적) 을 한꺼번에 채우고 `🙈 .gitignore: 태스크 문서 자리 (_docs/ 바로 아래 md) 추적 규칙 추가` 를 출력한다. `.gitignore` 가 taskspace 가 만든 것이고 (`tasks/*/*/` 줄), `_docs` 를 언급한 줄이 하나도 없고, `tasks/<ID>/_docs/*.md` 가 실제로 무시될 때만 넣는다 — 사용자가 고친 줄을 하나씩 되살리지 않는다. 사용자가 숨긴 태스크 (`tasks/<ID>/` 줄) 는 부모 폴더가 무시돼 그대로 숨겨진다. 태스크를 숨길 때는 폴더 꼴 (`tasks/<ID>/` · `archive/<ID>/`) 로 쓴다 — `tasks/<ID>/*` 꼴이 문서 자리 줄보다 앞에 있으면 `_docs/` 의 md 가 다시 추적된다 (자동 채우기는 줄을 끝에 붙이므로 이미 있는 그런 줄은 폴더 꼴로 고친다). `_docs` 줄은 `!archive/…` 로 일부러 푼 규칙으로 세지 않고, archive 줄은 `_docs` 줄보다 앞에 넣는다.
 
 이 두 줄 (🙈) 이 출력되면 워크스페이스 repo 에 미커밋 변경이 생겼다고 보고에 적는다. `commit <ID>` 는 `.gitignore` 를 올리지 않는다 — 경로를 지정해 손으로 커밋 · push 한다 (`git add .gitignore && git commit -m … -- .gitignore`). 다른 장비가 같은 줄을 먼저 push 했어도 `commit` 의 원격 합치기는 멈추지 않는다 — 작업 폴더의 `.gitignore` · `tasks/CLAUDE.md` 가 원격과 내용이 같으면 되돌린 뒤 합친다. 다른 장비에서는 워크스페이스 repo 를 먼저 pull 한 뒤 플러그인을 갱신한다. 태스크를 옮기거나 `tasks/CLAUDE.md` 를 바꾸는 반영은 `upgrade` 로만 한다.
 

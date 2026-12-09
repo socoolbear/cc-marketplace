@@ -95,9 +95,10 @@ usage() {
   commit <TASK-ID> [-m <메시지>]             워크스페이스 repo 에 이 태스크의 기록 (tasks/<ID> · archive/<ID> · tasks/INDEX.md ·
                                              .decide/log · manifest.md 가 있는 .handoff/<ID> 중 바뀐 것) 만 커밋하고 원격이 있으면 push
                                              (원격이 앞서면 합친 뒤 다시, 다른 세션의 미커밋 변경은 건드리지 않음).
-                                             이번 커밋에 든 progress.md 가 상한 (30KB · 한 줄 500자) 을 넘으면 한 줄 알림
+                                             이번 커밋에 든 progress.md 가 상한 (30KB · 한 줄 500자) 을 넘으면 한 줄 알림.
+                                             _docs/ 의 md 에 비밀 값 꼴이 있으면 그 파일만 빼고 알림
   docs <TASK-ID>                             태스크 폴더 바로 아래와 태스크 문서 자리 (_docs/) 의 md 마다 크기 · 줄 수 · 가장 긴 줄
-                                             (같은 이름이 두 자리에 다 있으면 알림), progress.md 는 상한 초과 여부와 절별 크기 (읽기 전용)
+                                             (같은 이름 · 문서 자리 줄과 어긋난 자리를 알림), progress.md 는 상한 초과 여부와 절별 크기 (읽기 전용)
   statusline-link <TASK-ID> [<주소>]         status line 링크 파일 (tasks/<ID>/.statusline-link) — 주소가 없으면 읽어 한 줄 출력
                                              (파일이 없으면 출력 없음), 있으면 쓴다 (덮어씀, http(s) 주소만). status line 은
                                              환경변수 STATUSLINE_LINK_URL 이 없을 때 이 파일을 읽는다
@@ -705,11 +706,19 @@ ensure_line() {
 }
 
 # 워크스페이스 .gitignore 에 GITIGNORE_LINES 중 빠진 줄을 추가 (init 용)
+# 태스크 문서 자리 줄 묶음은 _docs 를 언급한 줄이 하나도 없을 때만 넣는다 (자동 채우기와 같은 기준 — 사용자가 지운 줄을 하나씩 되살리지 않는다).
+# 다른 줄은 문서 자리 줄 앞에 넣는다 — 뒤에 오면 풀어 둔 _docs/ 를 다시 막는다
 ensure_gitignore() {
-  local dir=$1 line
+  local dir=$1 line docs_mentioned=0
+
+  grep -qF -- "${DOCS_DIR}" "${dir}/.gitignore" 2>/dev/null && docs_mentioned=1
 
   while IFS= read -r line; do
-    ensure_line "${dir}/.gitignore" "${line}"
+    if [[ "${line}" != *"/${DOCS_DIR}/"* ]]; then
+      insert_before_docs_lines "${dir}/.gitignore" "${line}"
+    elif [[ "${docs_mentioned}" -eq 0 ]]; then
+      ensure_line "${dir}/.gitignore" "${line}"
+    fi
   done <<< "${GITIGNORE_LINES}"
 }
 
@@ -2212,11 +2221,30 @@ task_docs_notice() {
   printf 'taskspace 태스크 %s (notes.md %s) 에 지금 판이 없습니다 — progress.md 에 지금 상태를 쓴다 (notes.md 는 그대로 둔다. 틀은 taskspace 스킬 「태스크 문서」).\n' "${id}" "$(human_bytes "${bytes}")"
 }
 
+# 문서 자리가 어긋났으면 한 줄 — progress 「문서」 의 `문서 자리:` 줄과 다른 자리에 문서가 있거나, 줄이 없는데 두 자리를 다 쓴다
+doc_place_notice() {
+  local task_dir=$1 top_docs=$2 dir_docs=$3 place=""
+
+  [[ ! -f "${task_dir}/progress.md" ]] || place="$(sed -n '/^문서 자리:/{s/^문서 자리:[[:space:]]*//p;q;}' "${task_dir}/progress.md")"
+
+  case "${place}" in
+    "${DOCS_DIR}/"*|"${DOCS_DIR}")
+      [[ -z "${top_docs}" ]] || printf '문서 자리는 %s/ 인데 태스크 폴더 바로 아래에도 문서가 있음: %s — %s/ 로 옮기거나 문서 자리 줄을 고친다\n' "${DOCS_DIR}" "${top_docs}" "${DOCS_DIR}"
+      ;;
+    "")
+      [[ -z "${top_docs}" || -z "${dir_docs}" ]] || printf '두 자리를 다 씀 — 태스크 폴더 바로 아래: %s / %s/: %s. 문서 자리는 태스크마다 하나 — 한쪽으로 모으고 progress 「문서」 에 `문서 자리:` 줄을 쓴다\n' "${top_docs}" "${DOCS_DIR}" "${dir_docs}"
+      ;;
+    *)
+      [[ -z "${dir_docs}" ]] || printf '문서 자리는 태스크 폴더 바로 아래인데 %s/ 에도 문서가 있음: %s — 한쪽으로 모은다\n' "${DOCS_DIR}" "${dir_docs}"
+      ;;
+  esac
+}
+
 # 태스크 폴더 바로 아래 md 와 태스크 문서 자리 (_docs/) 의 md 마다 크기 · 줄 수 · 가장 긴 줄, 같은 이름이 두 자리에 다 있으면 알림,
 # progress.md 는 상한 초과 여부와 절별 크기. 읽기 전용
 cmd_docs() {
   [[ $# -eq 1 ]] || usage
-  local id=$1 task_dir file progress over name bytes lines both="" sep=$'\037'
+  local id=$1 task_dir file base progress over name bytes lines both="" top_docs="" dir_docs="" sep=$'\037'
 
   validate_id "${id}"
   ROOT="$(find_root)" || die 2 "taskspace 루트 (.bares/ 또는 repos.txt 가 있는 디렉토리) 를 찾지 못했습니다"
@@ -2228,14 +2256,27 @@ cmd_docs() {
     [[ -f "${file}" ]] || continue
     printf '%s — %s · %s줄 · 가장 긴 줄 %s자\n' "${file#"${task_dir}/"}" "$(human_bytes "$(file_bytes "${file}")")" \
       "$(wc -l < "${file}" | tr -d ' ')" "$(longest_line_chars "${file}")"
-    [[ "${file}" != "${task_dir}/${DOCS_DIR}/"* && -f "${task_dir}/${DOCS_DIR}/$(basename "${file}")" ]] || continue
-    both="${both}${both:+, }$(basename "${file}")"
+    base="$(basename "${file}")"
+    if [[ "${file}" == "${task_dir}/${DOCS_DIR}/"* ]]; then
+      dir_docs="${dir_docs}${dir_docs:+, }${base}"
+      continue
+    fi
+
+    case "${base}" in
+      progress.md|notes.md|CLAUDE.md) continue ;;
+    esac
+
+    top_docs="${top_docs}${top_docs:+, }${base}"
+    [[ -f "${task_dir}/${DOCS_DIR}/${base}" ]] || continue
+    both="${both}${both:+, }${base}"
   done
 
   if [[ -n "${both}" ]]; then
     printf '같은 이름이 태스크 폴더 바로 아래와 %s/ 에 다 있음: %s — 문서 자리는 태스크마다 하나 (progress 「문서」 의 `문서 자리:`), 한쪽으로 합친다\n' \
       "${DOCS_DIR}" "${both}"
   fi
+
+  doc_place_notice "${task_dir}" "${top_docs}" "${dir_docs}"
 
   progress="${task_dir}/progress.md"
   if [[ ! -f "${progress}" ]]; then
@@ -2322,31 +2363,54 @@ git_retry() {
   return 1
 }
 
-# 장비마다 따로 채운 워크스페이스 설정 (.gitignore 자동 채우기 · upgrade 의 tasks/CLAUDE.md) 이 미커밋으로 남아 있고 다른 장비가 같은 내용을
-# 먼저 push 했으면, 내용이 같아도 merge 가 "would be overwritten" 으로 멈춘다. 작업 폴더 내용이 원격과 똑같은 그 파일만 HEAD 로 되돌린다 —
-# 합치면 같은 내용이 되므로 잃는 것이 없다. 되돌린 경로를 stdout 으로 (ROOT 기준. 상위 repo 안의 워크스페이스도 같다)
-revert_settings_same_as_remote() {
-  local path
+# 장비마다 따로 채우는 워크스페이스 설정 파일이면 0 — 아무 폴더의 .gitignore (자동 채우기) 와 tasks/CLAUDE.md (upgrade).
+# 경로는 repo 꼭대기 기준이다 — 워크스페이스 여럿을 묶은 상위 repo 에서는 <그룹>/.gitignore · <그룹>/tasks/CLAUDE.md
+is_settings_path() {
+  case "$1" in
+    .gitignore|*/.gitignore|tasks/CLAUDE.md|*/tasks/CLAUDE.md) return 0 ;;
+  esac
+  return 1
+}
 
-  for path in .gitignore tasks/CLAUDE.md; do
-    [[ -f "${ROOT}/${path}" ]] || continue
-    git -C "${ROOT}" cat-file -e "HEAD:./${path}" 2>/dev/null || continue
-    git -C "${ROOT}" diff --quiet HEAD -- "${path}" 2>/dev/null && continue
-    git -C "${ROOT}" cat-file -e "@{u}:./${path}" 2>/dev/null || continue
-    cmp -s <(git -C "${ROOT}" show "@{u}:./${path}") "${ROOT}/${path}" || continue
-    git -C "${ROOT}" checkout -q HEAD -- "${path}" 2>/dev/null || continue
-    printf '%s\n' "${path}"
-  done
+# 장비마다 따로 채운 워크스페이스 설정이 미커밋으로 남아 있고 다른 장비가 같은 내용을 먼저 push 했으면, 내용이 같아도 merge 가
+# "would be overwritten" 으로 멈춘다. repo 전체 (상위 repo 면 다른 워크스페이스 것도) 에서 작업 폴더 내용이 원격과 똑같은 설정 파일만
+# HEAD 로 되돌린다 — 합치면 같은 내용이 되므로 잃는 것이 없다. 되돌린 파일마다 '<꼭대기 기준 경로>\t<되돌리기 전 내용의 blob>' 을 stdout 으로
+revert_settings_same_as_remote() {
+  local top=$1 path blob
+
+  while IFS= read -r path; do
+    is_settings_path "${path}" || continue
+    [[ -f "${top}/${path}" ]] || continue
+    git -C "${top}" cat-file -e "HEAD:${path}" 2>/dev/null || continue
+    git -C "${top}" cat-file -e "@{u}:${path}" 2>/dev/null || continue
+    cmp -s <(git -C "${top}" show "@{u}:${path}") "${top}/${path}" || continue
+    blob="$(git -C "${top}" hash-object -w -- "${path}")" || continue
+    git -C "${top}" checkout -q HEAD -- "${path}" 2>/dev/null || continue
+    printf '%s\t%s\n' "${path}" "${blob}"
+  done < <(git -C "${top}" -c core.quotePath=false diff --name-only HEAD 2>/dev/null)
+}
+
+# 합치기에 실패했을 때 되돌린 설정 파일을 되돌리기 전 내용으로 다시 써 둔다. 그 사이 다른 세션이 고쳤으면 (HEAD 와 달라짐) 건드리지 않는다
+restore_reverted_settings() {
+  local top=$1 reverted=$2 path blob
+
+  while IFS=$'\t' read -r path blob; do
+    [[ -n "${path}" ]] || continue
+    git -C "${top}" diff --quiet HEAD -- "${path}" 2>/dev/null || continue
+    git -C "${top}" cat-file blob "${blob}" > "${top}/${path}.tmp.$$" 2>/dev/null || continue
+    mv -- "${top}/${path}.tmp.$$" "${top}/${path}"
+  done <<< "${reverted}"
 }
 
 # 원격이 앞서 push 가 거절됐을 때 원격 변경을 가져와 합친다. 다른 세션의 미커밋 변경은 건드리지 않는다 (stash 를 쓰지 않음):
 # 추적 파일에 미커밋 변경이 없으면 rebase, 있으면 merge (그 파일을 덮어야 하면 git 이 거절). 실패하면 되돌리고 멈춘다 —
-# 합치기 전에 HEAD 로 되돌린 설정 파일은 원격 내용으로 다시 써 둔다 (되돌리기 전과 같은 내용)
+# 합치기 전에 HEAD 로 되돌린 설정 파일은 되돌리기 전 내용으로 다시 써 둔다
 commit_integrate_remote() {
-  local reverted path
+  local top reverted
 
   git -C "${ROOT}" fetch -q || die 1 "fetch 실패 — 네트워크 · 인증을 확인하세요. 커밋은 로컬에 있습니다"
-  reverted="$(revert_settings_same_as_remote)"
+  top="$(git -C "${ROOT}" rev-parse --show-toplevel)"
+  reverted="$(revert_settings_same_as_remote "${top}")"
 
   if [[ -z "$(git -C "${ROOT}" status --porcelain --untracked-files=no)" ]]; then
     git -C "${ROOT}" rebase -q '@{u}' >/dev/null 2>&1 && return 0
@@ -2356,11 +2420,7 @@ commit_integrate_remote() {
     git -C "${ROOT}" merge --abort >/dev/null 2>&1 || true
   fi
 
-  while IFS= read -r path; do
-    [[ -n "${path}" ]] || continue
-    git -C "${ROOT}" show "@{u}:./${path}" > "${ROOT}/${path}" 2>/dev/null || true
-  done <<< "${reverted}"
-
+  restore_reverted_settings "${top}" "${reverted}"
   die 1 "원격 변경과 자동으로 합치지 못했습니다 (충돌, 또는 다른 세션의 미커밋 파일과 겹침) — 커밋은 로컬에 있습니다. 직접 합친 뒤 push 하세요"
 }
 
@@ -2415,6 +2475,21 @@ ignored_task_docs() {
   printf '%s\n' "${count}"
 }
 
+# 이번 커밋에 오를 태스크 문서 자리 (_docs/) 의 md 가운데 비밀 값 꼴 (handoff 의 내장 검사와 같은 꼴) 이 든 것을 스테이징에서 빼고 그 경로
+# (ROOT 기준) 를 stdout 으로. 문서 자리는 브리프 · 계획이 놓이고 원격에 올라가는 곳이라 본다 — 값은 출력하지 않는다.
+# progress.md · notes.md 는 보지 않는다 — 잘못 걸리면 태스크 기록 전체가 커밋되지 않는다
+unstage_secret_docs() {
+  local id=$1 path
+
+  while IFS= read -r path; do
+    [[ -n "${path}" && -f "${ROOT}/${path}" ]] || continue
+    [[ -n "$(builtin_secret_lines "${ROOT}/${path}")" ]] || continue
+    git_retry git -C "${ROOT}" reset -q -- "${path}" 2>/dev/null || true
+    printf '%s\n' "${path}"
+  done < <(git -C "${ROOT}" -c core.quotePath=false diff --cached --name-only --relative --diff-filter=d -- \
+    "tasks/${id}/${DOCS_DIR}/*.md" "archive/${id}/${DOCS_DIR}/*.md" 2>/dev/null)
+}
+
 # 워크스페이스 repo 에 이 태스크의 기록만 커밋 · push 한다 (8절 「워크스페이스 repo 커밋」).
 # 대상: tasks/<ID> · archive/<ID> · tasks/INDEX.md · .decide/log (결정 질문 기록) · .handoff/<ID> 중 무시되지 않고 바뀐 것만 —
 # 없는 경로 · git 이 모르는 경로를 commit 에 넘기면 전체가 실패하므로 걸러서 넘긴다. 다른 태스크의 notes.md 는 섞지 않는다.
@@ -2436,7 +2511,7 @@ cmd_commit() {
   require_root
   [[ -n "${message}" ]] || message="${id} 기록"
 
-  local candidate progress ignored_docs over="" paths=() candidates=("tasks/${id}" "archive/${id}" "tasks/INDEX.md" ".decide/log")
+  local candidate progress ignored_docs secret_docs secret over="" paths=() excludes=() candidates=("tasks/${id}" "archive/${id}" "tasks/INDEX.md" ".decide/log")
 
   if [[ -f "${ROOT}/.handoff/${id}/manifest.md" || -n "$(git -C "${ROOT}" ls-files -- ".handoff/${id}" 2>/dev/null)" ]]; then
     candidates+=(".handoff/${id}")
@@ -2448,14 +2523,28 @@ cmd_commit() {
   for candidate in "${candidates[@]}"; do
     git -C "${ROOT}" check-ignore -q -- "${candidate}" 2>/dev/null && continue
     git_retry git -C "${ROOT}" add -A -- "${candidate}" 2>/dev/null || true
+  done
+
+  # 비밀 값 꼴이 든 문서는 스테이징에서 빼고, 이미 추적 중인 파일이면 경로 지정 커밋 (작업 폴더 내용을 씀) 에서도 뺀다
+  secret_docs="$(unstage_secret_docs "${id}")"
+  while IFS= read -r secret; do
+    [[ -z "${secret}" ]] || excludes+=(":(exclude)${secret}")
+  done <<< "${secret_docs}"
+
+  for candidate in "${candidates[@]}"; do
+    git -C "${ROOT}" check-ignore -q -- "${candidate}" 2>/dev/null && continue
     git -C "${ROOT}" diff --cached --quiet -- "${candidate}" 2>/dev/null || paths+=("${candidate}")
   done
+
+  if [[ -n "${secret_docs}" ]]; then
+    log "⚠️  비밀 값 꼴이 든 문서는 커밋하지 않았습니다 (값은 출력하지 않음): $(paste -sd ' ' - <<< "${secret_docs}") — 값을 attachments/ · .prompts/ 로 옮기거나 꺼내는 법 (참조 경로 · 명령) 으로 바꾼 뒤 다시 commit"
+  fi
 
   if [[ ${#paths[@]} -eq 0 ]]; then
     log "ℹ️  바뀐 것이 없습니다 (tasks/${id} · archive/${id} · tasks/INDEX.md · .decide/log)"
   else
     progress="$(staged_progress "${id}")"
-    git_retry git -C "${ROOT}" commit -q -m "${message}" -- "${paths[@]}" || die 1 "커밋 실패 (${paths[*]})"
+    git_retry git -C "${ROOT}" commit -q -m "${message}" -- "${paths[@]}" ${excludes[@]+"${excludes[@]}"} || die 1 "커밋 실패 (${paths[*]})"
     log "✅ 커밋: ${message} (${paths[*]})"
     [[ -z "${progress}" || "${COMMIT_DOCS_NOTICE}" -eq 0 ]] || over="$(progress_over_limit "${progress}")"
     [[ -z "${over}" ]] || log "ℹ️  progress.md ${over}. 끝난 흐름 줄과 경과를 지운다 (taskspace 스킬 「태스크 문서」)"

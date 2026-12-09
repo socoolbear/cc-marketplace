@@ -806,9 +806,43 @@ testTaskDocsDir() {
   checkContains "docs: _docs 의 md 도 셈" "_docs/plan.md — " "${out}"
   checkContains "docs: 같은 이름 알림" "같은 이름이 태스크 폴더 바로 아래와 _docs/ 에 다 있음: design.md" "${out}"
   checkLacks "docs: 한 자리에만 있으면 알리지 않음" "plan.md —  문서 자리는" "${out}"
+  checkContains "docs: 문서 자리 _docs/ 인데 바로 아래에도 문서" "문서 자리는 _docs/ 인데 태스크 폴더 바로 아래에도 문서가 있음: design.md" "${out}"
   rm -f "${ws}/tasks/N-2/design.md"
   out="$(runTs "${ws}" docs N-2 2>&1)"
   checkLacks "docs: 겹치지 않으면 알리지 않음" "같은 이름이" "${out}"
+  checkLacks "docs: 자리가 맞으면 알리지 않음" "문서 자리는" "${out}"
+  sed -i '' 's/^문서 자리: _docs\/$/문서 자리: 태스크 폴더 바로 아래/' "${ws}/tasks/N-2/progress.md"
+  out="$(runTs "${ws}" docs N-2 2>&1)"
+  checkContains "docs: 문서 자리 바로 아래인데 _docs 에도 문서" "문서 자리는 태스크 폴더 바로 아래인데 _docs/ 에도 문서가 있음: design.md, plan.md" "${out}"
+  sed -i '' '/^문서 자리:/d' "${ws}/tasks/N-2/progress.md"
+  echo "위의 다른 문서" >"${ws}/tasks/N-2/other.md"
+  out="$(runTs "${ws}" docs N-2 2>&1)"
+  checkContains "docs: 줄 없이 두 자리를 다 씀" "두 자리를 다 씀 — 태스크 폴더 바로 아래: other.md / _docs/: design.md, plan.md" "${out}"
+  rm -f "${ws}/tasks/N-2/other.md"
+
+  # commit — 비밀 값 꼴이 든 _docs md 는 빼고 커밋하고 알린다 (값은 내지 않는다). 이미 추적 중인 파일에 생겨도 뺀다
+  printf '# 브리프\n접속: password=hunter2hunter2\n' >"${ws}/tasks/N-2/_docs/brief.md"
+  out="$(runTs "${ws}" commit N-2 -m "N-2 문서" 2>&1)"
+  files="$(git -C "${ws}" ls-files)"
+  checkContains "commit 비밀 값: 다른 _docs md 는 올라감" "tasks/N-2/_docs/plan.md" "${files}"
+  checkLacks "commit 비밀 값: 걸린 md 는 안 올라감" "tasks/N-2/_docs/brief.md" "${files}"
+  checkContains "commit 비밀 값: 알림" "비밀 값 꼴이 든 문서는 커밋하지 않았습니다 (값은 출력하지 않음): tasks/N-2/_docs/brief.md" "${out}"
+  checkLacks "commit 비밀 값: 값은 출력하지 않음" "hunter2" "${out}"
+  check "commit 비밀 값: 스테이징에 남기지 않음" "" "$(git -C "${ws}" diff --cached --name-only)"
+  echo "token: ghp_$(printf 'a%.0s' $(seq 1 36))" >>"${ws}/tasks/N-2/_docs/plan.md"
+  echo "### 2026-12-09 12:00 — 한 일" >>"${ws}/tasks/N-2/notes.md"
+  out="$(runTs "${ws}" commit N-2 -m "N-2 둘째" 2>&1)"
+  checkContains "commit 비밀 값: 추적 중인 파일도 뺌 — 알림" "tasks/N-2/_docs/plan.md" "${out}"
+  checkLacks "commit 비밀 값: 추적 중인 파일의 새 내용은 안 올라감" "ghp_" "$(git -C "${ws}" show HEAD:tasks/N-2/_docs/plan.md)"
+  checkContains "commit 비밀 값: 나머지는 커밋" "tasks/N-2/notes.md" "$(git -C "${ws}" show --name-only --format= HEAD)"
+  rm -f "${ws}/tasks/N-2/_docs/brief.md"
+  git -C "${ws}" checkout -q -- tasks/N-2/_docs/plan.md
+
+  # init 을 다시 돌려도 사용자가 지운 _docs 줄을 하나씩 되살리지 않는다
+  grep -vxF 'archive/*/_docs/*' "${ws}/.gitignore" >"${ws}/.gitignore.new" && mv "${ws}/.gitignore.new" "${ws}/.gitignore"
+  runTs "${ws}" init >/dev/null 2>&1
+  check "init 다시: 지운 _docs 줄을 되살리지 않음" "0" "$(grep -cxF 'archive/*/_docs/*' "${ws}/.gitignore")"
+  git -C "${ws}" checkout -q -- .gitignore
 
   # 옛 .gitignore (2.21.0 꼴) — 아무 명령이나 실행하면 여섯 줄을 한꺼번에 채운다. 두 번 돌려도 한 번만
   git init -q "${old}"
@@ -909,6 +943,61 @@ testDocsRemoteMerge() {
   out="$(runTs "${two}/grp" commit M-1 -m "M-1 셋째" 2>&1)"
   checkContains "다른 설정 줄: 합치지 못하면 멈춤" "합치지 못했습니다" "${out}"
   check "다른 설정 줄: 미커밋 변경 그대로" "# 둘째 장비 줄" "$(tail -n 1 "${two}/grp/.gitignore")"
+}
+
+# 워크스페이스 둘을 묶은 상위 repo — 다른 워크스페이스 (명령을 돌리지 않은 그룹) 의 같은 설정 줄도 되돌려 합친다.
+# 합치기가 다른 이유 (notes 충돌) 로 실패하면 되돌렸던 설정 파일을 되돌리기 전 내용으로 다시 써 둔다
+testDocsRemoteMergeGroups() {
+  local remote="${SANDBOX}/groups-remote.git" seed="${SANDBOX}/groups-seed" one="${SANDBOX}/groups-one" two="${SANDBOX}/groups-two"
+  local three="${SANDBOX}/groups-three" group out
+
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+  git init -q --bare "${remote}"
+  git init -q "${seed}"
+  for group in grpA grpB; do
+    mkdir -p "${seed}/${group}/tasks/M-1"
+    : >"${seed}/${group}/repos.txt"
+    printf '.bares/\n.local/\nshared/\ntasks/*/*/\narchive/*/*/\n' >"${seed}/${group}/.gitignore"
+    printf '<!-- taskspace:begin -->\n# 옛 지도\n<!-- taskspace:end -->\n' >"${seed}/${group}/tasks/CLAUDE.md"
+    echo "# M-1" >"${seed}/${group}/tasks/M-1/notes.md"
+  done
+  git -C "${seed}" add -A && git -C "${seed}" commit -qm seed
+  git -C "${seed}" remote add origin "${remote}"
+  git -C "${seed}" push -q -u origin HEAD 2>/dev/null
+  git clone -q "${remote}" "${one}"
+  git clone -q "${remote}" "${two}"
+  git clone -q "${remote}" "${three}"
+
+  # 첫 장비: 두 그룹 upgrade + grpA 기록 → 경로를 지정해 커밋 · push
+  for group in grpA grpB; do
+    runTs "${one}/${group}" upgrade >/dev/null 2>&1
+  done
+  echo "첫 장비 기록" >>"${one}/grpA/tasks/M-1/notes.md"
+  git -C "${one}" commit -qm "설정 반영" -- grpA/.gitignore grpA/tasks/CLAUDE.md grpB/.gitignore grpB/tasks/CLAUDE.md grpA/tasks/M-1/notes.md
+  git -C "${one}" push -q 2>/dev/null
+
+  # 셋째 장비: 두 그룹 모두 같은 설정이 미커밋 → grpA 에서 commit → 두 그룹 것을 다 되돌리고 합쳐 push
+  for group in grpA grpB; do
+    runTs "${three}/${group}" upgrade >/dev/null 2>&1
+  done
+  echo "셋째 장비 문서" >"${three}/grpA/tasks/M-1/plan.md"
+  out="$(runTs "${three}/grpA" commit M-1 -m "M-1 셋째" 2>&1)"
+  checkContains "그룹 둘: 합친 뒤 push" "push 완료 (원격 변경을 합친 뒤)" "${out}"
+  check "그룹 둘: 원격과 같아짐" "$(git -C "${three}" rev-parse HEAD)" "$(git -C "${remote}" rev-parse HEAD)"
+  check "그룹 둘: 다른 그룹 설정도 미커밋 변경 없음" "" "$(git -C "${three}" status --porcelain -- grpA/.gitignore grpA/tasks/CLAUDE.md grpB/.gitignore grpB/tasks/CLAUDE.md)"
+
+  # 둘째 장비: 같은 설정이 미커밋인데 notes 가 원격과 충돌 → 멈추고, 설정 파일은 되돌리기 전 내용으로 남는다
+  for group in grpA grpB; do
+    runTs "${two}/${group}" upgrade >/dev/null 2>&1
+  done
+  echo "둘째 장비 기록" >>"${two}/grpA/tasks/M-1/notes.md"
+  out="$(runTs "${two}/grpA" commit M-1 -m "M-1 둘째" 2>&1)"
+  checkContains "합치기 실패: 멈춤" "합치지 못했습니다" "${out}"
+  for group in grpA grpB; do
+    check "합치기 실패: ${group} .gitignore 는 되돌리기 전 내용" "$(git -C "${one}" show HEAD:${group}/.gitignore)" "$(cat "${two}/${group}/.gitignore")"
+    check "합치기 실패: ${group} 지도도 되돌리기 전 내용" "$(git -C "${one}" show HEAD:${group}/tasks/CLAUDE.md)" "$(cat "${two}/${group}/tasks/CLAUDE.md")"
+  done
+  check "합치기 실패: 진행 중인 rebase 없음" "없음" "$([[ -d "$(git -C "${two}" rev-parse --git-path rebase-merge)" ]] && echo 있음 || echo 없음)"
 }
 
 # status line 링크 파일 — 쓰기 · 읽기 · 덮어쓰기 · 잘못된 주소 거부 · 없는 태스크, 그리고 기존 명령 (commit · docs · check · done) 이 그 파일과 함께 도는지
@@ -1393,6 +1482,7 @@ testArchiveSubdirs
 testTaskDocs
 testTaskDocsDir
 testDocsRemoteMerge
+testDocsRemoteMergeGroups
 testStatuslineLink
 testIntakeModel
 hoGitConfig
