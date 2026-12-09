@@ -5,12 +5,12 @@ description: 오류 메시지·알림 원문, Slack 링크, Notion 블록 링크
 
 # task-intake — 원문·링크를 맡을 태스크와 세션으로 보내기
 
-스크립트 경로 (실행 시 **절대 경로로 치환**):
-- `$FIND`: `${CLAUDE_PLUGIN_ROOT}/skills/task-intake/scripts/find-task.sh` — 읽기 전용 후보 검색
-- `$MODEL`: `${CLAUDE_PLUGIN_ROOT}/skills/task-intake/scripts/session-model.sh` — 태스크 세션을 띄울 모델 (기본 `opus`, 인자 `fable` 이면 `fable` — Fable 쉼이면 `opus`)
-- `$TS`: `${CLAUDE_PLUGIN_ROOT}/skills/taskspace/scripts/taskspace.sh` — 같은 플러그인의 `taskspace` 스킬 스크립트. 태스크 생성·재개 규칙은 그 스킬의 4절·5-1절을 따른다
+스크립트 경로 — 아래 명령의 스크립트 이름 자리 (`find-task.sh` · `session-model.sh` · `taskspace.sh`) 에는 이 **절대 경로를 그대로 적어** 실행한다. 스크립트 경로를 변수에 담아 실행하지 않는다 (`TS=…; $TS …` 꼴은 안전 훅에 막힌다).
+- `find-task.sh`: `${CLAUDE_PLUGIN_ROOT}/skills/task-intake/scripts/find-task.sh` — 읽기 전용 후보 검색
+- `session-model.sh`: `${CLAUDE_PLUGIN_ROOT}/skills/task-intake/scripts/session-model.sh` — 태스크 세션을 띄울 모델 (기본 `opus`, 인자 `fable` 이면 `fable` — Fable 쉼이면 `opus`)
+- `taskspace.sh`: `${CLAUDE_PLUGIN_ROOT}/skills/taskspace/scripts/taskspace.sh` — 같은 플러그인의 `taskspace` 스킬 스크립트. 태스크 생성·재개 규칙은 그 스킬의 4절·5-1절을 따른다
 
-워크스페이스 루트는 `$TS root` 로 정한다 (`TASKSPACE_ROOT` > cwd 상위 탐색). 찾지 못하면 멈추고 루트를 묻는다 — 이 스킬은 워크스페이스를 만들지 않는다.
+워크스페이스 루트는 `taskspace.sh root` 로 정한다 (`TASKSPACE_ROOT` > cwd 상위 탐색). 찾지 못하면 멈추고 루트를 묻는다 — 이 스킬은 워크스페이스를 만들지 않는다.
 
 ## 1. 입력 읽기
 
@@ -55,12 +55,12 @@ description: 오류 메시지·알림 원문, Slack 링크, Notion 블록 링크
 ## 3. 후보 찾기
 
 ```bash
-$FIND [--root <워크스페이스 루트>] <단서> [<단서>...]
+find-task.sh [--root <워크스페이스 루트>] <단서> [<단서>...]
 ```
 
 후보가 "일치 단서 수 → 일치 줄 수" 순으로 나온다. 각 후보의 상태 (진행 중 / 완료 / 보류 / 폐기) 와 일치한 줄 예시가 붙는다. 상위 후보는 **progress.md (있으면) 와 notes.md 를 열어 문맥을 확인한다** — 점수는 순서만 정한다.
 
-**Jira 키가 있으면 키로 먼저 찾는다.** `tasks/<키>/`·`archive/<키>/` 가 있거나, `$FIND <키>` 가 notes.md 의 이슈 개요에서 그 키를 찾으면 그 태스크가 담당이다.
+**Jira 키가 있으면 키로 먼저 찾는다.** `tasks/<키>/`·`archive/<키>/` 가 있거나, `find-task.sh <키>` 가 notes.md 의 이슈 개요에서 그 키를 찾으면 그 태스크가 담당이다.
 
 판정의 기준은 점수가 아니라 **그 태스크가 이 문제를 고치는 태스크인가** 다. 같은 파일·경로가 "기존 500 목록", "무관한 현상", "QA 결과" 로만 언급된 태스크는 단서가 모두 맞아도 담당이 아니다. 담당이라는 근거는 이슈 개요·결정·작업 기록에 그 문제를 원인 조사·수정 대상으로 적은 줄이다.
 
@@ -80,7 +80,7 @@ $FIND [--root <워크스페이스 루트>] <단서> [<단서>...]
 
 ### 새 태스크 만들기
 
-1. **repo:** `$TS repos` 에 하나면 그 repo. 여럿이면 단서의 파일 경로·basename 이 어느 bare 에 있는지 찾는다.
+1. **repo:** `taskspace.sh repos` 에 하나면 그 repo. 여럿이면 단서의 파일 경로·basename 이 어느 bare 에 있는지 찾는다.
    ```bash
    git -C <루트>/.bares/<repo>.git ls-tree -r --name-only origin/<기본브랜치> | grep -F -- '<경로 또는 basename>'
    ```
@@ -95,7 +95,7 @@ $FIND [--root <워크스페이스 루트>] <단서> [<단서>...]
    - `next` 가 거부되면 (접두사 혼재, 키 형식 ID) Jira 키가 있으면 그 키, 없으면 ID 를 묻는다
 5. **실행:**
    ```bash
-   $TS new <ID|next> --slug <슬러그> --title <제목> [<repo>[=<branch>]]
+   taskspace.sh new <ID|next> --slug <슬러그> --title <제목> [<repo>[=<branch>]]
    ```
    stdout 마지막 줄이 태스크 디렉토리다.
 
@@ -118,8 +118,8 @@ $FIND [--root <워크스페이스 루트>] <단서> [<단서>...]
   원문이 길면 그 아래에 핵심 줄만 코드 블록으로 붙인다.
 - **status line 링크:** 원문 링크가 있으면 (붙여넣은 원문이면 건너뜀) 태스크 폴더의 링크 파일 `.statusline-link` 에 남긴다. 이미 있으면 그대로 둔다 — 기존 태스크에 다른 쓰레드가 들어와도 처음 링크를 지킨다.
   ```bash
-  $TS statusline-link <ID>                 # 출력이 없으면 아직 없다 → 아래 줄
-  $TS statusline-link <ID> '<원문 링크>'
+  taskspace.sh statusline-link <ID>                 # 출력이 없으면 아직 없다 → 아래 줄
+  taskspace.sh statusline-link <ID> '<원문 링크>'
   ```
   공백 · 제어 문자 없는 http(s) 주소만 쓴다 (아니면 오류로 끝나고 쓰지 않는다). 링크는 작은따옴표로 감싼다 — Slack 쓰레드 링크의 `&` 에서 셸이 명령을 끊는다.
 
@@ -139,14 +139,14 @@ window 는 있는데 `ListAgents` 에 없으면 그 window 의 Claude 가 끝난
 
 - 실행 명령 (이 꼴 그대로):
   ```bash
-  model="$(bash "$MODEL")"
+  model="$(bash session-model.sh)"
   cmd="STATUSLINE_LINK_URL=$(printf %q "<원문 링크>") claude -n task-<ID> --model ${model} --dangerously-skip-permissions $(printf %q "<첫 지시>"); exec ${SHELL:-/bin/sh}"
   command tmux new-window -d -t "$(command tmux display -p '#{session_name}'):" -n "task-<ID>" -c "<태스크 디렉토리>" "${cmd}"
   ```
   `-d` 로 사용자의 현재 window 를 빼앗지 않는다. cwd 는 태스크 디렉토리 (`tasks/<ID>/`) 다. 새 tmux 세션 · 새 터미널 창으로 띄우지 않는다 (창이 흩어진다).
   - `STATUSLINE_LINK_URL` 은 원문 링크 (Jira 이슈 · Slack 쓰레드 등) 를 status line 의 Cmd+클릭 링크로 띄운다 (status line 스크립트가 이 변수를 읽을 때). 원문 링크가 없으면 (붙여넣은 원문) 이 `변수=값` 을 뺀다. 링크는 `printf %q` 로 감싼다 — Slack 쓰레드 링크의 `&` 에서 셸이 명령을 끊는다. 환경변수는 이렇게 띄울 때만 들어간다 — 손으로 다시 연 세션 · 그 세션이 띄운 하위 세션에서는 5절의 링크 파일이 있어야 보인다 (환경변수가 있으면 그것이 먼저)
-  - `--model ${model}` 은 태스크 세션을 대화형 메인 세션처럼 Opus 로 연다 (해석이 어려운 계획 · 원인 분석은 거기서 Fable 서브에이전트 · 하위 세션으로 넘긴다). 사용자가 Fable 로 띄우라고 했으면 `model="$(bash "$MODEL" fable)"` 로 바꾼다. tmux 가 이 명령을 비대화형 셸로 돌려 `.zshrc` 의 함수가 실리지 않으므로 명령에 직접 쓴다. settings 의 `model` 은 `claude -p` · SDK 세션이 쓰는 값이라 바꾸지 않는다
-  - `$MODEL` 은 보통 `opus` 를 낸다. `fable` 을 줬는데 Fable 쉼 (사용자가 Fable 재충전을 기다리며 `fable off` 로 켠 스위치 파일) 이면 `opus` 를 내고 stderr 에 알린다 — 그 알림 한 줄을 7절 보고의 세션 줄에 붙인다
+  - `--model ${model}` 은 태스크 세션을 대화형 메인 세션처럼 Opus 로 연다 (원인 분석 · 설계 검토는 거기서 Fable 서브에이전트에, 해석이 어려운 계획은 Fable 서브에이전트나 하위 세션에 넘긴다). 사용자가 Fable 로 띄우라고 했으면 `model="$(bash session-model.sh fable)"` 로 바꾼다. tmux 가 이 명령을 비대화형 셸로 돌려 `.zshrc` 의 함수가 실리지 않으므로 명령에 직접 쓴다. settings 의 `model` 은 `claude -p` · SDK 세션이 쓰는 값이라 바꾸지 않는다
+  - `session-model.sh` 는 보통 `opus` 를 낸다. `fable` 을 줬는데 Fable 쉼 (사용자가 Fable 재충전을 기다리며 `fable off` 로 켠 스위치 파일) 이면 `opus` 를 내고 stderr 에 알린다 — 그 알림 한 줄을 7절 보고의 세션 줄에 붙인다
   - `--dangerously-skip-permissions` 는 태스크 세션을 확인창 없이 돌리는 고정 플래그다. 팀 기능 등 다른 환경변수는 settings `env` 가 맡으므로 붙이지 않는다
 - 첫 지시는 짧게 쓴다. 긴 원문은 notes.md 에 두고 가리킨다 — 예: `progress.md 와 notes.md 의 이슈 개요를 읽고 원인 조사부터 시작해 주세요` (기존 태스크면 `progress.md (있으면) 와 notes.md 의 이슈 개요 · 끝의 2026-11-12 14:05 수신 항목을 읽고 …`). 원문 링크가 있으면 "원인 분석 전에 원문 (Jira 면 상위·연관 이슈까지) 을 직접 다시 읽어 주세요. notes.md 요약은 출발점일 뿐입니다" 를 붙인다 — 요약만 믿고 상위 이슈를 놓치는 일을 막는다. 첨부가 있으면 "notes.md 의 첨부 목록도 하나씩 열어 확인해 주세요. 파일이 없으면 (첨부는 장비 사이에 공유되지 않습니다) 원문에서 다시 받아 주세요" 를 붙인다 (살아 있는 세션에 `SendMessage` 로 보낼 때도 같다). 첫 지시에 `*` 같은 glob 을 넣지 않는다 — 전달 중 빠질 수 있다. 브랜치명이 필요하면 전체를 적는다.
 - 띄운 뒤 몇 초 지나 `ListAgents` 로 `task-<ID>` 가 보이는지 확인한다. 안 보이면 그 window 를 `command tmux capture-pane -p -t <세션>:task-<ID>` 로 보고 원인을 보고한다.
