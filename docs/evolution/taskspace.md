@@ -2,6 +2,15 @@
 
 최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절.
 
+## 2026-12-09 — task-intake 태스크 세션을 Opus 로 (2.25.0)
+
+자료: 사용자 결정 (2026-12-09 — 대화형 메인 세션을 Fable 에서 Opus 로 바꿔 한 주 시험, 12-17 쯤 비교해 확정하거나 되돌림). 이유 · 비교 방법은 workstyle 같은 날 회차. 2026-12-05 회차 (태스크 세션을 Fable 로) 를 이번에 고친다.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 고침 | `task-intake/scripts/session-model.sh` — 기본 출력 `fable` → `opus`. 인자로 모델 별칭을 받고 (`session-model.sh fable`), `fable` 일 때만 Fable 쉼을 본다. SKILL.md 는 사용자가 Fable 로 띄우라고 하면 `bash "$MODEL" fable` | 태스크 세션은 대화형 메인 세션과 같은 자리다. Fable 태스크 세션을 띄우는 길과 그때의 Fable 쉼 처리를 남기려고 sessions `spawn.sh --model` 과 같은 꼴 (기본 opus, fable 이면 쉼 확인) 로 맞춤. 인자 없이 부르는 옛 호출도 그대로 돈다 | 시험 뒤 Fable 메인으로 되돌리면 기본값을 `fable` 로 |
+| 기록 | `tests/run.sh` 7건 (인자 없음 · fable · 쉼 · 알림 · 인자 없음 + 쉼 · 지난 시각 · 깨짐) | 셸 판정 | — |
+
 ## 2026-12-09 — 태스크의 status line 링크를 태스크 폴더 파일로 남김 (2.24.0)
 
 자료: 실제 사용 — status line 의 원문 링크 (Cmd+클릭) 가 세션을 띄울 때 넣는 환경변수 `STATUSLINE_LINK_URL` 에만 있어서, 장비가 다시 켜진 뒤 손으로 다시 연 세션과 그 세션이 띄운 하위 세션에서 링크가 사라졌다 (2026-12-09 발생). 저장 위치 세 안 가운데 태스크 폴더 파일을 사용자가 정함 (2026-12-09). 읽는 쪽 (status line 스크립트, 다른 저장소) 은 따로 고치고, 이 플러그인은 쓰는 쪽만.

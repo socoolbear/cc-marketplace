@@ -1172,24 +1172,28 @@ testNoDeclaration
 testPlugins
 testPaths
 
-# task-intake 모델 — Fable 쉼 스위치 파일이 앞으로의 시각이면 opus, 없거나 · 지난 시각이거나 · 깨졌으면 fable
+# task-intake 모델 — 기본 opus. fable 을 주면 Fable 쉼 스위치 파일이 앞으로의 시각일 때 opus, 없거나 · 지난 시각이거나 · 깨졌으면 fable
 testIntakeModel() {
   local script="${PLUGIN_ROOT}/skills/task-intake/scripts/session-model.sh"
   local pause="${SANDBOX}/state/fable-paused-until" out err
 
   mkdir -p "${SANDBOX}/state"
-  runModel() { env -u XDG_STATE_HOME HOME="${FAKE_HOME}" CLAUDE_FABLE_PAUSE_FILE="${pause}" /bin/bash "${script}" 2>"${SANDBOX}/model.err"; }
+  runModel() { env -u XDG_STATE_HOME HOME="${FAKE_HOME}" CLAUDE_FABLE_PAUSE_FILE="${pause}" /bin/bash "${script}" "$@" 2>"${SANDBOX}/model.err"; }
   rm -f "${pause}"
-  check "intake 모델: 스위치 없으면 fable" "fable" "$(runModel)"
+  check "intake 모델: 인자 없으면 opus" "opus" "$(runModel)"
+  check "intake 모델: fable 주고 스위치 없으면 fable" "fable" "$(runModel fable)"
   printf '%s\nmanual\n' "$(( $(date +%s) + 600 ))" >"${pause}"
-  out="$(runModel)"
+  out="$(runModel fable)"
   err="$(cat "${SANDBOX}/model.err")"
   check "intake 모델: Fable 쉼이면 opus" "opus" "${out}"
   checkContains "intake 모델: Fable 쉼 알림" "Fable 쉼" "${err}"
+  out="$(runModel)"
+  err="$(cat "${SANDBOX}/model.err")"
+  check "intake 모델: 인자 없으면 Fable 쉼이어도 opus · 알림 없음" "opus|" "${out}|${err}"
   printf '%s' "$(( $(date +%s) - 5 ))" >"${pause}"
-  check "intake 모델: 지난 시각이면 fable" "fable" "$(runModel)"
+  check "intake 모델: 지난 시각이면 fable" "fable" "$(runModel fable)"
   echo "garbage" >"${pause}"
-  check "intake 모델: 깨진 파일이면 fable" "fable" "$(runModel)"
+  check "intake 모델: 깨진 파일이면 fable" "fable" "$(runModel fable)"
   rm -f "${pause}"
 }
 
