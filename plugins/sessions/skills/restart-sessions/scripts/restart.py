@@ -20,6 +20,7 @@ usage: restart.py [--model ALIAS] [--dry-run] [--timeout SEC]
 - 기록: 닫기 전에 세션 ID · cwd · 실행 인자 · 넘길 환경 변수 · 자리를 상태 폴더의 plan.json 에 적는다 (도중에 끊겨도 손으로 다시 열 수 있게).
 - 실행: 계획을 출력한 뒤 새 프로세스 세션으로 떼어 낸 일꾼이 닫기·다시 열기를 한다 (부른 세션이 닫혀도 계속 돈다). 진행은 log 파일에.
 - 다시 열기: tmux 는 닫기 전에 pane 에 remain-on-exit 를 걸고 respawn-pane 으로 같은 pane 에 다시 띄운다.
+  window 에 붙여 둔 이름 (자동 이름이 꺼진 것) 은 다시 연 세션이 보인 뒤 되돌린다 — 세션을 띄운 셸 함수가 끝나며 자동 이름을 켜도 셸 이름 (zsh) 이 되지 않게.
   Herdr 는 claude 가 끝난 뒤 터미널에 남은 셸에 hc send 로 명령을 친다.
 - 모델 (--model): 고른 세션들의 다시 열 인자의 --model 값을 ALIAS 로 바꾼다 (없으면 붙인다). 주지 않으면 원래 인자 그대로.
 - 이어가기: 상태 폴더의 pause/<세션 이름>.md (멈춘 지점 기록, 이름이 없으면 세션 ID) 가 있는 세션만 그 기록을 이번 실행 폴더로 옮기고
@@ -35,6 +36,7 @@ usage: restart.py [--model ALIAS] [--dry-run] [--timeout SEC]
   일부만 열렸으면 그대로 두고, 다시 실행하면 이미 떠 있는 세션은 넘어간다.
   이름을 주지 않으면 닫아 둔 묶음 가운데 이미 다 떠 있는 것을 빼고 하나면 그것을, 여럿이면 목록만 찍고 멈춘다 (종료코드 4).
   같은 이름의 세션이 이 명령을 부른 세션이면 막지 않는다 — 일꾼이 부른 세션이 idle 이 되길 기다려 닫고 그 pane 에 그 세션을 연다.
+  그 window 의 주인 (메인 · 자기 window) 이면 새 window 로 열 때와 같이 window 이름을 세션 이름으로 붙인다.
 
 출력: 대상 목록과 상태 폴더 경로. 종료코드: 0 시작함 (또는 dry-run) · 1 대상 없음 · 2 인자 오류 ·
 3 멈춤 (닫아 둔 같은 이름 · Herdr 세션 · tmux 밖 · 대화 기록 없음 · 같은 이름이 떠 있음 · 일부만 열림 · 묶음 이름을 정하지 못함) ·
@@ -651,9 +653,12 @@ def restartTarget(target, planPath, plan):
     place = target["place"]
     shell = os.environ.get("SHELL", "/bin/zsh")
 
+    windowName = None
+
     if place["kind"] == "tmux":
         # claude 가 끝나며 pane 이 닫히지 않게 (claude 를 바로 실행한 pane) 잡아 두고 같은 pane 에 다시 띄운다
         run(["tmux", "set-option", "-p", "-t", place["pane"], "remain-on-exit", "on"])
+        windowName = readFixedWindowName(place["pane"])
 
     # 마지막 활동은 닫기 전에 읽는다 — 끝나며 대화 기록 파일에 쓰는 것이 있어도 낡은 기록으로 보지 않게
     lastActivity = readLastActivity(sessionId)
@@ -686,6 +691,9 @@ def restartTarget(target, planPath, plan):
         reopened = findReopened(sessionId, target["pid"])
 
         if reopened:
+            if windowName:
+                renameWindow(place["pane"], windowName)
+
             target["state"] = "reopened"
             target["newPid"] = reopened["pid"]
             target["newVersion"] = reopened.get("version")
@@ -699,6 +707,20 @@ def restartTarget(target, planPath, plan):
 def tmuxValue(pane, formatText):
     """tmux pane 의 값 하나 (#{window_id} 등). 못 읽으면 빈 문자열."""
     return run(["tmux", "display", "-p", "-t", pane, formatText]).stdout.strip()
+
+
+def readFixedWindowName(pane):
+    """pane 이 든 window 에 붙여 둔 이름 — 자동 이름 (automatic-rename) 이거나 pane 을 모르면 None."""
+    if not pane:
+        return None
+
+    return tmuxValue(pane, "#{?automatic-rename,,#{window_name}}") or None
+
+
+def renameWindow(pane, name):
+    """다시 띄운 pane 의 window 이름을 되돌린다. 세션을 띄운 셸 함수가 claude 가 끝난 뒤 자동 이름 (automatic-rename) 을 다시 켜면
+    window 이름이 claude 를 감싼 셸 이름 (zsh) 이 된다 — 그 함수가 끝난 뒤 (다시 연 세션이 보인 뒤) 에 부른다."""
+    run(["tmux", "rename-window", "-t", pane, name])
 
 
 def closeTarget(target, planPath, plan):
@@ -1281,8 +1303,11 @@ def openBundle(plan):
         seat = target["seat"]
         pane = None
         reason = "window · pane 을 만들지 못함"
+        windowName = None
 
         if target.get("caller"):
+            # 부른 세션의 window 를 그대로 쓴다 — window 주인이면 새 window 로 열 때 (-n) 와 같은 세션 이름을 붙인다
+            windowName = target["name"] if seat["kind"] != "pane" else readFixedWindowName(target["caller"].get("pane"))
             pane, reason = replaceCaller(target, command, plan["timeout"])
         elif seat["kind"] == "pane" and anchors.get(seat["owner"]):
             pane = openPaneBeside(anchors[seat["owner"]], target["cwd"], command)
@@ -1298,6 +1323,10 @@ def openBundle(plan):
 
         anchors[target["name"]] = pane
         target["state"] = "reopened" if waitForSession(target["sessionId"]) else "failed: 다시 연 세션이 보이지 않음"
+
+        if windowName:
+            renameWindow(pane, windowName)
+
         print(f"  {target['name']}: {target['state']} · {pane}")
 
     savePlan(bundlePath, {**(readBundle(bundlePath) or {}), "targets": targets})

@@ -586,6 +586,25 @@ with tempfile.TemporaryDirectory() as workDir:
           [restart.isAlive(callerPid), [(call[1], call[call.index("-t") + 1]) for call in opened],
            opened[0][-1].startswith("claude --resume sid-task-A -n task-A"), (restart.PARKED_ROOT / "task-A").exists()],
           [False, [("respawn-pane", "%60"), ("split-window", "%60")], True, False])
+    check("부른 세션 자리: 메인을 연 window 에 세션 이름을 다시 붙임 (세션을 띄운 셸 함수가 자동 이름을 켜도 zsh 가 되지 않게)",
+          [call[2:] for call in tmuxCommands("rename-window")], [["-t", "%60", "task-A"]])
+
+    # 같은 자리 다시 열기 — window 에 붙여 둔 이름은 다시 연 세션이 보인 뒤 되돌리고, 자동 이름이면 건드리지 않는다
+    nameFormat = "#{?automatic-rename,,#{window_name}}"
+    for pane, fixedName in (("%91", "task-R"), ("%92", "")):
+        tmuxCalls.clear()
+        fakeDisplay[(pane, nameFormat)] = fixedName
+        restartPid = startDetachedSleep()
+        restartTarget = parkTarget(restartPid, f"task-R{pane}", pane)
+        writeSessionFile(restartPid, restartTarget["name"], restartTarget["sessionId"], pane)
+        writeSessionFile(os.getpid(), restartTarget["name"], restartTarget["sessionId"], pane)
+        restartPlanPath = workRoot / f"restart{pane}" / "plan.json"
+        restartPlanPath.parent.mkdir()
+        restart.restartTarget(restartTarget, restartPlanPath, {"targets": [restartTarget]})
+        (restart.SESSIONS_DIR / f"{os.getpid()}.json").unlink()
+        check(f"같은 자리 다시 열기 ({'붙여 둔 이름' if fixedName else '자동 이름'}): window 이름",
+              [restartTarget["state"], [call[2:] for call in tmuxCommands("rename-window")]],
+              ["reopened", [["-t", pane, fixedName]] if fixedName else []])
 
     # 이름 없는 --reopen — 다 떠 있는 묶음은 후보에서 빼고, 하나면 열고 여럿이면 목록 · 종료코드 4
     parkBundle("task-P", ["task-P", "task-P-x"])
