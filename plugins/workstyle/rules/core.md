@@ -43,10 +43,11 @@
 - 맡긴 일의 결과는 직접 확인한다 (diff · 실행 결과). 작동을 증명하기 전에는 완료라고 하지 않는다.
 
 ### DeepSeek 모드 분기
-`~/.local/state/claude/use-deepseek` 스위치 파일이 있으면(`ds on`) 모델 분기를 아래로 바꾼다.
-- 깊은 사고(원인 분석 · 설계 검토 · 반박 검토 — 평소 Fable 자리): `agy -p '<프롬프트>'` 로 Gemini 4 Neon 에 맡긴다. `model: "fable"` 은 DeepSeek 이 모르는 모델이라 쓰지 않는다.
-- 사고가 필요한 조사 · 리뷰 서브에이전트: 기본값이 `deepseek-flash` 라 낮으니 `model: "opus"`(→ `deepseek-v4-pro[1m]`) 를 명시한다. 기계적 대량 반복 · 위치 탐색은 flash 그대로.
-- `fable off/on`(Fable 쉼 스위치)은 DeepSeek 모드에서 아무 효과 없다.
+`~/.local/state/claude/use-deepseek` 파일이 있으면(`ds on`) 위 모델 이름을 아래로 읽는다.
+- `fable` → `agy -p '<프롬프트>'` (Gemini 4 Neon) — DeepSeek 이 fable 을 모른다.
+- `opus` · `sonnet` · `haiku` → `deepseek.json` 이 매핑한다 (여기선 안 적음).
+- 서브에이전트 기본값(명시 안 함)은 `deepseek-flash` — 사고가 필요한 조사 · 리뷰는 `model: "opus"` 를 명시.
+- `fable off/on`(Fable 쉼 스위치) 무효.
 
 ## 계획 검증
 - 구조적 결정이 있거나 되돌리기 어려운 계획 (마이그레이션 · 삭제 · 외부로 나가는 작업) 은 사용자에게 내기 전에 독립 서브에이전트 (Agent 호출에 `model: "fable"`) 에게 반박하게 한다. 내 결론이 아니라 계획서와 원본 파일을 주고, 빠진 것 · 깨지는 것 · 더 단순한 대안을 찾게 한다. 지적을 반영한 뒤 낸다.
