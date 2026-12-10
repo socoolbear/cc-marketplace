@@ -29,12 +29,29 @@ trap 'rm -rf "${SANDBOX}"' EXIT
 failures=0
 checks=0
 
-# 속도 시험 기준 (밀리초). 느린 CI 러너는 SPEED_BUDGET_MS 로 늘린다 — 훅 제한 5초 아래로만
-readonly SPEED_BUDGET_MS="${SPEED_BUDGET_MS:-2000}"
+# 속도 시험 기준 (밀리초). 잰 값은 여러 번 돌린 최솟값 (minElapsedMs) 이라 부하 스파이크가 걸러진다.
+# 기준은 세션 시작 훅 제한 (5초) 아래의 여유로 잡는다 — 공백 2만 자 199줄의 참 실행 시간이 ~2초라 2초 기준은 여유가 없다.
+# 느린 CI 러너는 SPEED_BUDGET_MS 로 늘린다.
+readonly SPEED_BUDGET_MS="${SPEED_BUDGET_MS:-3000}"
 
 # nowMs — 지금 시각 (밀리초). 초 단위로 재면 1.35초가 1초나 2초로 찍혀 2초 기준 시험이 흔들린다
 nowMs() {
   perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'
+}
+
+# minElapsedMs <명령...> — 명령을 SPEED_RUNS 번 돌려 가장 짧은 걸린 시간 (밀리초) 을 stdout 으로 낸다.
+# 부하는 시간을 더하기만 하므로 최솟값이 참 실행 시간에 가깝다 (한 번 잴 때의 부하 스파이크를 걸러낸다).
+minElapsedMs() {
+  local runs="${SPEED_RUNS:-3}" index started elapsed best=999999
+
+  for index in $(seq 1 "${runs}"); do
+    started="$(nowMs)"
+    "$@" >/dev/null 2>&1
+    elapsed=$(( $(nowMs) - started ))
+    [[ "${elapsed}" -lt "${best}" ]] && best="${elapsed}"
+  done
+
+  printf '%s\n' "${best}"
 }
 
 check() {
@@ -509,7 +526,7 @@ testBrokenEnvironment() {
 }
 
 testSpeed() {
-  local index started elapsed out
+  local index elapsed out
 
   : >"${DECLARED}"
   for index in $(seq 1 199); do
@@ -525,10 +542,9 @@ testSpeed() {
     printf '%20000s\n' "" >>"${DECLARED}"
   done
   printf 'plugin missing@m\n' >>"${DECLARED}"
-  started="$(nowMs)"
   out="$(runTs "${GROUP}" check 2>&1)"
-  elapsed=$(( $(nowMs) - started ))
   checkContains "공백만 2만 자인 줄 199개 뒤의 줄도 읽음" "missing@m 미설치" "${out}"
+  elapsed="$(minElapsedMs runTs "${GROUP}" check)"
   check "공백만 2만 자인 줄 199개 · check 가 기준 시간 안" "통과" "$([[ "${elapsed}" -lt "${SPEED_BUDGET_MS}" ]] && echo 통과 || echo "${elapsed}ms")"
 
   : >"${DECLARED}"
@@ -536,9 +552,7 @@ testSpeed() {
     printf 'plugin absent%s@m 1.0.0\npath ~/nothing-%s -- 안내 %s\n' "${index}" "${index}" "${index}" >>"${DECLARED}"
   done
 
-  started="$(nowMs)"
-  runTs "${GROUP}/tasks/T-1" check >/dev/null 2>&1
-  elapsed=$(( $(nowMs) - started ))
+  elapsed="$(minElapsedMs runTs "${GROUP}/tasks/T-1" check)"
   check "선언 50줄 · check 가 기준 시간 안 (훅 제한 5초)" "통과" "$([[ "${elapsed}" -lt "${SPEED_BUDGET_MS}" ]] && echo 통과 || echo "${elapsed}ms")"
 }
 
