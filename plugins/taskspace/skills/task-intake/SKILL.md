@@ -5,9 +5,10 @@ description: 오류 메시지·알림 원문, Slack 링크, Notion 블록 링크
 
 # task-intake — 원문·링크를 맡을 태스크와 세션으로 보내기
 
-스크립트 경로 — 아래 명령의 스크립트 이름 자리 (`find-task.sh` · `session-model.sh` · `taskspace.sh`) 에는 이 **절대 경로를 그대로 적어** 실행한다. 스크립트 경로를 변수에 담아 실행하지 않는다 (`TS=…; $TS …` 꼴은 안전 훅에 막힌다).
+스크립트 경로 — 아래 명령의 스크립트 이름 자리 (`find-task.sh` · `session-model.sh` · `close-intake-window.sh` · `taskspace.sh`) 에는 이 **절대 경로를 그대로 적어** 실행한다. 스크립트 경로를 변수에 담아 실행하지 않는다 (`TS=…; $TS …` 꼴은 안전 훅에 막힌다).
 - `find-task.sh`: `${CLAUDE_PLUGIN_ROOT}/skills/task-intake/scripts/find-task.sh` — 읽기 전용 후보 검색
 - `session-model.sh`: `${CLAUDE_PLUGIN_ROOT}/skills/task-intake/scripts/session-model.sh` — 태스크 세션을 띄울 모델 (기본 `opus`, 인자 `fable` 이면 `fable` — Fable 쉼이면 `opus`)
+- `close-intake-window.sh`: `${CLAUDE_PLUGIN_ROOT}/skills/task-intake/scripts/close-intake-window.sh` — 인테이크를 부른 창을 전달 뒤 닫는다 (첫 요청만 받은 세션 · pane 하나일 때만)
 - `taskspace.sh`: `${CLAUDE_PLUGIN_ROOT}/skills/taskspace/scripts/taskspace.sh` — 같은 플러그인의 `taskspace` 스킬 스크립트. 태스크 생성·재개 규칙은 그 스킬의 4절·5-1절을 따른다
 
 워크스페이스 루트는 `taskspace.sh root` 로 정한다 (`TASKSPACE_ROOT` > cwd 상위 탐색). 찾지 못하면 멈추고 루트를 묻는다 — 이 스킬은 워크스페이스를 만들지 않는다.
@@ -151,11 +152,18 @@ window 는 있는데 `ListAgents` 에 없으면 그 window 의 Claude 가 끝난
 - 첫 지시는 짧게 쓴다. 긴 원문은 notes.md 에 두고 가리킨다 — 예: `progress.md 와 notes.md 의 이슈 개요를 읽고 원인 조사부터 시작해 주세요` (기존 태스크면 `progress.md (있으면) 와 notes.md 의 이슈 개요 · 끝의 2026-11-12 14:05 수신 항목을 읽고 …`). 원문 링크가 있으면 "원인 분석 전에 원문 (Jira 면 상위·연관 이슈까지) 을 직접 다시 읽어 주세요. notes.md 요약은 출발점일 뿐입니다" 를 붙인다 — 요약만 믿고 상위 이슈를 놓치는 일을 막는다. 첨부가 있으면 "notes.md 의 첨부 목록도 하나씩 열어 확인해 주세요. 파일이 없으면 (첨부는 장비 사이에 공유되지 않습니다) 원문에서 다시 받아 주세요" 를 붙인다 (살아 있는 세션에 `SendMessage` 로 보낼 때도 같다). 첫 지시에 `*` 같은 glob 을 넣지 않는다 — 전달 중 빠질 수 있다. 브랜치명이 필요하면 전체를 적는다.
 - 띄운 뒤 몇 초 지나 `ListAgents` 로 `task-<ID>` 가 보이는지 확인한다. 안 보이면 그 window 를 `command tmux capture-pane -p -t <세션>:task-<ID>` 로 보고 원인을 보고한다.
 
+**인테이크 창 정리:** 이 스킬을 부른 창 (tmux window) 은 아래를 모두 마친 뒤 **마지막 도구 호출**로 `close-intake-window.sh` 를 불러 닫는다.
+- 부르는 때: 전달을 마치고 (새 window 를 띄워 살아 있는 것 확인, 또는 살아 있는 기존 세션에 `SendMessage` 전송) 기록·커밋까지 끝난 뒤. 스크립트가 기본 20초 뒤 창을 닫아 그 사이 보고가 화면에 남는다.
+- 부르지 않는 때: 사용자가 이 창을 닫지 말라고 했으면 부르지 않는다 (`--keep`).
+- 스크립트는 이 창의 pane 이 하나이고 이 세션에 앞선 요청이 없을 때만 닫는다 — 하나라도 못 채우면 닫지 않고 이유를 한 줄로 낸다 (앞선 작업이 있는 메인·하위·이어받은 세션은 그대로 둔다).
+- 출력 한 줄 (`인테이크 창은 N초 뒤 닫힙니다` / `인테이크 창은 그대로 둡니다 — 이유`) 을 7절 보고에 붙인다.
+
 ## 7. 보고
 
 - 태스크: ID · 제목 · 기존인지 새것인지 (새것이면 브랜치, 재발이면 관련 archive ID)
 - 판정 근거: 어느 단서가 어느 notes 줄과 맞았는지 한 줄
 - 세션: 기존 세션에 전달 / 새 window 로 띄움 / 띄우지 못함 (이유)
+- 인테이크 창: 닫힘 예약 (<N>초) / 그대로 둠 (<이유>)
 - 전달한 내용 요약과 notes.md 에 기록한 위치
 - 워크스페이스 repo 에 커밋·push 한 내용 (새 태스크의 notes.md · progress.md, 새로 쓴 `.statusline-link`, INDEX.md)
 

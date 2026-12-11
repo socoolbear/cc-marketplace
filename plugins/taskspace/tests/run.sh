@@ -1482,6 +1482,132 @@ testIntakeModel() {
   rm -f "${pause}"
 }
 
+# 인테이크 창 닫기 — 가짜 tmux (run-shell 기록) · 가짜 설정 폴더 · JSONL 로 안전 조건을 본다. 실제 tmux · ~/.claude 는 건드리지 않는다
+testIntakeCloseWindow() {
+  local script="${PLUGIN_ROOT}/skills/task-intake/scripts/close-intake-window.sh"
+  local dir="${SANDBOX}/close"
+  local config="${dir}/config" log="${dir}/tmux.log"
+  local out rc
+  local TEST_TMUX TEST_PANE TEST_SESSION TEST_PANES TEST_WINDOW TEST_KEEP
+
+  mkdir -p "${dir}/bin" "${dir}/home" "${config}/projects/enc"
+
+  # 가짜 tmux — display 는 창 정보를 답하고, run-shell 은 호출 문자열을 로그 파일에 기록한다
+  cat >"${dir}/bin/tmux" <<'EOF'
+#!/bin/bash
+case "$1" in
+  display)
+    case "$5" in
+      '#{window_panes}') printf '%s\n' "${FAKE_TMUX_PANES:-1}" ;;
+      '#{window_id}') printf '%s\n' "${FAKE_TMUX_WINDOW:-@1}" ;;
+      *) printf '0\n' ;;
+    esac
+    ;;
+  run-shell) printf '%s\n' "$*" >>"${FAKE_TMUX_LOG}" ;;
+  *) exit 1 ;;
+esac
+exit 0
+EOF
+  chmod +x "${dir}/bin/tmux"
+
+  # runClose — 격리한 환경에서 스크립트를 돌린다. tmux 환경은 TEST_* 로 정한다
+  runClose() {
+    rm -f "${log}"
+    env -u TMUX -u TMUX_PANE -u CLAUDE_CODE_SESSION_ID -u TASKSPACE_KEEP_INTAKE_WINDOW -u TMUX_PROGRAM \
+      HOME="${dir}/home" CLAUDE_CONFIG_DIR="${config}" \
+      PATH="${FAKE_BIN}:${JQ_DIR}:/usr/bin:/bin" \
+      TMUX="${TEST_TMUX}" TMUX_PANE="${TEST_PANE}" CLAUDE_CODE_SESSION_ID="${TEST_SESSION}" \
+      TMUX_PROGRAM="${dir}/bin/tmux" FAKE_TMUX_LOG="${log}" \
+      FAKE_TMUX_PANES="${TEST_PANES}" FAKE_TMUX_WINDOW="${TEST_WINDOW}" \
+      TASKSPACE_KEEP_INTAKE_WINDOW="${TEST_KEEP}" \
+      /bin/bash "${script}" "$@" 2>"${dir}/close.err"
+  }
+
+  # writeTranscript — stdin 을 이 세션 (S-1) 의 transcript 로 쓴다
+  writeTranscript() {
+    mkdir -p "${config}/projects/enc"
+    cat >"${config}/projects/enc/S-1.jsonl"
+  }
+
+  TEST_TMUX="/tmp/tmux-500/default"
+  TEST_PANE="%1"
+  TEST_SESSION="S-1"
+  TEST_PANES="1"
+  TEST_WINDOW="@1"
+  TEST_KEEP=""
+
+  # 신선한 세션 — 실제 요청 1개에 tool_result · isMeta · 빈 text 가 섞여도 1개로 센다
+  writeTranscript <<'EOF'
+{"type":"user","message":{"role":"user","content":"이 오류 처리해줘"}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"확인하겠습니다"}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}
+{"type":"user","isMeta":true,"message":{"content":"메타"}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":""}]}}
+EOF
+  out="$(runClose)"; rc=$?
+  check "intake 창: 첫 요청이면 닫기 예약" "인테이크 창은 20초 뒤 닫힙니다" "${out}"
+  check "intake 창: 첫 요청이면 종료코드 0" "0" "${rc}"
+  checkContains "intake 창: run-shell 에 kill-window 를 넣음" "kill-window -t '@1'" "$(cat "${log}" 2>/dev/null)"
+  checkContains "intake 창: 기본 20초 지연" "sleep 20" "$(cat "${log}" 2>/dev/null)"
+
+  # 앞선 요청 2개 — 이번이 첫 요청이 아니므로 그대로 둔다
+  writeTranscript <<'EOF'
+{"type":"user","message":{"role":"user","content":"첫 요청"}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"둘째 요청"}]}}
+EOF
+  out="$(runClose)"; rc=$?
+  checkContains "intake 창: 앞선 요청 2개면 그대로" "그대로" "${out}"
+  check "intake 창: 앞선 요청 2개면 종료코드 0" "0" "${rc}"
+  check "intake 창: 앞선 요청 2개면 예약 없음" "" "$(cat "${log}" 2>/dev/null)"
+
+  # pane 2개 — 다른 작업을 함께 닫지 않는다
+  TEST_PANES="2"
+  writeTranscript <<'EOF'
+{"type":"user","message":{"role":"user","content":"이 오류 처리해줘"}}
+EOF
+  out="$(runClose)"
+  checkContains "intake 창: pane 이 둘이면 그대로" "그대로" "${out}"
+  check "intake 창: pane 이 둘이면 예약 없음" "" "$(cat "${log}" 2>/dev/null)"
+  TEST_PANES="1"
+
+  # --keep · 환경변수 — 즉시 건너뜀
+  writeTranscript <<'EOF'
+{"type":"user","message":{"role":"user","content":"이 오류 처리해줘"}}
+EOF
+  out="$(runClose --keep)"
+  checkContains "intake 창: --keep 이면 그대로" "그대로" "${out}"
+  check "intake 창: --keep 이면 예약 없음" "" "$(cat "${log}" 2>/dev/null)"
+  TEST_KEEP="1"
+  out="$(runClose)"
+  checkContains "intake 창: TASKSPACE_KEEP_INTAKE_WINDOW=1 이면 그대로" "그대로" "${out}"
+  check "intake 창: 환경변수로 건너뛰면 예약 없음" "" "$(cat "${log}" 2>/dev/null)"
+  TEST_KEEP=""
+
+  # --delay 5
+  out="$(runClose --delay 5)"
+  check "intake 창: --delay 5 면 5초" "인테이크 창은 5초 뒤 닫힙니다" "${out}"
+  checkContains "intake 창: --delay 5 를 예약에 넣음" "sleep 5" "$(cat "${log}" 2>/dev/null)"
+
+  # tmux 밖
+  TEST_TMUX=""
+  TEST_PANE=""
+  out="$(runClose)"
+  checkContains "intake 창: tmux 밖이면 그대로" "그대로" "${out}"
+  check "intake 창: tmux 밖이면 예약 없음" "" "$(cat "${log}" 2>/dev/null)"
+  TEST_TMUX="/tmp/tmux-500/default"
+  TEST_PANE="%1"
+
+  # 0개 — isMeta · tool_result 만 · 빈 text 는 세지 않는다 (셌다면 2개 이상이라 건너뛰었을 것)
+  writeTranscript <<'EOF'
+{"type":"user","isMeta":true,"message":{"content":"메타"}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}
+{"type":"user","message":{"content":[{"type":"text","text":""}]}}
+EOF
+  out="$(runClose)"
+  checkContains "intake 창: isMeta · tool_result · 빈 text 는 세지 않음" "닫힙니다" "${out}"
+  checkContains "intake 창: 그 경우에도 예약함" "kill-window" "$(cat "${log}" 2>/dev/null)"
+}
+
 testCombined
 testSkip
 testLocations
@@ -1499,6 +1625,7 @@ testDocsRemoteMerge
 testDocsRemoteMergeGroups
 testStatuslineLink
 testIntakeModel
+testIntakeCloseWindow
 hoGitConfig
 testHandoffRoundTrip
 testHandoffSameMachine
