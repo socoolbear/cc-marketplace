@@ -23,6 +23,8 @@ usage: restart.py [--model ALIAS] [--dry-run] [--timeout SEC]
   window 에 붙여 둔 이름 (자동 이름이 꺼진 것) 은 다시 연 세션이 보인 뒤 되돌린다 — 세션을 띄운 셸 함수가 끝나며 자동 이름을 켜도 셸 이름 (zsh) 이 되지 않게.
   Herdr 는 claude 가 끝난 뒤 터미널에 남은 셸에 hc send 로 명령을 친다.
 - 모델 (--model): 고른 세션들의 다시 열 인자의 --model 값을 ALIAS 로 바꾼다 (없으면 붙인다). 주지 않으면 원래 인자 그대로.
+- DeepSeek 모드: 다시 열 인자의 deepseek.json --settings (래퍼가 붙인 것) 를 빼고 지금 스위치 (use-deepseek · CLAUDE_USE_DEEPSEEK) 가
+  켜져 있을 때만 다시 붙인다. 래퍼가 합친 임시 파일은 deepseek 키를 뺀 사본으로 바꾸고, 꺼져 있으면 --model deepseek-* 는 opus 로.
 - 이어가기: 상태 폴더의 pause/<세션 이름>.md (멈춘 지점 기록, 이름이 없으면 세션 ID) 가 있는 세션만 그 기록을 이번 실행 폴더로 옮기고
   기록 경로를 담은 이어가기 지시 (references/resume-prompt.txt) 를 첫 프롬프트로 넘긴다. 기록이 없는 세션은 프롬프트 없이 연다.
   기록을 쓴 뒤에도 세션이 일했으면 (대화 기록 파일이 기록보다 STALE_RECORD_SECONDS 넘게 뒤에 고쳐짐) 낡은 기록으로 보고
@@ -119,6 +121,15 @@ NOT_CARRIED_ENV = {
 # 접두사와 상관없이 넘기는 환경 변수 — child-session spawn.sh 가 자식에 넘기는 세션 링크와 세션 구조 (깊이 · 조율 여부 · 메인 이름).
 # respawn-pane 은 띄울 때 준 값을 물려주지 않는다 — 세션 구조가 빠지면 다시 연 조율 하위 세션이 하위 세션을 띄우지 못한다
 CARRIED_ENV_NAMES = {"STATUSLINE_LINK_URL", "CHILD_SESSION_DEPTH", "CHILD_SESSION_COORDINATOR", "CHILD_SESSION_MAIN"}
+# DeepSeek 모드 (dotfiles 의 claude 래퍼 · ds 스위치) — 스위치 파일이 있으면 래퍼가 deepseek.json 을 --settings 로 붙여 띄운다.
+# 띄운 뒤의 실행 인자에는 그 --settings 가 남으므로, 다시 열 때는 그 인자를 빼고 지금 스위치가 켜져 있을 때만 다시 붙인다
+DEEPSEEK_SWITCH_FILE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "claude" / "use-deepseek"
+DEEPSEEK_SETTINGS = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "claude" / "deepseek.json"
+# 래퍼가 호출자의 --settings 와 deepseek.json 을 합쳐 TMPDIR 에 만드는 파일의 이름 앞부분 (하루 지나면 래퍼가 지운다)
+DEEPSEEK_MERGED_PREFIX = "claude-deepseek-settings."
+# 합친 파일에서 deepseek.json 의 키를 뺀 설정 (<세션 ID>.json) — 호출자가 준 다른 설정 (플러그인 켜기 등) 을 살린다
+DEEPSEEK_STRIPPED_DIR = STATE_ROOT / "settings-without-deepseek"
+DEEPSEEK_FALLBACK_MODEL = "opus"
 # 아직 닫지 않은 대상의 상태
 OPEN_STATES = ("pending", "waiting")
 # 자리 종류 (닫아 둘 때 적고 다시 열 때 그대로 만든다)
@@ -574,6 +585,8 @@ def collectSessions(args, installedVersion, ownPid):
             targets[-1]["staleRecord"] = targets[-1]["pauseRecord"]
             targets[-1]["pauseRecord"] = None
 
+        applyDeepseekSwitch(targets[-1], info["sessionId"])
+
         if args.model:
             applyModel(targets[-1], args.model)
 
@@ -599,12 +612,12 @@ def savePlan(planPath, plan):
 def describe(target):
     place = target["place"]
     where = f"tmux {place['pane']}" if place["kind"] == "tmux" else f"herdr {place['terminal']}"
-    modelMark = f" · {target['modelChange']}" if target.get("modelChange") else ""
+    changeMark = describeChanges(target)
     selfMark = " (이 명령을 부른 세션 — 맨 마지막)" if target["self"] else ""
     status = readStatus(target)
     waitMark = f" · 지금 {status} — {WAIT_REASONS.get(status, '상태가 idle 이 되길')} 기다린 뒤 닫음" if status != "idle" and not target["self"] else ""
 
-    return f"{target['name']} · {target['version']} · {where} · {target['sessionId']}{modelMark}{selfMark}{waitMark}"
+    return f"{target['name']} · {target['version']} · {where} · {target['sessionId']}{changeMark}{selfMark}{waitMark}"
 
 
 def describeRecord(target):
@@ -933,6 +946,139 @@ def applyModel(target, model):
     target["modelChange"] = f"모델 {before or '(실행 인자에 없음 — 저장된 모델)'} → {model}"
 
 
+def usesDeepseek(env):
+    """다시 열 세션이 DeepSeek 으로 붙을지 — 래퍼와 같은 규칙: 넘길 환경 변수 CLAUDE_USE_DEEPSEEK 가 1 · 0 이면 그 값, 아니면 스위치 파일."""
+    override = env.get("CLAUDE_USE_DEEPSEEK")
+
+    if override in ("0", "1"):
+        return override == "1" and DEEPSEEK_SETTINGS.is_file()
+
+    return DEEPSEEK_SWITCH_FILE.is_file() and DEEPSEEK_SETTINGS.is_file()
+
+
+def isMergedDeepseekSettings(value):
+    return Path(value).name.startswith(DEEPSEEK_MERGED_PREFIX)
+
+
+def isDeepseekSettings(value):
+    """--settings 값이 deepseek.json 이거나 래퍼가 그것과 합친 파일인지 (인라인 JSON 은 아님)."""
+    if value.startswith("{"):
+        return False
+
+    return os.path.realpath(value) == os.path.realpath(DEEPSEEK_SETTINGS) or isMergedDeepseekSettings(value)
+
+
+def removeKeys(settings, removed):
+    """settings 에서 removed 에 있는 키를 뺀다 — 둘 다 객체인 키는 안으로 들어가 빼고, 남은 것이 없으면 키째 뺀다."""
+    kept = {}
+
+    for key, value in settings.items():
+        if key not in removed:
+            kept[key] = value
+            continue
+
+        if not isinstance(value, dict) or not isinstance(removed[key], dict):
+            continue
+
+        inner = removeKeys(value, removed[key])
+
+        if inner:
+            kept[key] = inner
+
+    return kept
+
+
+def readJson(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def writeSettingsWithoutDeepseek(mergedPath, sessionId):
+    """래퍼가 합친 설정에서 deepseek.json 의 키를 뺀 파일을 쓰고 경로를 돌려준다. 읽지 못하거나 남는 것이 없으면 None.
+    deepseek.json 이 덮어쓴 호출자 값 (같은 키) 은 되살리지 못한다."""
+    merged = readJson(mergedPath)
+    deepseek = readJson(DEEPSEEK_SETTINGS)
+
+    if not isinstance(merged, dict) or not isinstance(deepseek, dict):
+        return None
+
+    kept = removeKeys(merged, deepseek)
+
+    if not kept:
+        return None
+
+    path = DEEPSEEK_STRIPPED_DIR / f"{sessionId}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(kept, ensure_ascii=False, indent=2))
+    path.chmod(0o600)
+
+    return str(path)
+
+
+def replaceSettings(resumeArgs, convert):
+    """다시 열 인자의 --settings 값 (--settings 값 · --settings=값 꼴) 을 convert(값) 으로 바꾼다. None 이면 그 인자를 뺀다."""
+    replaced = []
+    index = 0
+
+    while index < len(resumeArgs):
+        token = resumeArgs[index]
+        index += 1
+
+        if token == "--settings" and index < len(resumeArgs):
+            value = convert(resumeArgs[index])
+            index += 1
+            replaced += ["--settings", value] if value else []
+            continue
+
+        if token.startswith("--settings="):
+            value = convert(token.split("=", 1)[1])
+            replaced += [f"--settings={value}"] if value else []
+            continue
+
+        replaced.append(token)
+
+    return replaced
+
+
+def applyDeepseekSwitch(target, sessionId):
+    """다시 열 인자의 DeepSeek 설정을 지금 스위치에 맞춘다 — 띄울 때 래퍼가 붙인 --settings 를 빼고 (합친 파일은 deepseek 키를 뺀 사본으로),
+    켜져 있으면 deepseek.json 을 다시 붙인다. 꺼져 있으면 DeepSeek 전용 모델 (--model deepseek-*) 도 opus 로 바꾼다. 바뀐 것은 대상 목록에 보일 구절로 적는다."""
+    stripped = []
+
+    def stripDeepseek(value):
+        if not isDeepseekSettings(value):
+            return value
+
+        stripped.append(value)
+
+        return writeSettingsWithoutDeepseek(value, sessionId) if isMergedDeepseekSettings(value) else None
+
+    resumeArgs = replaceSettings(target["resumeArgs"], stripDeepseek)
+    hadDeepseek = bool(stripped)
+
+    if usesDeepseek(target["env"]):
+        target["resumeArgs"] = ["--settings", str(DEEPSEEK_SETTINGS)] + resumeArgs
+        target["deepseekChange"] = None if hadDeepseek else "DeepSeek 설정 붙임 (스위치 켜짐)"
+        return
+
+    changes = ["DeepSeek 설정 뺌 (스위치 꺼짐)"] if hadDeepseek else []
+    model = readModel(resumeArgs)
+
+    if model and model.startswith("deepseek"):
+        resumeArgs = replaceModel(resumeArgs, DEEPSEEK_FALLBACK_MODEL)
+        changes.append(f"모델 {model} → {DEEPSEEK_FALLBACK_MODEL}")
+
+    target["resumeArgs"] = resumeArgs
+    target["deepseekChange"] = " · ".join(changes) or None
+
+
+def describeChanges(target):
+    """대상 목록에 붙일 다시 열 인자 변화 (DeepSeek 스위치 · --model)."""
+    return "".join(f" · {target[key]}" for key in ("deepseekChange", "modelChange") if target.get(key))
+
+
 def findParkedRecord(target, bundleDir):
     record = bundleDir / "pause" / f"{target['recordName']}.md"
 
@@ -1231,6 +1377,10 @@ def reopenBundle(name, dryRun, model=None, ownPid=None, timeout=3600):
 
     targets = sorted(bundle["targets"], key=lambda target: (countAncestors(target, bundle["targets"]), target["name"]))
 
+    # 닫아 둔 사이에 스위치가 바뀌었을 수 있다 — 여는 때의 스위치로 다시 맞춘다
+    for target in targets:
+        applyDeepseekSwitch(target, target["sessionId"])
+
     if model:
         for target in targets:
             applyModel(target, model)
@@ -1253,8 +1403,8 @@ def reopenBundle(name, dryRun, model=None, ownPid=None, timeout=3600):
 
         for order, target in enumerate(targets, 1):
             target["pauseRecord"] = findParkedRecord(target, bundleDir)
-            modelMark = f" · {target['modelChange']}" if target.get("modelChange") and not target["alreadyOpen"] else ""
-            print(f"  {order}. {target['name']} · {describeSeat(target['seat'])} · {describeReopenState(target)}{modelMark}")
+            changeMark = describeChanges(target) if not target["alreadyOpen"] else ""
+            print(f"  {order}. {target['name']} · {describeSeat(target['seat'])} · {describeReopenState(target)}{changeMark}")
 
             if not target["alreadyOpen"]:
                 print(f"    {buildCommand(target, target['sessionId'], note)}")

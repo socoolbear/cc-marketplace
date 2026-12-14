@@ -110,6 +110,93 @@ for modelSample in modelSamples:
 check("--model: 대상 목록에 보일 구절",
       [modelSample["modelChange"] for modelSample in modelSamples],
       ["모델 fable → opus", "모델 (실행 인자에 없음 — 저장된 모델) → opus", "모델 opus 그대로"])
+
+
+def deepseekTarget(resumeArgs, env=None):
+    return {"env": env or {}, "resumeArgs": resumeArgs}
+
+
+# DeepSeek 스위치 — 띄울 때 래퍼가 붙인 --settings 를 빼고 지금 스위치가 켜져 있을 때만 다시 붙인다
+with tempfile.TemporaryDirectory() as workDir:
+    workRoot = Path(workDir)
+    restart.DEEPSEEK_SWITCH_FILE = workRoot / "use-deepseek"
+    restart.DEEPSEEK_SETTINGS = workRoot / "deepseek.json"
+    restart.DEEPSEEK_STRIPPED_DIR = workRoot / "stripped"
+    restart.DEEPSEEK_SETTINGS.write_text(json.dumps({
+        "model": "deepseek-flash", "apiKeyHelper": "helper",
+        "env": {"ANTHROPIC_BASE_URL": "https://example.com/anthropic", "ANTHROPIC_MODEL": "deepseek-flash"}}))
+    deepseekPath = str(restart.DEEPSEEK_SETTINGS)
+    machinePath = str(workRoot / "machine.json")
+
+    offSample = deepseekTarget(["--model", "opus", "-n", "t", "--dangerously-skip-permissions", "--settings", deepseekPath,
+                                "--settings", machinePath])
+    restart.applyDeepseekSwitch(offSample, "sid")
+    check("꺼짐: deepseek.json --settings 만 빼고 다른 --settings 는 남김",
+          [offSample["resumeArgs"], offSample["deepseekChange"]],
+          [["--model", "opus", "-n", "t", "--dangerously-skip-permissions", "--settings", machinePath],
+           "DeepSeek 설정 뺌 (스위치 꺼짐)"])
+
+    offEqualsSample = deepseekTarget([f"--settings={deepseekPath}", "--model", "deepseek-flash[1m]", "-n", "t"])
+    restart.applyDeepseekSwitch(offEqualsSample, "sid")
+    check("꺼짐: --settings= 꼴도 빼고 DeepSeek 전용 모델은 opus 로",
+          [offEqualsSample["resumeArgs"], offEqualsSample["deepseekChange"]],
+          [["--model", "opus", "-n", "t"], "DeepSeek 설정 뺌 (스위치 꺼짐) · 모델 deepseek-flash[1m] → opus"])
+
+    plainSample = deepseekTarget(["--model", "opus", "-n", "t"])
+    restart.applyDeepseekSwitch(plainSample, "sid")
+    check("꺼짐: DeepSeek 인자가 없으면 그대로",
+          [plainSample["resumeArgs"], plainSample["deepseekChange"]], [["--model", "opus", "-n", "t"], None])
+
+    mergedPath = workRoot / "claude-deepseek-settings.AbC123"
+    mergedPath.write_text(json.dumps({
+        "enabledPlugins": {"p@m": True}, "model": "deepseek-flash", "apiKeyHelper": "helper",
+        "env": {"ANTHROPIC_BASE_URL": "https://example.com/anthropic", "ANTHROPIC_MODEL": "deepseek-flash", "OWN": "1"}}))
+    mergedSample = deepseekTarget(["-n", "t", "--settings", str(mergedPath)])
+    restart.applyDeepseekSwitch(mergedSample, "sid-merged")
+    strippedPath = restart.DEEPSEEK_STRIPPED_DIR / "sid-merged.json"
+    check("꺼짐: 래퍼가 합친 파일은 deepseek 키를 뺀 사본으로 바꿈 (호출자 설정은 살림)",
+          [mergedSample["resumeArgs"], json.loads(strippedPath.read_text()), oct(strippedPath.stat().st_mode & 0o777)],
+          [["-n", "t", "--settings", str(strippedPath)], {"enabledPlugins": {"p@m": True}, "env": {"OWN": "1"}}, "0o600"])
+
+    goneSample = deepseekTarget(["-n", "t", "--settings", str(workRoot / "claude-deepseek-settings.gone")])
+    restart.applyDeepseekSwitch(goneSample, "sid-gone")
+    check("꺼짐: 합친 파일이 지워졌으면 그 --settings 를 뺌",
+          goneSample["resumeArgs"], ["-n", "t"])
+
+    restart.DEEPSEEK_SWITCH_FILE.touch()
+    onSample = deepseekTarget(["--model", "opus", "-n", "t", "--settings", machinePath])
+    restart.applyDeepseekSwitch(onSample, "sid")
+    check("켜짐: 없으면 deepseek.json 을 앞에 붙이고 다른 --settings 는 남김",
+          [onSample["resumeArgs"], onSample["deepseekChange"]],
+          [["--settings", deepseekPath, "--model", "opus", "-n", "t", "--settings", machinePath],
+           "DeepSeek 설정 붙임 (스위치 켜짐)"])
+
+    onAgainSample = deepseekTarget(["-n", "t", "--settings", deepseekPath])
+    restart.applyDeepseekSwitch(onAgainSample, "sid")
+    restart.applyDeepseekSwitch(onAgainSample, "sid")
+    check("켜짐: 이미 있으면 하나만 (닫아 둘 때 · 다시 열 때 두 번 맞춰도)",
+          [onAgainSample["resumeArgs"], onAgainSample["deepseekChange"]], [["--settings", deepseekPath, "-n", "t"], None])
+
+    envOffSample = deepseekTarget(["-n", "t", "--settings", deepseekPath], {"CLAUDE_USE_DEEPSEEK": "0"})
+    restart.applyDeepseekSwitch(envOffSample, "sid")
+    check("넘길 환경 변수 CLAUDE_USE_DEEPSEEK=0 은 켜진 스위치보다 앞섬 (래퍼와 같은 규칙)",
+          envOffSample["resumeArgs"], ["-n", "t"])
+
+    restart.DEEPSEEK_SWITCH_FILE.unlink()
+    envOnSample = deepseekTarget(["-n", "t"], {"CLAUDE_USE_DEEPSEEK": "1"})
+    restart.applyDeepseekSwitch(envOnSample, "sid")
+    check("넘길 환경 변수 CLAUDE_USE_DEEPSEEK=1 은 꺼진 스위치보다 앞섬",
+          envOnSample["resumeArgs"], ["--settings", deepseekPath, "-n", "t"])
+
+    restart.DEEPSEEK_SETTINGS.unlink()
+    noSettingsSample = deepseekTarget(["-n", "t"], {"CLAUDE_USE_DEEPSEEK": "1"})
+    restart.applyDeepseekSwitch(noSettingsSample, "sid")
+    check("deepseek.json 이 없으면 켜져 있어도 붙이지 않음 (래퍼도 원래 Claude 로 띄움)",
+          noSettingsSample["resumeArgs"], ["-n", "t"])
+
+check("대상 목록에 보일 변화 구절은 DeepSeek · 모델 순",
+      restart.describeChanges({"deepseekChange": "DeepSeek 설정 뺌 (스위치 꺼짐)", "modelChange": "모델 fable → opus"}),
+      " · DeepSeek 설정 뺌 (스위치 꺼짐) · 모델 fable → opus")
 check("다시 열 명령은 셸 인용",
       restart.buildCommand({"env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}, "resumeArgs": ["-n", "a b"]}, "sid"),
       "env CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 claude --resume sid -n 'a b'")
