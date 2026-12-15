@@ -81,7 +81,7 @@ python3 <설치본>/bin/decide-report [~/code/워크스페이스 …] [--weeks 8
 
 | 파일 (`skills/design-build/`) | 하는 일 |
 |---|---|
-| `SKILL.md` | 시작 확인, 조각마다 하는 여섯 단계, 올리는 기준, 돌려줄 다섯 가지, 작은 수정, 맡기는 순서 |
+| `SKILL.md` | 시작 확인, 조각마다 하는 일곱 단계, 올리는 기준, 돌려줄 다섯 가지, 작은 수정, 맡기는 순서 |
 | `references/build-brief.md` | 구현을 맡기는 글의 틀 |
 | `references/repo-notes.md` | 그 앱의 사실 (띄우는 법 · 부품 기본값 · 토큰 · 시험 대상) 을 저장소 지침에 두는 절의 틀 |
 
