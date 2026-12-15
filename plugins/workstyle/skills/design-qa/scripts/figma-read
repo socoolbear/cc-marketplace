@@ -1,0 +1,1133 @@
+#!/usr/bin/env node
+// Figma 에서 복사한 데이터 (fig-kiwi) 를 풀어 프레임 색인 줄과 결과표 줄을 TSV 로 낸다. 읽기만 하고 외부 패키지를 쓰지 않는다.
+//
+//   figma-read <복사본> --list [--at <때>]
+//       복사한 섹션의 프레임과 주석을 프레임 색인 줄로 낸다 (노드 주소 · 레이어 수)
+//   figma-read <복사본> <프레임 노드> [--frame <이름>] [--start <번호>] [--at <때>]
+//       프레임 하나의 요소를 꼭 잴 항목마다 한 줄로 낸다. 화면 값 · 판정은 빈칸이다
+//   figma-read <복사본> <프레임 노드> --screen <measure.js 가 낸 줄.tsv> --pairs <짝.tsv>
+//       짝 (한 줄에 「노드<TAB>화면 요소」, 화면에 없으면 「없음」) 대로 화면 값을 채우고,
+//       짝이 없는 화면의 누르는 요소 · 글자 · 아이콘 · 이미지를 「기준 값: 없음」 줄로 더한다
+//
+// 복사본: 클립보드의 text/html 을 저장한 파일. macOS 의 osascript 가 내는 «data HTML…» 꼴도 읽는다. `-` 는 표준 입력.
+// 읽은 때의 기본값은 복사본 파일의 시각이다 (푼 때가 아니라 복사한 때의 값이므로).
+// 종료 코드: 0 다 풀었다 · 1 못 푼 값이 있다 (그 칸은 비우고 stderr 에 적는다) · 2 형식이나 쓰는 법이 틀렸다.
+// 공식 형식이 아니라 바뀔 수 있다. 변수는 첫 모드 값으로 풀고, 색 스타일 (변수가 아닌 것) 은 레이어에 저장된 값을 그대로 쓴다.
+
+const fs = require('fs');
+const path = require('path');
+const zlib = require('zlib');
+
+const RESULT_COLUMNS = ['번호', '부분', '프레임 · 조건', '요소', '종류', '항목', '기준 값', '화면 값', '판정', '근거', '읽은 때'];
+const FRAME_COLUMNS = ['구분', '프레임', '주소', '상태', '여는 방법', '레이어 수', '마지막 편집', '읽은 때'];
+const MUST_MEASURE = path.join(__dirname, '..', 'references', 'must-measure.md');
+const ICON_MAX = 48;
+const LINE_MAX = 2;
+
+class InputError extends Error {}
+
+// ---------- 복사 데이터 풀기 ----------
+
+function readMarkup(raw) {
+  const appleScript = raw.match(/«data HTML([0-9A-Fa-f\s]+)»/);
+
+  return appleScript ? Buffer.from(appleScript[1].replace(/\s/g, ''), 'hex').toString('utf8') : raw;
+}
+
+function inflate(chunk) {
+  if (chunk.readUInt32LE(0) !== 0xFD2FB528) {
+    return zlib.inflateRawSync(chunk);
+  }
+
+  if (!zlib.zstdDecompressSync) {
+    throw new InputError(`zstd 로 묶인 데이터다 — node 22.15 이상이 있어야 한다 (지금 ${process.version})`);
+  }
+
+  return zlib.zstdDecompressSync(chunk);
+}
+
+class ByteReader {
+  constructor(bytes) {
+    this.bytes = bytes;
+    this.position = 0;
+  }
+
+  byte() {
+    if (this.position >= this.bytes.length) {
+      throw new InputError('데이터가 중간에서 끝났다');
+    }
+
+    return this.bytes[this.position++];
+  }
+
+  uint() {
+    let result = 0;
+    let shift = 0;
+    let current;
+
+    do {
+      current = this.byte();
+      result |= (current & 127) << shift;
+      shift += 7;
+    } while (current & 128 && shift < 35);
+
+    return result >>> 0;
+  }
+
+  int() {
+    const value = this.uint();
+
+    return value & 1 ? ~(value >>> 1) : value >>> 1;
+  }
+
+  uint64() {
+    let result = 0n;
+    let shift = 0n;
+    let current;
+
+    do {
+      current = this.byte();
+      result |= BigInt(current & 127) << shift;
+      shift += 7n;
+    } while (current & 128 && shift < 63n);
+
+    return result;
+  }
+
+  float() {
+    if (this.bytes[this.position] === 0) {
+      this.position++;
+      return 0;
+    }
+
+    const bits = this.bytes.readUInt32LE(this.position);
+    const buffer = Buffer.alloc(4);
+    this.position += 4;
+    buffer.writeUInt32LE(((bits << 23) | (bits >>> 9)) >>> 0);
+
+    return buffer.readFloatLE(0);
+  }
+
+  string() {
+    const start = this.position;
+
+    while (this.byte() !== 0);
+
+    return this.bytes.toString('utf8', start, this.position - 1);
+  }
+
+  slice(length) {
+    const part = this.bytes.slice(this.position, this.position + length);
+    this.position += length;
+
+    return part;
+  }
+}
+
+function readSchema(bytes) {
+  const reader = new ByteReader(bytes);
+  const definitions = [];
+  const count = reader.uint();
+
+  for (let i = 0; i < count; i++) {
+    const definition = { name: reader.string(), kind: reader.byte(), fields: [] };
+    const fieldCount = reader.uint();
+
+    for (let j = 0; j < fieldCount; j++) {
+      definition.fields.push({ name: reader.string(), type: reader.int(), isArray: reader.byte() & 1, value: reader.uint() });
+    }
+
+    definitions.push(definition);
+  }
+
+  return definitions;
+}
+
+function readMessage(bytes, definitions) {
+  const reader = new ByteReader(bytes);
+  const primitives = [
+    () => !!reader.byte(),
+    () => reader.byte(),
+    () => reader.int(),
+    () => reader.uint(),
+    () => reader.float(),
+    () => reader.string(),
+    () => String(reader.uint64()),
+    () => String(reader.uint64()),
+  ];
+  const BYTE_TYPE = -2;
+
+  const readValue = (type) => (type < 0 ? primitives[~type]() : readDefinition(definitions[type]));
+
+  const readField = (field) => {
+    if (!field.isArray) {
+      return readValue(field.type);
+    }
+
+    const count = reader.uint();
+
+    if (field.type === BYTE_TYPE) {
+      const part = reader.slice(count);
+      return count > 64 ? `<${count} bytes>` : part.toString('hex');
+    }
+
+    return Array.from({ length: count }, () => readValue(field.type));
+  };
+
+  // 정의의 갈래: 0 열거형 · 1 구조체 (필드가 순서대로 다 있음) · 2 메시지 (번호가 붙은 필드, 0 이면 끝)
+  function readDefinition(definition) {
+    if (definition.kind === 0) {
+      const value = reader.uint();
+      return definition.fields.find((field) => field.value === value)?.name ?? value;
+    }
+
+    const result = {};
+
+    if (definition.kind === 1) {
+      for (const field of definition.fields) {
+        result[field.name] = readField(field);
+      }
+
+      return result;
+    }
+
+    for (;;) {
+      const value = reader.uint();
+
+      if (!value) {
+        return result;
+      }
+
+      const field = definition.fields.find((candidate) => candidate.value === value);
+
+      if (!field) {
+        throw new InputError(`모르는 필드 ${definition.name} ${value} — 형식이 바뀐 것 같다`);
+      }
+
+      result[field.name] = readField(field);
+    }
+  }
+
+  const root = definitions.find((definition) => definition.name === 'Message');
+
+  if (!root) {
+    throw new InputError('Message 정의가 없다 — 형식이 바뀐 것 같다');
+  }
+
+  return readDefinition(root);
+}
+
+function decode(raw) {
+  const payload = readMarkup(raw).match(/\(figma\)([A-Za-z0-9+/=\s]+?)\(\/figma\)/);
+
+  if (!payload) {
+    throw new InputError('Figma 복사 데이터가 없다 — 레이어를 골라 복사한 클립보드의 text/html 이어야 한다');
+  }
+
+  const bytes = Buffer.from(payload[1], 'base64');
+
+  if (bytes.slice(0, 8).toString() !== 'fig-kiwi') {
+    throw new InputError(`머리말이 fig-kiwi 가 아니다 (${JSON.stringify(bytes.slice(0, 8).toString())}) — 형식이 바뀐 것 같다`);
+  }
+
+  const chunks = [];
+  let offset = 12;
+
+  while (offset + 4 <= bytes.length) {
+    const length = bytes.readUInt32LE(offset);
+    chunks.push(bytes.slice(offset + 4, offset + 4 + length));
+    offset += 4 + length;
+  }
+
+  if (chunks.length < 2) {
+    throw new InputError('스키마와 본문 두 덩어리가 있어야 한다');
+  }
+
+  const message = readMessage(inflate(chunks[1]), readSchema(inflate(chunks[0])));
+
+  if (!message.nodeChanges?.length) {
+    throw new InputError('복사 데이터에 레이어가 없다');
+  }
+
+  return message.nodeChanges;
+}
+
+// ---------- 인스턴스 펼치기 ----------
+
+const idOf = (guid) => (guid ? `${guid.sessionID}:${guid.localID}` : '');
+
+// 컴포넌트 속성 대입은 defID 별로 합치고 (뒤의 것이 이김), 나머지는 덮어쓴다
+function joinAssignments(base, added) {
+  const byDefinition = new Map();
+
+  for (const assignment of [...(base || []), ...(added || [])]) {
+    byDefinition.set(idOf(assignment.defID), assignment);
+  }
+
+  return [...byDefinition.values()];
+}
+
+function mergeNode(node, override) {
+  const result = { ...node };
+
+  for (const key in override) {
+    if (key === 'guidPath' || override[key] === undefined) {
+      continue;
+    }
+
+    result[key] = key === 'componentPropAssignments' ? joinAssignments(result[key], override[key]) : override[key];
+  }
+
+  return result;
+}
+
+function propertyValue(assignment) {
+  const variable = assignment?.varValue?.value || {};
+  const plain = assignment?.value || {};
+
+  return {
+    text: variable.textDataValue || plain.textValue,
+    bool: variable.boolValue ?? plain.boolValue,
+    symbol: variable.symbolIdValue?.guid || variable.symbolIdValue || plain.guidValue,
+    slot: variable.slotContentIdValue?.guid,
+    reference: variable.propRefValue?.defId,
+  };
+}
+
+function propertyReferences(node) {
+  const references = {};
+
+  for (const reference of node.componentPropRefs || []) {
+    references[reference.componentPropNodeField] = idOf(reference.defID);
+  }
+
+  for (const entry of node.parameterConsumptionMap?.entries || []) {
+    const definition = entry.variableData?.value?.propRefValue?.defId;
+
+    if (definition) {
+      references[entry.variableField] = idOf(definition);
+    }
+  }
+
+  return references;
+}
+
+const NUMBER_FIELDS = {
+  STACK_SPACING: 'stackSpacing',
+  STACK_PADDING_LEFT: 'stackHorizontalPadding',
+  STACK_PADDING_RIGHT: 'stackPaddingRight',
+  STACK_PADDING_TOP: 'stackVerticalPadding',
+  STACK_PADDING_BOTTOM: 'stackPaddingBottom',
+  RECTANGLE_TOP_LEFT_CORNER_RADIUS: 'rectangleTopLeftCornerRadius',
+  RECTANGLE_TOP_RIGHT_CORNER_RADIUS: 'rectangleTopRightCornerRadius',
+  RECTANGLE_BOTTOM_LEFT_CORNER_RADIUS: 'rectangleBottomLeftCornerRadius',
+  RECTANGLE_BOTTOM_RIGHT_CORNER_RADIUS: 'rectangleBottomRightCornerRadius',
+  CORNER_RADIUS: 'cornerRadius',
+};
+
+function itemOfField(field) {
+  if (/Radius/.test(field)) {
+    return '모서리';
+  }
+
+  return field === 'stackSpacing' ? '사이 간격' : '안쪽 여백';
+}
+
+class FigmaCopy {
+  constructor(nodes) {
+    this.byId = new Map(nodes.map((node) => [idOf(node.guid), node]));
+    this.variables = new Map(nodes.filter((node) => node.type === 'VARIABLE').map((node) => [node.key, node]));
+    this.styles = new Map(nodes.filter((node) => node.styleType).map((node) => [node.key, node]));
+    this.children = {};
+
+    for (const node of nodes) {
+      (this.children[idOf(node.parentIndex?.guid)] ??= []).push(node);
+    }
+
+    for (const parent in this.children) {
+      this.children[parent].sort((left, right) => (left.parentIndex?.position < right.parentIndex?.position ? -1 : 1));
+    }
+  }
+
+  // 변수 (토큰) 를 별칭까지 따라가 첫 모드 값으로 푼다. 이름은 맨 앞 변수의 것이다
+  resolveVariable(alias, depth = 0) {
+    const variable = alias?.assetRef ? this.variables.get(alias.assetRef.key) : this.byId.get(idOf(alias?.guid));
+
+    if (!variable || depth > 8) {
+      return null;
+    }
+
+    const value = variable.variableDataValues?.entries?.[0]?.variableData?.value;
+
+    if (value?.alias) {
+      const target = this.resolveVariable(value.alias, depth + 1);
+      return target && { ...target, name: variable.name };
+    }
+
+    return { name: variable.name, color: value?.colorValue, number: value?.floatValue };
+  }
+
+  // 글자 스타일과 숫자 변수를 푼다. 못 푼 항목 이름은 unresolved 에 모은다 (복사본에 저장된 값은 낡았을 수 있어 쓰지 않는다)
+  settle(node) {
+    const result = { ...node, unresolved: [] };
+    const reference = node.styleIdForText;
+    const style = reference && (reference.assetRef ? this.styles.get(reference.assetRef.key) : this.byId.get(idOf(reference.guid)));
+
+    if (style) {
+      for (const key of ['fontName', 'fontSize', 'lineHeight', 'letterSpacing']) {
+        result[key] = style[key] ?? result[key];
+      }
+
+      result.textStyleName = style.name;
+    } else if (reference?.assetRef) {
+      result.unresolved.push('글꼴');
+    }
+
+    for (const entry of node.parameterConsumptionMap?.entries || []) {
+      const field = NUMBER_FIELDS[entry.variableField];
+      const alias = entry.variableData?.value?.alias;
+
+      if (!field || !alias) {
+        continue;
+      }
+
+      const number = this.resolveVariable(alias)?.number;
+
+      if (number == null) {
+        result.unresolved.push(itemOfField(field));
+        continue;
+      }
+
+      result[field] = number;
+    }
+
+    return result;
+  }
+
+  // 프레임 아래를 인스턴스까지 펼쳐 보이는 레이어만 위에서 아래로 낸다. 좌표는 프레임 왼쪽 위 기준이다
+  expand(rootId) {
+    const root = this.byId.get(rootId);
+
+    if (!root) {
+      throw new InputError(`복사본에 노드 ${rootId} 이 없다`);
+    }
+
+    const layers = [];
+
+    const overridesByPath = (overrides) => {
+      const byPath = new Map();
+
+      for (const override of overrides || []) {
+        const key = (override.guidPath?.guids || []).map(idOf).join('/');
+        byPath.set(key, { ...(byPath.get(key) || {}), ...override });
+      }
+
+      return byPath;
+    };
+
+    // contexts: 바깥 인스턴스들의 덮어쓰기. 안쪽부터 적용해 바깥이 이기게 한다
+    const walk = (source, left, top, depth, contexts, properties, address) => {
+      const key = idOf(source.overrideKey) || idOf(source.guid);
+      const ownAddress = address ? `${address};${idOf(source.guid)}` : idOf(source.guid);
+      let node = source;
+
+      for (const context of [...contexts].reverse()) {
+        const overridePath = [...context.path, key].join('/');
+
+        for (const overrides of context.overrides) {
+          const override = overrides.get(overridePath);
+          node = override ? mergeNode(node, override) : node;
+        }
+      }
+
+      const references = propertyReferences(node);
+      const lookUp = (field) => (properties[references[field]] ? propertyValue(properties[references[field]]) : null);
+      const visible = lookUp('VISIBLE')?.bool;
+      const text = lookUp('TEXT_DATA')?.text;
+      const swapped = lookUp('OVERRIDDEN_SYMBOL_ID')?.symbol;
+
+      node = {
+        ...node,
+        ...(visible != null && { visible }),
+        ...(text && { textData: text }),
+        ...(swapped && { overriddenSymbolID: swapped }),
+      };
+
+      if (node.visible === false) {
+        return;
+      }
+
+      const x = left + (node.transform?.m02 || 0);
+      const y = top + (node.transform?.m12 || 0);
+      const layer = {
+        id: ownAddress.includes(';') ? `I${ownAddress}` : ownAddress,
+        depth,
+        type: source.type,
+        name: node.name || '',
+        x,
+        y,
+        width: node.size?.x ?? 0,
+        height: node.size?.y ?? 0,
+        node: this.settle(node),
+        annotations: node.annotations || [],
+      };
+      layers.push(layer);
+
+      if (source.type === 'INSTANCE') {
+        const symbolId = idOf(node.overriddenSymbolID) || idOf(node.symbolData?.symbolID);
+        const symbol = this.byId.get(symbolId);
+
+        if (!symbol) {
+          layer.missingSymbol = symbolId;
+          return;
+        }
+
+        const componentSet = this.byId.get(idOf(symbol.parentIndex?.guid));
+        layer.component = symbol.name?.includes('=') ? componentSet?.name || symbol.name : symbol.name || '';
+        layer.variant = symbol.name?.includes('=') ? symbol.name : '';
+        layer.node = this.settle(mergeNode(symbol, Object.fromEntries(Object.entries(node).filter(([, value]) => value !== undefined))));
+
+        const innerProperties = {};
+
+        for (const definition of [...(componentSet?.componentPropDefs || []), ...(symbol.componentPropDefs || [])]) {
+          if (definition.initialValue || definition.varValue) {
+            innerProperties[idOf(definition.id)] = { value: definition.initialValue, varValue: definition.varValue };
+          }
+        }
+
+        for (const assignment of node.componentPropAssignments || []) {
+          const reference = idOf(propertyValue(assignment).reference);
+          innerProperties[idOf(assignment.defID)] = properties[reference] || assignment;
+        }
+
+        const innerContexts = [
+          ...contexts.map((context) => ({ ...context, path: [...context.path, key] })),
+          { path: [], overrides: [overridesByPath(node.symbolData?.symbolOverrides), overridesByPath(node.derivedSymbolData)] },
+        ];
+
+        for (const child of this.children[symbolId] || []) {
+          walk(child, x, y, depth + 1, innerContexts, innerProperties, ownAddress);
+        }
+
+        return;
+      }
+
+      const slotId = idOf(lookUp('SLOT_CONTENT_ID')?.slot);
+      const contentId = slotId && (this.children[slotId] || this.byId.has(slotId)) ? slotId : idOf(source.guid);
+
+      for (const child of this.children[contentId] || []) {
+        walk(child, x, y, depth + 1, contexts, properties, address);
+      }
+    };
+
+    walk({ ...root, transform: { ...root.transform, m02: 0, m12: 0 } }, 0, 0, 0, [], {}, '');
+
+    return layers;
+  }
+
+  // 섹션 안까지 들어가 프레임을 모은다. 컴포넌트가 담긴 숨은 캔버스는 뺀다
+  frames() {
+    const frames = [];
+
+    const collect = (parentId, section) => {
+      for (const node of this.children[parentId] || []) {
+        if (node.type === 'SECTION') {
+          collect(idOf(node.guid), node.name);
+          continue;
+        }
+
+        if (['FRAME', 'INSTANCE', 'SYMBOL'].includes(node.type) && node.visible !== false) {
+          frames.push({ id: idOf(node.guid), name: node.name || '', section });
+        }
+      }
+    };
+
+    for (const node of this.byId.values()) {
+      if (node.type === 'CANVAS' && !node.internalOnly && node.name !== 'Internal Only Canvas') {
+        collect(idOf(node.guid), '');
+      }
+    }
+
+    return frames;
+  }
+
+  // ---------- 값 읽기 ----------
+
+  color(paint) {
+    const resolved = paint.colorVar?.value?.alias && this.resolveVariable(paint.colorVar.value.alias);
+
+    if (paint.colorVar && !resolved?.color) {
+      return null;
+    }
+
+    const color = resolved?.color || paint.color;
+
+    if (!color) {
+      return /GRADIENT/.test(paint.type) ? '그라데이션' : String(paint.type);
+    }
+
+    const hex = [color.r, color.g, color.b].map((channel) => Math.round(channel * 255).toString(16).padStart(2, '0')).join('');
+    const alpha = (color.a ?? 1) * (resolved ? 1 : paint.opacity ?? 1);
+    const name = resolved?.name ? ` (${resolved.name.replace(/[()]/g, '')})` : '';
+
+    return `#${hex}${alpha < 1 ? `@${Number(alpha.toFixed(2))}` : ''}${name}`;
+  }
+
+  // 못 푼 색이 하나라도 있으면 null
+  paints(paints) {
+    const colors = visiblePaints(paints).filter((paint) => paint.type !== 'IMAGE').map((paint) => this.color(paint));
+
+    return colors.includes(null) ? null : colors.join(' + ');
+  }
+}
+
+const visiblePaints = (paints) => (paints || []).filter((paint) => paint.visible !== false);
+const round = (value) => Math.round((value || 0) * 10) / 10;
+const sizeOf = (layer) => `${round(layer.width)}×${round(layer.height)}`;
+
+// ---------- 요소 고르기와 항목 값 ----------
+
+const SHAPE_TYPES = new Set(['VECTOR', 'BOOLEAN_OPERATION', 'STAR', 'REGULAR_POLYGON', 'ELLIPSE', 'LINE']);
+const BOX_TYPES = new Set(['FRAME', 'INSTANCE', 'SYMBOL', 'RECTANGLE', 'ROUNDED_RECTANGLE', 'ELLIPSE', 'SECTION']);
+const PRESSABLE_NAME = /button|btn|\btabs?\b|checkbox|radio|switch|toggle|\bselect\b|dropdown|menu ?item|\blink\b|\bchip\b|버튼|탭|링크|메뉴 항목|체크/i;
+const TOOLTIP_NAME = /tool ?tip|툴팁/i;
+const WEIGHTS = [
+  [/thin|hairline/i, 100], [/extra ?light|ultra ?light/i, 200], [/light/i, 300], [/medium/i, 500],
+  [/semi ?bold|demi ?bold/i, 600], [/extra ?bold|ultra ?bold/i, 800], [/black|heavy/i, 900], [/bold/i, 700],
+];
+const ALIGNMENTS = { MIN: '시작', CENTER: '가운데', MAX: '끝', SPACE_BETWEEN: '양 끝', SPACE_EVENLY: '양 끝', BASELINE: '글자 기준선' };
+const TEXT_ALIGNMENTS = { LEFT: '왼쪽', CENTER: '가운데', RIGHT: '오른쪽', JUSTIFIED: '양 끝' };
+const IMAGE_MODES = { FILL: '채움', FIT: '맞춤', STRETCH: '늘림', TILE: '반복' };
+
+function hasStroke(node) {
+  const weights = strokeWeights(node);
+
+  return visiblePaints(node.strokePaints).length > 0 && weights.some((weight) => weight > 0);
+}
+
+function strokeWeights(node) {
+  return node.borderStrokeWeightsIndependent
+    ? [node.borderTopWeight, node.borderRightWeight, node.borderBottomWeight, node.borderLeftWeight].map((weight) => weight || 0)
+    : Array(4).fill(node.strokeWeight || 0);
+}
+
+const visibleEffects = (node) => (node.effects || []).filter((effect) => effect.visible !== false);
+const hasLook = (node) => visiblePaints(node.fillPaints).length > 0 || hasStroke(node) || visibleEffects(node).length > 0;
+
+function paddingOf(node) {
+  return [node.stackVerticalPadding, node.stackPaddingRight, node.stackPaddingBottom, node.stackHorizontalPadding].map(round);
+}
+
+const isStacked = (node) => !!node.stackMode && node.stackMode !== 'NONE';
+
+// 글자 · 인스턴스 없이 도형으로만 된 레이어. 작으면 아이콘, 크면 그림 (이미지) 으로 본다
+function isDrawing(layer, descendants) {
+  if (SHAPE_TYPES.has(layer.type)) {
+    return !['ELLIPSE', 'LINE'].includes(layer.type);
+  }
+
+  if (hasLook(layer.node) || descendants.some(({ type }) => type === 'TEXT' || type === 'INSTANCE')) {
+    return false;
+  }
+
+  const shapes = descendants.filter(({ type }) => SHAPE_TYPES.has(type));
+  const isSmall = Math.max(layer.width, layer.height) <= ICON_MAX;
+
+  return isSmall
+    ? shapes.length > 1 || shapes.some(({ type }) => type !== 'LINE')
+    : !isStacked(layer.node) && shapes.some(({ type }) => !['ELLIPSE', 'LINE'].includes(type));
+}
+
+function isLine(layer, descendants) {
+  return layer.type === 'LINE'
+    || (BOX_TYPES.has(layer.type) && !descendants.length && hasLook(layer.node) && Math.min(layer.width, layer.height) <= LINE_MAX);
+}
+
+function fontWeight(style = '') {
+  return WEIGHTS.find(([pattern]) => pattern.test(style))?.[1] ?? 400;
+}
+
+function fontValue(node) {
+  if (node.unresolved.includes('글꼴')) {
+    return null;
+  }
+
+  const size = round(node.fontSize);
+  const { value, units } = node.lineHeight || {};
+  let lineHeight = '자동';
+
+  if (units === 'PIXELS') {
+    lineHeight = round(value);
+  } else if (units === 'RAW') {
+    lineHeight = round(value * node.fontSize);
+  } else if (units === 'PERCENT' && value !== 100) {
+    lineHeight = `${round(value)}%`;
+  }
+
+  const spacing = node.letterSpacing?.units === 'PERCENT' ? (node.letterSpacing.value * node.fontSize) / 100 : node.letterSpacing?.value || 0;
+  const notes = [node.textStyleName, node.fontName?.family, spacing && `자간 ${Number(spacing.toFixed(2))}`].filter(Boolean).map((note) => String(note).replace(/[()]/g, ''));
+
+  return `${size}/${lineHeight} ${fontWeight(node.fontName?.style)}${notes.length ? ` (${notes.join(', ')})` : ''}`;
+}
+
+function radiusValue(layer) {
+  const { node } = layer;
+
+  if (node.unresolved.includes('모서리')) {
+    return null;
+  }
+
+  const corners = node.rectangleCornerRadiiIndependent
+    ? [node.rectangleTopLeftCornerRadius, node.rectangleTopRightCornerRadius, node.rectangleBottomRightCornerRadius, node.rectangleBottomLeftCornerRadius].map(round)
+    : Array(4).fill(round(node.cornerRadius));
+  const half = Math.min(layer.width, layer.height) / 2;
+
+  if (layer.type === 'ELLIPSE' || (half > 0 && corners.every((corner) => corner >= half))) {
+    return '둥글게';
+  }
+
+  return new Set(corners).size === 1 ? String(corners[0]) : corners.join('/');
+}
+
+function shadowValue(copy, node) {
+  const shadows = visibleEffects(node).map((effect) => {
+    if (!/SHADOW/.test(effect.type)) {
+      return effect.type;
+    }
+
+    const color = copy.color({ color: effect.color, colorVar: effect.colorVar });
+    const numbers = [effect.offset?.x, effect.offset?.y, effect.radius, effect.spread].map(round).join(' ');
+
+    return color && `${effect.type === 'INNER_SHADOW' ? '안쪽 ' : ''}${numbers} ${color}`;
+  });
+
+  return shadows.includes(null) ? null : shadows.sort().join(' | ') || '없음';
+}
+
+function gapValue(node, childCount) {
+  if (node.unresolved.includes('사이 간격')) {
+    return null;
+  }
+
+  if (childCount < 2) {
+    return '없음';
+  }
+
+  if (!isStacked(node)) {
+    return '';
+  }
+
+  return /SPACE/.test(node.stackPrimaryAlignItems || '') ? '양 끝 맞춤' : String(round(node.stackSpacing));
+}
+
+function alignmentValue(node) {
+  if (!isStacked(node)) {
+    return '';
+  }
+
+  const direction = node.stackMode === 'VERTICAL' ? '세로' : '가로';
+
+  return `${direction} ${ALIGNMENTS[node.stackPrimaryAlignItems] || '시작'}/${ALIGNMENTS[node.stackCounterAlignItems] || '시작'}`;
+}
+
+const oneLine = (text) => String(text ?? '').replace(/\s*\n\s*/g, ' / ').replace(/\s+/g, ' ').trim();
+const textOf = (layer) => oneLine(layer.node.textData?.characters);
+
+function boxValues(copy, layer, childCount) {
+  const { node } = layer;
+
+  return {
+    크기: sizeOf(layer),
+    '안쪽 여백': node.unresolved.includes('안쪽 여백') ? null : paddingOf(node).join('/'),
+    '사이 간격': gapValue(node, childCount),
+    모서리: radiusValue(layer),
+    그림자: shadowValue(copy, node),
+    배경: backgroundValue(copy, node),
+    정렬: alignmentValue(node),
+  };
+}
+
+function backgroundValue(copy, node) {
+  const background = copy.paints(node.fillPaints);
+
+  return background === '' ? '없음' : background;
+}
+
+function strokeValues(copy, layer) {
+  const { node } = layer;
+
+  if (isLine(layer, [])) {
+    const isWide = layer.width >= layer.height;
+
+    return {
+      '있고 없음': '있음',
+      '어느 변': isWide ? '가로' : '세로',
+      굵기: String(round(Math.min(layer.width, layer.height) || node.strokeWeight)),
+      길이: String(round(Math.max(layer.width, layer.height))),
+      색: copy.paints(visiblePaints(node.fillPaints).length ? node.fillPaints : node.strokePaints),
+    };
+  }
+
+  const weights = strokeWeights(node);
+  const sides = ['위', '오른쪽', '아래', '왼쪽'].filter((_, index) => weights[index] > 0);
+  const used = [...new Set(weights.filter((weight) => weight > 0))];
+
+  return {
+    '있고 없음': '있음',
+    '어느 변': sides.length === 4 ? '네 변' : sides.join('·'),
+    굵기: used.length === 1 ? String(round(used[0])) : weights.map(round).join('/'),
+    길이: sides.length === 4 ? '둘레' : String(round(/위|아래/.test(sides[0]) ? layer.width : layer.height)),
+    색: copy.paints(node.strokePaints),
+  };
+}
+
+// 안쪽 도형의 칠과 선 색. 묶은 도형은 묶음의 색만 본다
+function iconValues(copy, layer, descendants) {
+  const shapes = SHAPE_TYPES.has(layer.type) ? [layer] : [];
+  let skipDepth = Infinity;
+
+  for (const inner of shapes.length ? [] : descendants) {
+    if (inner.depth > skipDepth) {
+      continue;
+    }
+
+    skipDepth = inner.type === 'BOOLEAN_OPERATION' ? inner.depth : Infinity;
+
+    if (SHAPE_TYPES.has(inner.type) || /RECTANGLE/.test(inner.type)) {
+      shapes.push(inner);
+    }
+  }
+
+  const colors = shapes.flatMap(({ node }) => [copy.paints(node.fillPaints), hasStroke(node) ? copy.paints(node.strokePaints) : '']);
+
+  return {
+    이름: oneLine(layer.component || layer.name),
+    크기: sizeOf(layer),
+    색: colors.includes(null) ? null : [...new Set(colors.filter(Boolean))].sort().join(' + ') || '없음',
+  };
+}
+
+function textValues(copy, layer) {
+  return {
+    갈래: textOf(layer),
+    문구: textOf(layer),
+    글꼴: fontValue(layer.node),
+    색: copy.paints(layer.node.fillPaints),
+    정렬: TEXT_ALIGNMENTS[layer.node.textAlignHorizontal] || '왼쪽',
+  };
+}
+
+// 요소 하나가 여러 종류일 수 있다 (버튼은 누르는 것 · 상자 · 선). [종류, 항목 값] 목록을 낸다
+function describe(copy, layer, descendants, childCount) {
+  const { node } = layer;
+
+  if (layer.type === 'TEXT') {
+    return [['글자', textValues(copy, layer)]];
+  }
+
+  if (isLine(layer, descendants)) {
+    return [['선', strokeValues(copy, layer)]];
+  }
+
+  if (isDrawing(layer, descendants)) {
+    return Math.max(layer.width, layer.height) <= ICON_MAX
+      ? [['아이콘', iconValues(copy, layer, descendants)]]
+      : [['이미지', { '있고 없음': '있음', 크기: sizeOf(layer), 모서리: '0' }]];
+  }
+
+  const firstText = descendants.find((inner) => inner.type === 'TEXT');
+  const image = visiblePaints(node.fillPaints).find((paint) => paint.type === 'IMAGE');
+  const label = layer.component || layer.name;
+  const kinds = [];
+
+  if (TOOLTIP_NAME.test(label) && firstText) {
+    const hasArrow = descendants.some((inner) => /arrow|caret|화살표/i.test(inner.name) || SHAPE_TYPES.has(inner.type));
+    kinds.push(['툴팁', { ...textValues(copy, firstText), 화살표: hasArrow ? '있음' : '없음', 크기: sizeOf(layer) }]);
+  } else if (PRESSABLE_NAME.test(label)) {
+    kinds.push(['누르는 것', {
+      부품: oneLine([layer.component || layer.name, layer.variant].filter(Boolean).join(' · ')),
+      배경: backgroundValue(copy, node),
+      글자색: firstText ? copy.paints(firstText.node.fillPaints) : '글자 없음',
+      자리: `${round(layer.x)},${round(layer.y)}`,
+    }]);
+  }
+
+  if (image) {
+    kinds.push(['이미지', { '있고 없음': '있음', 크기: sizeOf(layer), 모서리: radiusValue(layer), '채우는 방식': IMAGE_MODES[image.imageScaleMode] || '채움' }]);
+  } else if (BOX_TYPES.has(layer.type) && (kinds.length || hasLook(node) || isLaidOut(node, childCount))) {
+    kinds.push(['상자', boxValues(copy, layer, childCount)]);
+  }
+
+  if (hasStroke(node)) {
+    kinds.push(['선', strokeValues(copy, layer)]);
+  }
+
+  return kinds;
+}
+
+function isLaidOut(node, childCount) {
+  return isStacked(node) && (childCount > 1 || paddingOf(node).some(Boolean));
+}
+
+// 프레임의 레이어에서 요소를 올린다. 이름은 프레임 안에서 겹치지 않게 번호를 붙인다
+function listElements(copy, layers) {
+  const elements = [];
+  const usedNames = new Map();
+  let skipDepth = Infinity;
+
+  layers.forEach((layer, index) => {
+    if (layer.depth > skipDepth) {
+      return;
+    }
+
+    let end = index + 1;
+
+    while (end < layers.length && layers[end].depth > layer.depth) {
+      end++;
+    }
+
+    const descendants = layers.slice(index + 1, end);
+    const childCount = descendants.filter((inner) => inner.depth === layer.depth + 1).length;
+    const kinds = layer.missingSymbol ? [['상자', boxValues(copy, layer, 0)]] : describe(copy, layer, descendants, childCount);
+
+    const isWhole = kinds.some(([kind]) => kind === '툴팁') || isDrawing(layer, descendants);
+    skipDepth = isWhole ? layer.depth : Infinity;
+
+    if (!kinds.length) {
+      return;
+    }
+
+    const base = (layer.type === 'TEXT' && textOf(layer).slice(0, 30)) || oneLine(layer.name) || layer.type;
+    const count = (usedNames.get(base) || 0) + 1;
+    usedNames.set(base, count);
+    elements.push({ layer, kinds, name: count > 1 ? `${base} (${count})` : base });
+  });
+
+  return elements;
+}
+
+// ---------- 줄 만들기 ----------
+
+function readMustMeasure() {
+  const section = fs.readFileSync(MUST_MEASURE, 'utf8').split(/^## /m).find((part) => part.startsWith('꼭 잴 항목'));
+  const items = {};
+
+  for (const line of (section || '').split('\n').filter((candidate) => candidate.startsWith('| '))) {
+    const [kind, names] = line.split('|').slice(1).map((cell) => cell.trim());
+
+    if (kind !== '종류' && names !== '—') {
+      items[kind] = names.split(' · ').map((name) => name.split(' 또는 '));
+    }
+  }
+
+  if (!Object.keys(items).length) {
+    throw new InputError(`${MUST_MEASURE} 에서 꼭 잴 항목 표를 읽지 못했다`);
+  }
+
+  return items;
+}
+
+// 시안 값을 모르는 항목도 빈칸 줄로 낸다 — 사람이 속성 패널에서 읽거나 「시안에 없음」 으로 채운다
+function elementRows(elements, mustMeasure, frame, at, problems) {
+  const rows = [];
+
+  for (const { layer, kinds, name } of elements) {
+    const address = `노드 ${layer.id} 「${oneLine(layer.name).slice(0, 30)}」`;
+
+    if (layer.missingSymbol) {
+      problems.push(`${address}: 컴포넌트 ${layer.missingSymbol || '(번호 없음)'} 가 복사본에 없다 — 안쪽 레이어가 빠졌다`);
+    }
+
+    for (const [kind, values] of kinds) {
+      for (const alternatives of mustMeasure[kind] || []) {
+        const item = kind === '글자' ? alternatives.find((candidate) => candidate === '갈래') || alternatives[0] : alternatives[0];
+        const isUnresolved = values[item] === null;
+        const notes = isUnresolved ? ' 못 풂' : '';
+
+        if (isUnresolved) {
+          problems.push(`${address}: ${kind} ${item} — 변수나 스타일을 풀지 못했다`);
+        }
+
+        rows.push({ node: layer.id, 부분: '대조', '프레임 · 조건': frame, 요소: name, 종류: kind, 항목: item, '기준 값': values[item] ?? '', '화면 값': '', 판정: '', 근거: address + notes, '읽은 때': at });
+      }
+    }
+  }
+
+  return rows;
+}
+
+function frameRows(copy, at, problems) {
+  const rows = [];
+
+  for (const { id, name, section } of copy.frames()) {
+    const layers = copy.expand(id);
+    const frame = oneLine(name);
+    const missing = layers.filter((layer) => layer.missingSymbol).length;
+
+    if (missing) {
+      problems.push(`노드 ${id} 「${frame}」: 복사본에 없는 컴포넌트 ${missing}개 — 레이어 수가 모자란다`);
+    }
+
+    rows.push({ 구분: '프레임', 프레임: frame, 주소: `노드 ${id}`, 상태: section ? `섹션 「${oneLine(section)}」` : '', '레이어 수': listElements(copy, layers).length, '읽은 때': at });
+
+    layers.flatMap((layer) => layer.annotations.map(() => layer)).forEach((layer, index) => {
+      rows.push({ 구분: '주석', 프레임: `${frame} · 주석 ${index + 1}`, 주소: `노드 ${layer.id}`, 상태: `「${oneLine(layer.name)}」 에 붙은 주석`, '읽은 때': at });
+    });
+  }
+
+  return rows;
+}
+
+// ---------- 화면 줄과 짝짓기 ----------
+
+function readTable(file) {
+  const lines = fs.readFileSync(file, 'utf8').replace(/^﻿/, '').split(/\r?\n/).filter((line) => line.trim() && !line.startsWith('#'));
+  const header = lines[0]?.split('\t') || [];
+
+  if (header.join('\t') !== RESULT_COLUMNS.join('\t')) {
+    throw new InputError(`${file}: 첫 줄이 결과표의 열 이름이 아니다`);
+  }
+
+  return lines.slice(1).map((line) => Object.fromEntries(line.split('\t').map((cell, index) => [RESULT_COLUMNS[index], cell])));
+}
+
+function readPairs(file, nodeIds, screenNames) {
+  const pairs = new Map();
+
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/).filter((candidate) => candidate.trim() && !candidate.startsWith('#'))) {
+    const [node, screen] = line.split('\t').map((cell) => cell.trim());
+
+    if (!nodeIds.has(node)) {
+      throw new InputError(`${file}: 이 프레임에 노드 ${node} 요소가 없다`);
+    }
+
+    if (screen !== '없음' && !screenNames.has(screen)) {
+      throw new InputError(`${file}: 화면 줄에 요소 「${screen}」 이 없다`);
+    }
+
+    pairs.set(node, screen);
+  }
+
+  return pairs;
+}
+
+function joinScreen(rows, screenFile, pairsFile, frame, frameId) {
+  const screenRows = readTable(screenFile).filter((row) => row['부분'] === '대조');
+  const pairs = readPairs(pairsFile, new Set(rows.map((row) => row.node)), new Set(screenRows.map((row) => row['요소'])));
+  const joined = [];
+  const absent = new Set();
+
+  for (const row of rows) {
+    const screenName = pairs.get(row.node);
+
+    if (screenName === '없음') {
+      if (!absent.has(row.node)) {
+        absent.add(row.node);
+        joined.push({ ...row, 항목: '있고 없음', '기준 값': '있음', '화면 값': '없음' });
+      }
+
+      continue;
+    }
+
+    const candidates = screenRows.filter((screen) => screen['요소'] === screenName && screen['항목'] === row['항목']);
+    const match = candidates.find((screen) => screen['종류'] === row['종류']) || candidates[0];
+
+    joined.push(match ? { ...row, '화면 값': match['화면 값'], 근거: `${row['근거']} / ${match['근거']}`, '읽은 때': match['읽은 때'] } : row);
+  }
+
+  const paired = new Set(pairs.values());
+
+  for (const kind of ['누르는 것', '글자', '아이콘', '이미지']) {
+    for (const screen of screenRows.filter((candidate) => candidate['종류'] === kind && !paired.has(candidate['요소']))) {
+      paired.add(screen['요소']);
+      joined.push({ ...screen, '프레임 · 조건': frame, 항목: '있고 없음', '기준 값': '없음', '화면 값': '있음', 판정: '', 근거: `노드 ${frameId} 안에 없음 / ${screen['근거']}` });
+    }
+  }
+
+  return joined;
+}
+
+// ---------- 명령 ----------
+
+function parseArguments(argv) {
+  const options = { positional: [] };
+  const named = { '--frame': 'frame', '--start': 'start', '--at': 'at', '--screen': 'screen', '--pairs': 'pairs' };
+
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--list') {
+      options.list = true;
+    } else if (named[argv[i]]) {
+      options[named[argv[i]]] = argv[++i];
+    } else if (argv[i].startsWith('--')) {
+      throw new InputError(`모르는 옵션 ${argv[i]}`);
+    } else {
+      options.positional.push(argv[i]);
+    }
+  }
+
+  const [file, node] = options.positional;
+
+  const hasTarget = file && (options.list || node);
+  const hasHalfPair = !options.screen !== !options.pairs;
+
+  if (!hasTarget || hasHalfPair) {
+    throw new InputError('쓰는 법: figma-read <복사본> --list | <프레임 노드> [--frame 이름] [--start 번호] [--at 때] [--screen 화면.tsv --pairs 짝.tsv]');
+  }
+
+  return { ...options, file, node: node?.replace('-', ':') };
+}
+
+function timestamp(date) {
+  const pad = (value) => String(value).padStart(2, '0');
+
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+const toTable = (columns, rows) => [columns, ...rows.map((row) => columns.map((column) => oneLine(row[column])))].map((cells) => cells.join('\t')).join('\n');
+
+function run(argv) {
+  const options = parseArguments(argv);
+  const isStandardInput = options.file === '-';
+  const raw = fs.readFileSync(isStandardInput ? 0 : options.file, 'utf8');
+  const at = options.at || timestamp(isStandardInput ? new Date() : fs.statSync(options.file).mtime);
+  const copy = new FigmaCopy(decode(raw));
+  const problems = [];
+
+  if (options.list) {
+    const rows = frameRows(copy, at, problems);
+
+    if (!rows.length) {
+      throw new InputError('복사본에 프레임이 없다 — 섹션이나 프레임을 골라 복사한다');
+    }
+
+    console.log(toTable(FRAME_COLUMNS, rows));
+  } else {
+    const layers = copy.expand(options.node);
+    const elements = listElements(copy, layers);
+    const frame = options.frame || oneLine(layers[0]?.name);
+    let rows = elementRows(elements, readMustMeasure(), frame, at, problems);
+
+    if (options.screen) {
+      rows = joinScreen(rows, options.screen, options.pairs, frame, options.node);
+    }
+
+    console.log(toTable(RESULT_COLUMNS, rows.map((row, index) => ({ ...row, 번호: Number(options.start || 1) + index }))));
+    console.error(`${frame}: 전체 레이어 ${layers.length}개, 요소 ${elements.length}개 (색인의 레이어 수), 줄 ${rows.length}개`);
+  }
+
+  for (const problem of problems) {
+    console.error(`못 풂 — ${problem}`);
+  }
+
+  if (problems.length) {
+    console.error(`못 푼 것 ${problems.length}건 — 그 값은 Figma 의 속성 패널에서 직접 읽는다`);
+    process.exitCode = 1;
+  }
+}
+
+try {
+  run(process.argv.slice(2));
+} catch (error) {
+  console.error(`figma-read: ${error instanceof InputError ? error.message : `풀지 못했다 — 형식이 바뀐 것 같다 (${error.message})`}`);
+  process.exitCode = 2;
+}

@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""결과표 검사 시험 — 통과하는 표 하나를 두고, 실패 조건마다 한 곳만 망가뜨린 표를 넣는다. 값은 모두 지어낸 것이다.
+
+  python3 tests/test_check_result.py
+"""
+
+import glob
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPT = glob.glob(os.path.join(PLUGIN_ROOT, "skills", "*", "scripts", "check-result"))[0]
+
+RESULT_COLUMNS = ["번호", "부분", "프레임 · 조건", "요소", "종류", "항목", "기준 값", "화면 값", "판정", "근거", "읽은 때"]
+FRAME_COLUMNS = ["구분", "프레임", "주소", "상태", "여는 방법", "레이어 수", "마지막 편집", "읽은 때"]
+DECISION_COLUMNS = ["번호", "날짜", "누가", "원문", "노드", "갱신 요청한 날"]
+READ_AT = "01-02 10:05"
+LATER = "01-03 09:00"
+
+FRAMES = [
+    ["프레임", "목록 표", "노드 12:30", "기본", "목록을 연다", "5", "01-02 09:00", "01-02 10:00"],
+    ["주석", "목록 표 · 주석 1", "노드 12:40", "", "", "", "", "01-02 10:30"],
+]
+DECISIONS = [
+    ["1", "01-02", "사용자", "줄을 누르면 새 창으로 연다", "12:34", "01-02"],
+    ["2", "01-02", "사용자", "사진은 서버 응답이 생기면 넣는다", "12:70", ""],
+]
+
+
+def row(part, frame, element, kind, item, expected, actual, verdict, evidence, at=READ_AT):
+    return [part, frame, element, kind, item, expected, actual, verdict, evidence, at]
+
+
+def compared(element, kind, node, **values):
+    """꼭 잴 항목을 모두 맞게 채운 대조 줄들"""
+    return [row("대조", "목록 표", element, kind, item.replace("_", " "), value, value, "맞음", f"노드 {node} 「{element}」 / `td`") for item, value in values.items()]
+
+
+def good_rows():
+    icon = compared("전체 보기", "아이콘", "12:40", 이름="share", 크기="16×16", 색="#1a2b3c")
+    line = compared("머리 줄", "선", "12:34", 있고_없음="있음", 어느_변="아래", 굵기="1", 길이="400")
+    amount = compared("금액 칸", "글자", "12:51", 글꼴="14/22 500 (본문)", 정렬="오른쪽", 색="#1a2b3c")
+    name = compared("확인 글자", "글자", "12:55", 문구="확인", 글꼴="14/22 500", 정렬="왼쪽", 색="#1a2b3c")
+
+    return [
+        *icon, *line, *amount, *name,
+        row("대조", "목록 표", "머리 줄", "선", "색", "선-기본 #D0D0D0", "#d0d0d0", "맞음", "노드 12:34 「head」 / `thead`"),
+        row("대조", "목록 표", "금액 칸", "글자", "꼴", "{금액}원 (예 12,340원)", "{금액}원", "맞음", "노드 12:51 / `td.amount` 실제 데이터"),
+        row("대조", "목록 표", "사진", "이미지", "있고 없음", "24×24", "없음", "그대로 둠", "노드 12:70 · 결정 2 · 디자이너에게 01-02 알림"),
+        row("대조", "목록 표", "전체 보기", "주석", "누르면", "새 창", "새 창", "맞음", "노드 12:40 / `a`"),
+        row("결정", "목록 표", "줄", "누르는 것", "누르면", "새 창 (결정 1)", "새 창", "맞음", "결정 1 · 노드 12:34"),
+        row("동작", "폭 1024", "목록 표", "—", "넘침", "0 (기대 5)", "0", "정상", "`table`"),
+    ]
+
+
+def find(rows, element, item):
+    return next(candidate for candidate in rows if candidate[2] == element and candidate[4] == item)
+
+
+class CheckResultTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.rows = good_rows()
+
+    def write(self, name, columns, rows):
+        path = os.path.join(self.folder.name, name)
+
+        with open(path, "w", encoding="utf-8") as target:
+            target.write("\n".join("\t".join(cells) for cells in [columns, *rows]) + "\n")
+
+        return path
+
+    def write_result(self, name, rows):
+        return self.write(name, RESULT_COLUMNS, [[str(number), *cells] for number, cells in enumerate(rows, 1)])
+
+    def check(self, *options, rows=None, frames=FRAMES, decisions=DECISIONS):
+        command = [sys.executable, SCRIPT, self.write_result("result.tsv", self.rows if rows is None else rows),
+                   "--decisions", self.write("decisions.tsv", DECISION_COLUMNS, decisions), *options]
+        command += ["--frames", self.write("frames.tsv", FRAME_COLUMNS, frames)] if frames is not None else []
+        result = subprocess.run(command, capture_output=True, text=True)
+
+        return result.returncode, result.stdout + result.stderr
+
+    def assert_fails(self, message, *options, **tables):
+        code, output = self.check(*options, **tables)
+
+        self.assertEqual(code, 1, output)
+        self.assertIn(message, output)
+
+        return output
+
+    def test_good_table_passes(self):
+        code, output = self.check()
+
+        self.assertEqual(code, 0, output)
+        self.assertIn("결과: 통과", output)
+        self.assertIn("시안을 읽은 때: 01-02 10:00 ~ 01-02 10:30", output)
+        self.assertNotIn("검사에 걸린 것", output)
+
+    # 1. 대조와 동작 가운데 한쪽이 없다
+    def test_missing_part(self):
+        self.assert_fails("「동작」 줄이 없다", rows=[cells for cells in self.rows if cells[0] != "동작"])
+        self.assert_fails("「대조」 줄이 없다", rows=[cells for cells in self.rows if cells[0] != "대조"])
+
+    def test_skipped_behavior_needs_reason(self):
+        compared_rows = [cells for cells in self.rows if cells[0] != "동작"]
+
+        code, output = self.check(rows=[*compared_rows, row("동작", "생략", "문구만 고침", "", "", "", "", "", "", "")])
+        self.assertEqual(code, 0, output)
+        self.assertIn("동작 확인 생략: 문구만 고침", output)
+
+        self.assert_fails("생략한 이유가 없다", rows=[*compared_rows, row("동작", "생략", "", "", "", "", "", "", "", "")])
+
+    # 2. 색인의 프레임 · 주석, 결정 목록의 항목에 줄이 없다
+    def test_missing_frame(self):
+        self.assert_fails("색인의 프레임인데 줄이 없다", frames=[*FRAMES, ["프레임", "빈 목록", "노드 12:90", "", "", "3", "", READ_AT]])
+
+    def test_missing_note(self):
+        self.assert_fails("색인의 주석인데 줄이 없다", frames=[*FRAMES, ["주석", "목록 표 · 주석 2", "노드 12:40", "", "", "", "", ""]])
+
+    def test_missing_decision(self):
+        self.assert_fails("결정 목록의 항목인데 줄이 없다", decisions=[*DECISIONS, ["3", "01-02", "사용자", "이름을 줄인다", "12:51", "01-02"]])
+
+    def test_index_is_required_unless_small(self):
+        self.assert_fails("프레임 색인이 없거나 비었다", frames=None)
+
+        code, output = self.check("--small", frames=None)
+        self.assertEqual(code, 0, output)
+        self.assertIn("작은 수정으로 검사", output)
+
+    # 3. 요소 수가 색인의 레이어 수와 다르다
+    def test_element_count(self):
+        frame = [*FRAMES[0][:5], "6", *FRAMES[0][6:]]
+
+        self.assert_fails("목록 표: 표 5 · 색인 6", frames=[frame, FRAMES[1]])
+
+    def test_screen_only_element_is_not_counted(self):
+        extra = row("대조", "목록 표", "도움말", "누르는 것", "있고 없음", "없음", "있음", "그대로 둠", "노드 12:30 안에 없음 · 결정 1")
+        code, output = self.check(rows=[*self.rows, extra])
+
+        self.assertEqual(code, 0, output)
+
+    # 4. 꼭 잴 항목이 빠졌다
+    def test_missing_item(self):
+        self.rows.remove(find(self.rows, "전체 보기", "이름"))
+
+        self.assertIn("「전체 보기」 아이콘: 이름", self.assert_fails("꼭 잴 항목이 빠졌다"))
+
+    def test_state_suffix_counts_as_item(self):
+        find(self.rows, "전체 보기", "색")[4] = "색 (못 누름)"
+
+        self.assertEqual(self.check()[0], 0)
+
+    def test_unknown_kind(self):
+        find(self.rows, "사진", "있고 없음")[3] = "그림"
+
+        self.assert_fails("모르는 종류다")
+
+    # 5. 값 · 노드 번호 · 읽은 때가 없거나, 근거가 될 수 없는 것뿐이거나, 두 값이 다른데 맞음이다
+    def test_missing_value(self):
+        for value in ("", "같음", "—"):
+            with self.subTest(value=value):
+                find(self.rows, "전체 보기", "크기")[6] = value
+                self.assert_fails("잰 값이 없다")
+
+    def test_missing_node(self):
+        find(self.rows, "전체 보기", "크기")[8] = "`svg`"
+
+        self.assert_fails("근거에 노드 번호가 없다")
+
+    def test_weak_source(self):
+        for source in ("명세 3절", "브리프", "PR 설명", "Button.tsx:12", "캡처로 봄"):
+            with self.subTest(source=source):
+                find(self.rows, "전체 보기", "크기")[8] = source
+                self.assert_fails("캡처뿐이다")
+
+    def test_missing_time(self):
+        find(self.rows, "전체 보기", "크기")[9] = ""
+
+        self.assert_fails("읽은 때가 없다")
+
+    def test_different_values_marked_same(self):
+        cases = [("크기", "16×17"), ("이름", "arrow"), ("색", "#1a2b3d"), ("색", "#1a2b3c@0.5")]
+
+        for item, value in cases:
+            with self.subTest(item=item, value=value):
+                self.rows = good_rows()
+                find(self.rows, "전체 보기", item)[6] = value
+                self.assert_fails("두 값이 다른데 「맞음」")
+
+    def test_rounding_and_notation_are_same(self):
+        find(self.rows, "전체 보기", "크기")[6] = "15.6px × 16.3px"
+        find(self.rows, "전체 보기", "색")[5:7] = ["글자-기본 #1a2b3c", "#1a2b3c (text)"]
+
+        self.assertEqual(self.check()[0], 0)
+
+    def test_small_difference_counts_outside_size(self):
+        find(self.rows, "머리 줄", "굵기")[6] = "0.5"
+
+        self.assert_fails("두 값이 다른데 「맞음」")
+
+    def test_full_size_capture_is_not_evidence_for_icon(self):
+        target = find(self.rows, "전체 보기", "색")
+        target[8] = "노드 12:40 · 양쪽 캡처로 봄"
+        self.assert_fails("전체 크기 캡처로 봤다")
+
+        target[8] = "노드 12:40 · 같은 자리를 확대한 캡처"
+        self.assertEqual(self.check()[0], 0)
+
+    def test_value_absent_in_design_needs_peer(self):
+        target = find(self.rows, "전체 보기", "누르면")
+        target[5:7] = ["시안에 없음", "배경 8%"]
+        target[8] = "노드 12:40"
+        self.assert_fails("견준 같은 화면의 요소")
+
+        target[8] = "노드 12:40 · 같은 화면 「메뉴 항목」 (노드 12:80) 과 같음"
+        self.assertEqual(self.check()[0], 0)
+
+    # 6. 판정 낱말이 아니거나, 통과하지 않는 판정이 남았다
+    def test_unknown_verdict(self):
+        for verdict in ("경미", "범위 밖", "고침", "정상", ""):
+            with self.subTest(verdict=verdict):
+                find(self.rows, "전체 보기", "크기")[7] = verdict
+                self.assert_fails("정해진 낱말이 아니다")
+
+    def test_open_verdicts(self):
+        for verdict in ("다름", "미확인"):
+            with self.subTest(verdict=verdict):
+                find(self.rows, "전체 보기", "크기")[6:8] = ["20×20", verdict]
+                self.assertIn("결과: 불통과", self.assert_fails("16×16 → 20×20"))
+
+        self.rows = good_rows()
+        find(self.rows, "목록 표", "넘침")[6:8] = ["59px", "결함"]
+        self.assert_fails("0 (기대 5) → 59px")
+
+    def test_only_questions_left_is_waiting(self):
+        target = find(self.rows, "금액 칸", "꼴")
+        target[4:8] = ["갈래", "「별점」 가 고정인지 모름", "설정 이름", "물음"]
+
+        self.assert_fails("결과: 답 대기")
+
+    def test_undecided_text_item_cannot_pass(self):
+        target = find(self.rows, "확인 글자", "문구")
+        target[4] = "갈래"
+
+        self.assert_fails("갈래를 정했으면")
+
+    # 7. 그대로 둠 — 결정 번호나 디자이너에게 알린 날짜가 없다
+    def test_kept_without_decision(self):
+        find(self.rows, "사진", "있고 없음")[8] = "노드 12:70 · 서버가 값을 안 줌"
+
+        self.assert_fails("결정 번호가 없다")
+
+    def test_kept_with_unknown_decision(self):
+        find(self.rows, "사진", "있고 없음")[8] = "노드 12:70 · 결정 9 · 디자이너에게 01-02 알림"
+
+        self.assert_fails("결정 목록에 없는 결정 번호다")
+
+    def test_kept_without_telling_designer(self):
+        find(self.rows, "사진", "있고 없음")[8] = "노드 12:70 · 결정 2"
+
+        self.assert_fails("디자이너에게 알린 날짜가 없다")
+
+    # 8. 결정 줄의 화면 값이 결정과 다르다 (그대로 둠으로 넘길 수 없다)
+    def test_screen_differs_from_decision(self):
+        for verdict in ("맞음", "그대로 둠"):
+            with self.subTest(verdict=verdict):
+                find(self.rows, "줄", "누르면")[6:8] = ["같은 창", verdict]
+                self.assert_fails("화면 값이 결정과 다르다")
+
+    # 9. 샘플 값이 꼴이 아니거나 코드에 박혀 있다
+    def test_sample_is_not_pattern(self):
+        find(self.rows, "금액 칸", "꼴")[5:7] = ["12,340원", "12,340원"]
+
+        self.assert_fails("꼴이 아니다")
+
+    def test_sample_in_source(self):
+        source = os.path.join(self.folder.name, "src")
+        os.makedirs(os.path.join(source, "node_modules"))
+
+        for name, content in (("total.js", "const total = 112,340원;\n"), ("node_modules/x.js", "12,340원\n"), ("a.test.js", "12,340원\n")):
+            with open(os.path.join(source, name), "w", encoding="utf-8") as target:
+                target.write(content)
+
+        self.assertEqual(self.check("--src", source)[0], 0)
+
+        with open(os.path.join(source, "row.js"), "w", encoding="utf-8") as target:
+            target.write("// 줄\nconst amount = '12,340원';\n")
+
+        self.assert_fails("「12,340원」 row.js:2", "--src", source)
+
+    # 10. 따라온 줄의 원인이 없거나, 원인은 닫혔는데 그대로다
+    def test_missing_cause(self):
+        find(self.rows, "전체 보기", "크기")[8] += " ← 99"
+
+        self.assert_fails("가리키는 원인 줄이 없다")
+
+    def test_cause_closed_but_follower_open(self):
+        find(self.rows, "전체 보기", "크기")[6:9] = ["20×20", "다름", "노드 12:40 ← 1"]
+
+        self.assert_fails("원인은 닫혔는데")
+
+    def test_causes_in_circle(self):
+        self.rows[0][8] += " ← 2"
+        self.rows[1][8] += " ← 1"
+
+        self.assert_fails("서로를 가리킨다")
+
+    def test_summary_lists_only_causes(self):
+        self.rows[0][6:8] = ["arrow", "다름"]
+        self.rows[1][6:9] = ["20×20", "다름", "노드 12:40 ← 1"]
+
+        output = self.assert_fails("고칠 줄 (원인만) 1줄")
+        self.assertIn("share → arrow  (따라온 줄 1)", output)
+
+    # 11. 지난 표나 방금 다시 읽은 시안과 기준 값이 다르다
+    def test_changed_design_needs_remeasure(self):
+        previous = good_rows()
+        find(previous, "전체 보기", "이름")[5:7] = ["arrow", "arrow"]
+        path = self.write_result("prev.tsv", previous)
+
+        self.assertIn("시안의 값이 달라진 줄 1", self.assert_fails("다시 잰 줄이 아니다", "--prev", path))
+
+        find(self.rows, "전체 보기", "이름")[9] = LATER
+        code, output = self.check("--prev", path)
+        self.assertEqual(code, 0, output)
+        self.assertIn("arrow → share", output)
+
+    def test_fresh_design_differs(self):
+        fresh = [cells for cells in good_rows() if cells[0] == "대조" and cells[3] != "주석"]
+        self.assertEqual(self.check("--now", self.write_result("now.tsv", fresh))[0], 0)
+
+        find(fresh, "확인 글자", "문구")[4:6] = ["갈래", "저장"]
+        self.rows.append(row("대조", "목록 표 · 확인 창", "확인 글자 (2)", "글자", "문구", "확인 완료", "확인 완료", "맞음", "노드 12:56"))
+        output = self.assert_fails("표를 쓴 뒤 시안이 바뀌었다", "--now", self.write_result("now.tsv", fresh))
+
+        self.assertIn("확인 → 저장", output)
+        self.assertIn("옛 값 그대로 쓰는 다른 요소다", output)
+        self.assertIn("시안에서 없어진 요소다", output)
+
+    def test_fresh_design_has_new_element(self):
+        fresh = [cells for cells in good_rows() if cells[0] == "대조" and cells[3] != "주석"]
+        fresh += compared("새 꼬리표", "상자", "12:99", 크기="20×20")
+
+        self.assert_fails("노드 12:99 「새 꼬리표」", "--now", self.write_result("now.tsv", fresh))
+
+    def test_frame_edited_after_reading(self):
+        frame = [*FRAMES[0][:6], "01-02 11:00", FRAMES[0][7]]
+
+        self.assert_fails("나중에 편집된 프레임이다", frames=[frame, FRAMES[1]])
+
+    # 고친 줄은 새 화면에서 다시 잰 때가 있어야 닫힌다
+    def test_fixed_row_needs_remeasure(self):
+        previous = good_rows()
+        find(previous, "전체 보기", "색")[6:8] = ["#000000", "다름"]
+        path = self.write_result("prev.tsv", previous)
+        self.assert_fails("새 화면에서 다시 잰 때가 없다", "--prev", path)
+
+        find(self.rows, "전체 보기", "색")[9] = LATER
+        self.assertEqual(self.check("--prev", path)[0], 0)
+
+    def test_open_row_cannot_disappear(self):
+        previous = [*good_rows(), row("대조", "목록 표", "꼬리표", "상자", "크기", "20×20", "24×24", "다름", "노드 12:88")]
+
+        self.assert_fails("다름 · 결함이던 줄이 사라졌다", "--prev", self.write_result("prev.tsv", previous))
+
+    def test_duplicate_numbers(self):
+        path = self.write("dup.tsv", RESULT_COLUMNS, [["1", *cells] for cells in self.rows])
+        result = subprocess.run([sys.executable, SCRIPT, path, "--small"], capture_output=True, text=True)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("번호가 비었거나 겹친다", result.stdout)
+
+    def test_duplicate_element_names(self):
+        self.rows.append(list(find(self.rows, "전체 보기", "크기")))
+
+        self.assert_fails("같은 항목이 두 줄 이상이다")
+
+    def test_wrong_columns(self):
+        path = self.write("bad.tsv", ["번호", "요소"], [])
+        result = subprocess.run([sys.executable, SCRIPT, path], capture_output=True, text=True)
+
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("열 이름과 다르다", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

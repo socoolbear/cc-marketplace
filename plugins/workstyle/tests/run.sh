@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh), 결정 질문 기록 (tests/test_decide.py), Fable 쉼 자동 켜기 (tests/test_fable_pause.py), 안전 훅 실행기 확인 (가짜 설정 폴더 · PATH 로 hooks/require-safety-runtime.sh).
+# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh), 결정 질문 기록 (tests/test_decide.py), Fable 쉼 자동 켜기 (tests/test_fable_pause.py), 안전 훅 실행기 확인 (가짜 설정 폴더 · PATH 로 hooks/require-safety-runtime.sh), 화면 대조 스크립트 (tests/test_check_result.py · test_figma_read.py · test_measure.py).
 #
 #   bash tests/run.sh
 
@@ -277,6 +277,27 @@ runSafetyHook "/usr/bin:/bin"
 [[ -x "${SAFETY_HOOK}" ]]; check "안전 훅: 실행 권한"
 jq -e '.hooks.PreToolUse | map(select(has("matcher") | not) | .hooks[] | select(.command == "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/require-safety-runtime.sh\"" and .timeout == 5)) | length == 1' \
   "${PLUGIN_ROOT}/hooks/hooks.json" >/dev/null; check "안전 훅: hooks.json 등록 (모든 도구, /bin/sh)"
+
+# 16. 화면 대조 스크립트 — 결과표 검사 · Figma 복사 데이터 풀기 (node) · 화면 값 재기 (Chrome). 도구가 없는 시험은 건너뛰고 알린다
+for suite in "결과표 검사:test_check_result.py" "Figma 복사 데이터 풀기:test_figma_read.py" "화면 값 재기:test_measure.py"; do
+  name="${suite%%:*}"
+  OUT=$(python3 "${PLUGIN_ROOT}/tests/${suite#*:}" -v 2>&1)
+  RC=$?
+  skipped=$(sed -n "s/.*skipped '\(.*\)'$/\1/p" <<<"${OUT}" | sort -u | paste -sd ',' -)
+  count="$(grep -m1 '^Ran' <<<"${OUT}"), $(tail -1 <<<"${OUT}")"
+
+  if [[ ${RC} -ne 0 ]]; then
+    fail "${name}" "${OUT}"
+  elif [[ -n "${skipped}" ]]; then
+    echo "건너뜀 ${name} — ${skipped} (${count})"
+  else
+    ok "${name}: ${count}"
+  fi
+done
+
+for script in check-result figma-read; do
+  compgen -G "${PLUGIN_ROOT}/skills/*/scripts/${script}" >/dev/null && [[ -x "$(compgen -G "${PLUGIN_ROOT}/skills/*/scripts/${script}")" ]]; check "${script}: 실행 권한"
+done
 
 echo
 echo "통과 ${passed} · 실패 ${failed}"
