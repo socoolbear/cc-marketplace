@@ -2,8 +2,9 @@
 """결과표 (TSV) 를 검사하고 사람이 읽을 요약을 낸다 (python3 표준 라이브러리만).
 
   check-result <결과표.tsv> --frames <프레임 색인.tsv> [--old-features <옛 화면의 기능 목록.tsv>] [--decisions <결정 목록.tsv>]
-               [--prev <지난 결과표.tsv>] [--now <다시 읽은 시안 줄.tsv>] [--src <코드 폴더>] [--small] [--all]
+               [--raw <measure.js 출력.tsv> …] [--prev <지난 결과표.tsv>] [--now <다시 읽은 시안 줄.tsv>] [--src <코드 폴더>] [--small] [--all]
 
+  --raw        measure.js 가 낸 줄을 고치지 않고 남긴 파일들. 화면 값이 근거에 적힌 선택자의 원본 값과 같은지 본다 (완료 전 검사에는 꼭 준다)
   --old-features  이미 있던 화면의 기능 · 동작 목록. 항목마다 「동작」 줄이 있어야 한다.
                옛 화면이 없으면 파일 대신 결과표에 `동작 | 옛 화면 없음 | 이유` 줄을 적는다 (작은 수정은 둘 다 없어도 된다)
   --decisions  Figma 와 다르게 하기로 한 결정. 없으면 결정이 하나도 없는 것으로 본다
@@ -15,7 +16,7 @@
 
 종료 코드: 0 통과 · 1 불통과나 답 대기 · 2 파일이나 쓰는 법이 틀렸다.
 표의 열과 판정 규칙은 references/tables.md, 꼭 잴 항목은 references/must-measure.md 에 있다.
-표에 적힌 것만 본다 — 지어낸 값은 잡지 못하므로 원본 출력을 남기고 표본을 다시 읽는다.
+--raw 없이는 표에 적힌 것만 본다. 시안 쪽 값은 원본과 견주지 않으므로 표본을 다시 읽는다.
 """
 
 import argparse
@@ -55,6 +56,12 @@ WEAK_SOURCE = re.compile(r"명세|브리프|PR\b|기획서|설명|캡처|스크�
 DECISION = re.compile(r"결정\s*(\d+)")
 OLD_FEATURE = re.compile(r"옛 기능\s*(\d+)")
 SWAPPED_RESPONSE = "바꿔 띄"
+HAND_READ = re.compile(r"손으로 읽음\s*[—–-]\s*\S")
+SELECTOR = re.compile(r"`([^`]*)`")
+MOVED = re.compile(r"자리를 (-?[\d.]+),(-?[\d.]+) 옮김")
+NOT_LISTED = re.compile(r"위 (\d+)줄은 목록이 아님")
+# 스크립트가 재지 않고 사람이 보거나 눌러서 적는 항목
+WRITTEN_ITEMS = {"꼴", "누르면", "올렸을 때"}
 CAUSE = re.compile(r"←\s*(\d+)(?![\d:])")
 TOLD_DESIGNER = re.compile(r"디자이너[^·/|]*?\d{1,2}-\d{1,2}")
 SAMPLE = re.compile(r"\(예 (.+)\)\s*$")
@@ -420,6 +427,133 @@ def check_match(row, report):
         report.fail("값과 근거", f"두 값이 다른데 「{row['판정']}」 이다", row, f"{row['기준 값']} → {row['화면 값']}")
 
 
+def names_in(value):
+    """괄호 안의 이름들. 글꼴은 (스타일 이름, 글꼴 이름, 자간)"""
+    return [name.strip() for group in re.findall(r"\(([^()]*)\)", value) for name in group.split(",") if not name.strip().startswith("자간")]
+
+
+def has_design_name(row):
+    """화면 값에 시안에서만 나오는 이름 (색 변수 · 글자 스타일) 이 있는가. 화면에서 잰 값의 괄호에는 글꼴 이름만 있다"""
+    if row["종류"] == "주석" or base_item(row["항목"]) in EXACT_ITEMS | WRITTEN_ITEMS:
+        return False
+
+    expected, actual = names_in(row["기준 값"]), names_in(row["화면 값"])
+
+    if base_item(row["항목"]) == "글꼴":
+        return len(expected) > 1 and expected[0] in actual
+
+    return bool(actual)
+
+
+def written_item(row):
+    """사람이 적는 줄이면 그 이름, 잰 값이면 빈 글"""
+    item = base_item(row["항목"])
+
+    if row["종류"] == "주석":
+        return "주석"
+
+    if item == "있고 없음" and row["화면 값"] == "없음":
+        return "화면에 없음"
+
+    is_pattern = item == "건수" and "{" in row["화면 값"]
+
+    return item if item in WRITTEN_ITEMS or is_pattern else ""
+
+
+def is_moved_place(row, raw_value):
+    """figma-read 는 시안이 기준으로 삼은 끝만 남기고, 옮긴 만큼을 근거에 적는다"""
+    moved = MOVED.search(row["근거"])
+    shift = [float(number) for number in moved.groups()] if moved else [0, 0]
+    places = dict(re.findall(r"(왼쪽|가운데|오른쪽|첫 줄|위) (-?[\d.]+)(?= · |$)", raw_value))
+    written = re.findall(r"(왼쪽|가운데|오른쪽|첫 줄|위) (-?[\d.]+)(?= · |$)", row["화면 값"])
+    moves = [(number, places.get(name), shift[name in ("첫 줄", "위")]) for name, number in written]
+
+    return bool(moves) and all(raw and abs(float(raw) + move - float(number)) < 0.15 for number, raw, move in moves)
+
+
+def is_raw_value(row, raw_value):
+    item = base_item(row["항목"])
+    value = row["화면 값"]
+
+    if squeeze(value) == squeeze(raw_value):
+        return True
+
+    if item == "자리":
+        return is_moved_place(row, raw_value)
+
+    if item == "건수":
+        unlisted = NOT_LISTED.search(row["근거"])
+        counts = [value, raw_value, unlisted.group(1) if unlisted else "0"]
+        return all(count.isdigit() for count in counts) and int(counts[0]) + int(counts[2]) == int(counts[1])
+
+    return item not in EXACT_ITEMS and canonical(value) == canonical(raw_value)
+
+
+def find_raw_values(row, raw):
+    """같은 프레임의 같은 선택자에서 잰 그 항목의 값들. 선택자가 원본에 없으면 None"""
+    selector = SELECTOR.search(row["근거"])
+    measured = raw.get((row["프레임 · 조건"], selector.group(1))) if selector else None
+    item = "갈래" if row["종류"] == "글자" and row["항목"] in EXACT_ITEMS else base_item(row["항목"])
+
+    if not measured:
+        return None
+
+    if item == "있고 없음":
+        return ["있음"] if any(source["종류"] == row["종류"] for source in measured) else []
+
+    # 한 요소가 상자이면서 글자일 때 같은 이름의 항목 (자리) 이 둘이다
+    same_group = [source for source in measured if all((source["종류"] == kind) == (row["종류"] == kind) for kind in ("글자", "목록"))]
+    values = [source["화면 값"] for source in same_group if source["항목"] == item]
+
+    # 줄 수는 두 줄 이상일 때만 나온다
+    return values or (["1"] if item == "줄 수" and same_group else [])
+
+
+def check_raw(rows, raw_rows, report):
+    """화면 값이 measure.js 가 낸 값 그대로인지 본다. 화면 값을 무엇으로 얻었는지 센 것을 돌려준다"""
+    raw = defaultdict(list)
+    origins = Counter()
+
+    for source in raw_rows or []:
+        raw[(source["프레임 · 조건"], "".join(SELECTOR.findall(source["근거"])[:1]))].append(source)
+
+    measured_frames = {frame for frame, _ in raw}
+
+    for row in rows:
+        if row["부분"] != "대조" or not has_value(row["항목"], row["화면 값"]):
+            continue
+
+        if has_design_name(row):
+            report.fail("화면 값", "화면 값에 시안의 토큰 이름이 있다 — 시안 값을 옮긴 것이다 (measure.js 가 낸 값을 적는다)", row, row["화면 값"])
+
+        if written_item(row):
+            origins[f"사람이 적음 ({written_item(row)})"] += 1
+        elif HAND_READ.search(row["근거"]):
+            origins["손으로 읽음"] += 1
+        elif raw_rows is None:
+            origins["견주지 않음"] += 1
+        else:
+            origins[compare_with_raw(row, find_raw_values(row, raw), measured_frames, report)] += 1
+
+    return origins
+
+
+def compare_with_raw(row, values, measured_frames, report):
+    if row["프레임 · 조건"] not in measured_frames:
+        report.fail("화면 값", "원본 (--raw) 에 그 이름의 프레임이 없다 (잴 때 measure.js 의 frame 을 결과표의 이름으로 준다)", row, row["프레임 · 조건"])
+        return "원본에 없음"
+
+    if values is None:
+        report.fail("화면 값", "근거의 선택자가 없거나 그 프레임의 원본 (--raw) 에 없다 (스크립트로 못 잰 값이면 근거에 「손으로 읽음 — 무엇으로」)", row)
+        return "원본에 없음"
+
+    if not any(is_raw_value(row, value) for value in values):
+        report.fail("화면 값", "화면 값이 원본 (--raw) 과 다르다 (스크립트로 못 잰 값이면 근거에 「손으로 읽음 — 무엇으로」)", row, f"원본 {' 또는 '.join(values) or '그 항목 없음'} → 표 {row['화면 값']}")
+        return "원본과 다름"
+
+    return "원본과 같음"
+
+
 def check_verdicts(rows, report):
     for row in rows:
         if is_skip(row) or row["부분"] not in VERDICTS:
@@ -736,7 +870,7 @@ def decide(rows, report):
     return "답 대기" if is_waiting else "불통과"
 
 
-def print_summary(rows, frames, changes, expectations, report, options):
+def print_summary(rows, frames, changes, expectations, origins, report, options):
     verdict = decide(rows, report)
     parts = Counter(row["부분"] for row in rows)
     verdicts = Counter(row["판정"] or "(빈칸)" for row in rows if not is_skip(row))
@@ -757,6 +891,11 @@ def print_summary(rows, frames, changes, expectations, report, options):
     print(f"화면을 잰 때: {time_range([row for row in rows if row['부분'] != '결정'])}")
 
     print("통과한 줄을 확인한 것: " + " · ".join(f"{name} {count}" for name, count in sources.most_common()))
+
+    print("화면 값을 얻은 길: " + " · ".join(f"{name} {count}" for name, count in origins.most_common()))
+
+    if not options.raw:
+        print("알림: 화면 값을 원본 출력과 견주지 않았다 — 완료 전 검사에는 --raw 를 준다")
 
     print_rows("고칠 줄 (원인만)", [row for row in roots if row["판정"] in OPEN_FIXES], followers)
     print_rows("물을 것", [row for row in rows if row["판정"] == "물음"], followers)
@@ -784,6 +923,7 @@ def parse_arguments():
     parser.add_argument("--frames")
     parser.add_argument("--old-features")
     parser.add_argument("--decisions")
+    parser.add_argument("--raw", nargs="+")
     parser.add_argument("--prev")
     parser.add_argument("--now")
     parser.add_argument("--src")
@@ -800,6 +940,7 @@ def main():
     frames = read_table(options.frames, FRAME_COLUMNS) if options.frames else []
     features = read_table(options.old_features, OLD_FEATURE_COLUMNS) if options.old_features else []
     decisions = read_table(options.decisions, DECISION_COLUMNS) if options.decisions else []
+    raw_rows = [row for path in options.raw for row in read_table(path, RESULT_COLUMNS) if row["부분"] == "대조"] if options.raw else None
     report = Report()
     changes = []
 
@@ -815,6 +956,7 @@ def main():
     check_index(rows, frames, decisions, report)
     check_items(rows, must_measure, report)
     check_evidence(rows, report)
+    origins = check_raw(rows, raw_rows, report)
     check_verdicts(rows, report)
     check_kept(rows, decisions, report)
     check_decisions(rows, report)
@@ -830,7 +972,7 @@ def main():
         latest = check_fresh(rows, read_table(options.now, RESULT_COLUMNS), report)
         changes += [(row, f"{row['기준 값']} → {new}") for row, new in latest]
 
-    return print_summary(rows, frames, changes, expectations, report, options)
+    return print_summary(rows, frames, changes, expectations, origins, report, options)
 
 
 if __name__ == "__main__":

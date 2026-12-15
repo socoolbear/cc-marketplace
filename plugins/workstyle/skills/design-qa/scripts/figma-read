@@ -1586,23 +1586,26 @@ function rootOffset(rows, screenRows, pairs) {
 }
 
 // 화면 줄에는 세 끝이 모두 있다. 시안이 기준으로 삼은 끝만 남기고 바깥 상자의 어긋남을 뺀다.
-// 목록에 기댄 높이는 그 목록의 화면 자리에서 다시 잰다
+// 목록에 기댄 높이는 그 목록의 화면 자리에서 다시 잰다. 얼마나 옮겼는지를 근거에 남겨 원본 값과 되짚을 수 있게 한다
 function screenPlace(row, screen, offset, lists) {
   const parts = placeParts(screen);
   const list = lists.get(row.anchor?.list);
+  const shift = { ...offset };
 
-  return Object.keys(placeParts(row['기준 값'])).map((name) => {
+  const value = Object.keys(placeParts(row['기준 값'])).map((name) => {
     const plain = name.replace(`${row.anchor?.name} `, '');
-    const shift = /첫 줄|위/.test(plain) ? offset.top : offset.left;
+    const side = /첫 줄|위/.test(plain) ? 'top' : 'left';
 
     if (plain === name || !list) {
-      return `${plain} ${round(parts[plain] + shift)}`;
+      return `${plain} ${round(parts[plain] + shift[side])}`;
     }
 
-    const start = row.anchor.name === '목록 아래' ? list.bottom : Math.max(...list.tops.filter((top) => top <= parts[plain] + 0.5));
+    shift.top = -(row.anchor.name === '목록 아래' ? list.bottom : Math.max(...list.tops.filter((top) => top <= parts[plain] + 0.5)));
 
-    return `${name} ${round(parts[plain] - start)}`;
+    return `${name} ${round(parts[plain] + shift.top)}`;
   }).join(' · ');
+
+  return { value, note: shift.left || shift.top ? ` · 자리를 ${round(shift.left)},${round(shift.top)} 옮김` : '' };
 }
 
 const isCountOf = (screen) => screen['종류'] === '목록' && screen['항목'] === '건수';
@@ -1636,8 +1639,9 @@ function findScreenLists(rows, screenRows, pairs) {
     const tops = valueOf(list, '줄마다 위').split('/').map(Number);
     const first = Math.max(...tops.filter((top) => top <= Math.min(...heights) + 0.5));
     // 같은 상자에 든 제목은 첫 줄보다 위에 있으므로 세지 않는다
-    const count = String(tops.filter((top) => top >= first).length);
-    lists.set(node, { path, count, evidence: list['근거'], at: list['읽은 때'], keptRows, tops, first, bottom: Number(valueOf(list, '끝')) });
+    const count = tops.filter((top) => top >= first).length;
+    const note = count < tops.length ? ` · 위 ${tops.length - count}줄은 목록이 아님` : '';
+    lists.set(node, { path, count: String(count), evidence: list['근거'] + note, at: list['읽은 때'], keptRows, tops, first, bottom: Number(valueOf(list, '끝')) });
   }
 
   return lists;
@@ -1692,8 +1696,8 @@ function joinScreen(rows, screenRows, pairsFile, frame, frameId) {
       continue;
     }
 
-    const value = row['항목'] === '자리' ? screenPlace(row, match['화면 값'], offset, lists) : match['화면 값'];
-    const filled = { ...row, '화면 값': value, 근거: `${row['근거']} / ${match['근거']}`, '읽은 때': match['읽은 때'] };
+    const { value, note } = row['항목'] === '자리' ? screenPlace(row, match['화면 값'], offset, lists) : { value: match['화면 값'], note: '' };
+    const filled = { ...row, '화면 값': value, 근거: `${row['근거']} / ${match['근거']}${note}`, '읽은 때': match['읽은 때'] };
     const wrapped = row['종류'] === '글자' && row['항목'] === '자리' && screenRows.find((screen) => names.includes(screen['요소']) && screen['항목'] === '줄 수');
     joined.push(filled);
 

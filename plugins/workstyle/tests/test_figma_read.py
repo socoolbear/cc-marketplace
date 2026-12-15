@@ -559,6 +559,7 @@ class FigmaReadTest(unittest.TestCase):
         _, rows, errors = self.read_rows(make_list_nodes(), "7:2", "--screen", screen, "--pairs", self.write("pairs.tsv", output))
         shown = {(row["요소"], row["항목"]): row["화면 값"] for row in rows}
         self.assertEqual(shown[("줄 묶음", "건수")], "100")
+        self.assertIn(" · 자리를 0,-4060 옮김", next(row["근거"] for row in rows if (row["요소"], row["항목"]) == ("모두 보기", "자리")))
         self.assertEqual(shown[("가장 긴 이름이 적힌 줄", "자리")], "왼쪽 140 · 줄 위에서 첫 줄 11")
         self.assertEqual(shown[("모두 보기", "자리")], "왼쪽 20 · 목록 아래 첫 줄 31")
         self.assertEqual([row["요소"] for row in rows if row["기준 값"] == "없음" and row["항목"] == "있고 없음"], [])
@@ -572,6 +573,7 @@ class FigmaReadTest(unittest.TestCase):
         _, rows, errors = self.read_rows(nodes, "7:2", "--screen", screen, "--every-row", "7:4", "--pairs", self.write("pairs.tsv", "7:6\t판\n7:5\t모두 보기\n"))
 
         self.assertIn("24,0 만큼", errors)
+        self.assertIn("/ `i` · 자리를 24,0 옮김", next(row["근거"] for row in rows if (row["요소"], row["항목"]) == ("모두 보기", "자리")))
         self.assertEqual([(row["항목"], row["기준 값"], row["화면 값"]) for row in rows if row["요소"] == "모두 보기" and row["항목"] in ("자리", "줄 수")],
                          [("자리", "왼쪽 20 · 첫 줄 251", "왼쪽 20 · 첫 줄 251"), ("줄 수", "1", "2")])
 

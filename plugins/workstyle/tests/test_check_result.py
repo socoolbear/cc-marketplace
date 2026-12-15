@@ -83,6 +83,16 @@ class CheckResultTest(unittest.TestCase):
 
         return path
 
+    def write_raw(self, *rows, frame="목록 표"):
+        """measure.js 가 낸 줄. rows: (선택자, 종류, 항목, 값)"""
+        lines = [row("대조", frame, selector, kind, item, "", value, "", f"`{selector}`") for selector, kind, item, value in rows]
+
+        return self.write_result(f"raw-{len(os.listdir(self.folder.name))}.tsv", lines)
+
+    def write_good_raw(self):
+        return self.write_raw(*[("td", cells[3], "갈래" if cells[4] == "문구" else cells[4], cells[6]) for cells in self.rows if cells[0] == "대조" and "`td`" in cells[8]],
+                              ("thead", "선", "색", "#d0d0d0"))
+
     def write_result(self, name, rows):
         return self.write(name, RESULT_COLUMNS, [[str(number), *cells] for number, cells in enumerate(rows, 1)])
 
@@ -260,7 +270,7 @@ class CheckResultTest(unittest.TestCase):
 
     def test_rounding_and_notation_are_same(self):
         find(self.rows, "전체 보기", "크기")[6] = "15.6px × 16.3px"
-        find(self.rows, "전체 보기", "색")[5:7] = ["글자-기본 #1a2b3c", "#1a2b3c (text)"]
+        find(self.rows, "전체 보기", "색")[5:7] = ["글자-기본 #1a2b3c", "#1A2B3C"]
         find(self.rows, "확인 글자", "자리")[5:7] = ["왼쪽 20 · 첫 줄 71 (Figma 는 21)", "왼쪽 20.6 · 첫 줄 70.3"]
         self.assertEqual(self.check()[0], 0)
 
@@ -271,6 +281,72 @@ class CheckResultTest(unittest.TestCase):
         find(self.rows, "머리 줄", "굵기")[6] = "0.5"
 
         self.assert_fails("두 값이 다른데 「맞음」")
+
+    # 화면 값이 measure.js 가 낸 값 그대로인가
+    def test_raw_values_pass(self):
+        code, output = self.check("--raw", self.write_good_raw())
+        self.assertEqual(code, 0, output)
+        self.assertIn("사람이 적음 (주석) 2", output)
+        self.assertNotIn("견주지 않았다", output)
+
+        code, output = self.check()
+        self.assertEqual(code, 0, output)
+        self.assertIn("화면 값을 원본 출력과 견주지 않았다", output)
+
+    def test_design_value_copied_to_screen(self):
+        self.rows += compared("고른 칸", "상자", "12:60", 크기="20×20", 모서리="4", 그림자="없음", 배경="#ffffff")
+        for cells in self.rows[-4:]:
+            cells[8] = "노드 12:60 / `div > button`"
+        frames = [[*FRAMES[0][:5], "6", *FRAMES[0][6:]], *FRAMES[1:]]
+        raw = self.write_raw(*[("div > button", "상자", item, value) for item, value in (("크기", "20×20"), ("모서리", "4"), ("그림자", "없음"), ("배경", "없음"))])
+        output = self.assert_fails("화면 값이 원본 (--raw) 과 다르다", "--raw", self.write_good_raw(), raw, frames=frames)
+
+        self.assertIn("원본 없음 → 표 #ffffff", output)
+        self.assertIn("원본과 다름 1", output)
+
+    def test_design_name_in_screen_value(self):
+        for element, item, values in (("전체 보기", "색", ["#1a2b3c (글자-기본)"] * 2), ("확인 글자", "글꼴", ["14/22 500 (본문, 가나체)"] * 2)):
+            with self.subTest(item=item):
+                self.rows = good_rows()
+                find(self.rows, element, item)[5:7] = values
+                self.assert_fails("화면 값에 시안의 토큰 이름이 있다")
+
+        self.rows = good_rows()
+        find(self.rows, "확인 글자", "글꼴")[5:7] = ["14/22 500 (본문, 가나체, 자간 -0.1)", "14/22 500 (가나체, 자간 -0.1)"]
+        self.assertEqual(self.check()[0], 0)
+
+    def test_value_read_by_hand(self):
+        raw = self.write_good_raw()
+        target = find(self.rows, "전체 보기", "색")
+        target[8] = "노드 12:40 · 손으로 읽음"
+        self.assert_fails("근거의 선택자가 없거나", "--raw", raw)
+
+        target[8] = "노드 12:40 · 손으로 읽음 — 개발자 도구의 계산된 스타일"
+        code, output = self.check("--raw", raw)
+        self.assertEqual(code, 0, output)
+        self.assertIn("손으로 읽음 1", output)
+
+    def test_raw_needs_same_frame(self):
+        self.assert_fails("원본 (--raw) 에 그 이름의 프레임이 없다", "--raw", self.write_raw(("td", "글자", "색", "#1a2b3c"), frame="다른 표"))
+
+    def test_moved_place(self):
+        raw = self.write_raw(("td", "글자", "자리", "왼쪽 -4 · 가운데 21 · 오른쪽 46 · 첫 줄 251"), ("td", "상자", "자리", "왼쪽 0 · 가운데 9 · 오른쪽 18 · 위 0"), frame="다른 표")
+        place = row("대조", "다른 표", "글", "글자", "자리", "왼쪽 20 · 목록 아래 첫 줄 31", "왼쪽 20 · 목록 아래 첫 줄 31", "맞음", "노드 12:61 / `td` · 자리를 24,-220 옮김")
+        self.rows.append(place)
+        self.assertNotIn("다른 표 · 「글」 글자 자리", self.check("--raw", self.write_good_raw(), raw)[1])
+        self.assertNotIn("화면 값이 원본", self.check("--raw", self.write_good_raw(), raw)[1])
+
+        place[6] = "왼쪽 21 · 목록 아래 첫 줄 31"
+        self.assert_fails("화면 값이 원본 (--raw) 과 다르다", "--raw", self.write_good_raw(), raw)
+
+    def test_list_count_without_heading(self):
+        raw = self.write_raw(("ul", "목록", "건수", "5"), frame="다른 표")
+        count = row("대조", "다른 표", "줄 묶음", "목록", "건수", "4", "4", "맞음", "노드 12:62 / `ul` · 위 1줄은 목록이 아님")
+        self.rows.append(count)
+        self.assertNotIn("화면 값이 원본", self.check("--raw", self.write_good_raw(), raw)[1])
+
+        count[5:7] = ["5", "3"]
+        self.assert_fails("화면 값이 원본 (--raw) 과 다르다", "--raw", self.write_good_raw(), raw)
 
     def test_full_size_capture_is_not_evidence_for_icon(self):
         target = find(self.rows, "전체 보기", "색")
