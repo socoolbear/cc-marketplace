@@ -20,7 +20,7 @@
   const PRESSABLE = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[onclick],[role=button],[role=link],[role=tab],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option],[role=checkbox],[role=radio],[role=switch],[role=combobox]';
   const SHAPES = 'path,circle,ellipse,rect,line,polyline,polygon,use,text';
   const SKIPPED = ['STYLE', 'SCRIPT', 'TEMPLATE', 'NOSCRIPT', 'HEAD', 'META', 'LINK'];
-  const ALIGNMENTS = { 'flex-start': '시작', start: '시작', left: '시작', normal: '시작', stretch: '시작', center: '가운데', 'flex-end': '끝', end: '끝', right: '끝', 'space-between': '양 끝', 'space-around': '양 끝', 'space-evenly': '양 끝', baseline: '글자 기준선' };
+  const ALIGNMENTS = { 'flex-start': '시작', start: '시작', 'flow-start': '시작', 'self-start': '시작', left: '시작', normal: '시작', stretch: '시작', center: '가운데', 'flex-end': '끝', end: '끝', 'flow-end': '끝', 'self-end': '끝', right: '끝', 'space-between': '양 끝', 'space-around': '양 끝', 'space-evenly': '양 끝', baseline: '글자 기준선' };
   const TEXT_ALIGNMENTS = { start: '왼쪽', left: '왼쪽', '-webkit-left': '왼쪽', center: '가운데', '-webkit-center': '가운데', end: '오른쪽', right: '오른쪽', '-webkit-right': '오른쪽', justify: '양 끝' };
   const IMAGE_FITS = { cover: '채움', contain: '맞춤', fill: '늘림', none: '원래 크기', 'scale-down': '맞춤' };
 
@@ -151,10 +151,91 @@
     return range.getBoundingClientRect();
   }
 
+  // 글자가 차지한 줄. 가장자리와 첫 줄의 가운데 높이, 줄 수를 낸다. 잘려서 안 보이는 부분은 뺀다
+  function textLines(element, style) {
+    const box = element.getBoundingClientRect();
+    const nodes = ownTextNodes(element);
+
+    if (!nodes.length) {
+      const inset = (side) => parseFloat(style[`border${side}Width`]) + parseFloat(style[`padding${side}`]);
+      const isMultiline = element.tagName === 'TEXTAREA';
+      const middle = isMultiline ? box.top + inset('Top') + (parseFloat(style.lineHeight) || 0) / 2 : (box.top + box.bottom) / 2;
+      return { left: box.left + inset('Left'), right: box.right - inset('Right'), middle, count: 1 };
+    }
+
+    const isClipped = style.overflowX !== 'visible';
+    const rects = nodes.flatMap((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return [...range.getClientRects()];
+    }).filter((rect) => rect.width > 0 && !(isClipped && rect.top >= box.bottom - 1)).sort((first, second) => first.top - second.top);
+
+    if (!rects.length) {
+      return { left: box.left, right: box.right, middle: (box.top + box.bottom) / 2, count: 1 };
+    }
+
+    const lines = rects.filter((rect, index) => index === 0 || rect.top > rects[index - 1].top + rect.height / 2);
+    const right = Math.max(...rects.map((rect) => rect.right));
+
+    return { left: Math.min(...rects.map((rect) => rect.left)), right: isClipped ? Math.min(right, box.right) : right, middle: (rects[0].top + rects[0].bottom) / 2, count: lines.length };
+  }
+
   const isShown = (element, style, rect) => style.visibility === 'visible' && rect.width > 0 && rect.height > 0 && !(rect.width <= 1 && rect.height <= 1);
 
-  function hasFrame(style) {
-    return style.borderTopLeftRadius !== '0px' || style.boxShadow !== 'none' || SIDES.some((side) => borderWidth(style, side) > 0);
+  const isFocused = (element) => element.getRootNode().activeElement === element;
+
+  function shadowsOf(style) {
+    if (style.boxShadow === 'none') {
+      return [];
+    }
+
+    return style.boxShadow.split(/,(?![^(]*\))/).map((shadow) => {
+      const color = shadow.match(/[a-z-]+\([^)]*\)|#[0-9a-f]+/i)?.[0] || '';
+      const [x = 0, y = 0, blur = 0, spread = 0] = shadow.replace(color, '').match(/-?[\d.]+px/g).map(parseFloat);
+
+      return { x, y, blur, spread, color: hexOf(color), isInset: /inset/.test(shadow) };
+    }).filter(({ color }) => color);
+  }
+
+  // 흐림 없이 테두리만 그리는 그림자 — 네 변을 두른 것과 안쪽의 한 변
+  function isLineShadow({ x, y, blur, spread, isInset }) {
+    const isRing = !x && !y && spread > 0;
+    const isOneSide = isInset && !spread && !x !== !y;
+
+    return !blur && (isRing || isOneSide);
+  }
+
+  function shadowWidth({ x, y, spread }, side) {
+    return spread || { Top: y, Right: -x, Bottom: -y, Left: x }[side];
+  }
+
+  // 네 변의 선. border 가 없으면 outline, 그것도 없으면 그림자로 그린 것을 본다. 초점이 있을 때의 outline 은 초점 테두리라 선이 아니다
+  function edgesOf(element, style) {
+    const outline = { width: parseFloat(style.outlineWidth) || 0, color: hexOf(style.outlineColor) };
+    const isFocusRing = style.outlineStyle === 'auto' || isFocused(element);
+    const isOutlined = style.outlineStyle !== 'none' && outline.width > 0 && outline.color;
+
+    if (hasBorder(style)) {
+      return SIDES.map((side) => ({ width: borderWidth(style, side), color: hexOf(style[`border${side}Color`]) }));
+    }
+
+    if (isOutlined && !isFocusRing) {
+      return SIDES.map(() => outline);
+    }
+
+    const shadows = shadowsOf(style).filter(isLineShadow);
+
+    return SIDES.map((side) => {
+      const shadow = shadows.find((candidate) => shadowWidth(candidate, side) > 0);
+      return shadow ? { width: shadowWidth(shadow, side), color: shadow.color } : { width: 0, color: '' };
+    });
+  }
+
+  const hasBorder = (style) => SIDES.some((side) => borderWidth(style, side) > 0);
+  const isDrawnEdge = ({ width }) => width > 0;
+
+  function hasFrame(element, style) {
+    return style.borderTopLeftRadius !== '0px' || style.boxShadow !== 'none' || edgesOf(element, style).some(isDrawnEdge);
   }
 
   function findRoot(root) {
@@ -176,7 +257,7 @@
 
     let box = parentOf(shown[0]);
 
-    while (box && !hasFrame(getComputedStyle(box))) {
+    while (box && !hasFrame(box, getComputedStyle(box))) {
       box = parentOf(box);
     }
 
@@ -223,20 +304,13 @@
     return new Set(corners).size === 1 ? String(round(corners[0])) : corners.map(round).join('/');
   }
 
-  // 「색 x y 흐림 번짐 [inset]」 을 「x y 흐림 번짐 색」 으로 바꾼다
+  // 「x y 흐림 번짐 색」. 선으로 내는 그림자는 뺀다
   function shadowOf(style) {
-    if (style.boxShadow === 'none') {
-      return '없음';
-    }
+    const shadows = shadowsOf(style)
+      .filter((shadow) => hasBorder(style) || !isLineShadow(shadow))
+      .map(({ x, y, blur, spread, color, isInset }) => `${isInset ? '안쪽 ' : ''}${[x, y, blur, spread].map(round).join(' ')} ${color}`);
 
-    const shadows = style.boxShadow.split(/,(?![^(]*\))/).map((shadow) => {
-      const color = shadow.match(/[a-z-]+\([^)]*\)|#[0-9a-f]+/i)?.[0] || '';
-      const lengths = shadow.replace(color, '').match(/-?[\d.]+px/g).map(round);
-
-      return hexOf(color) && `${/inset/.test(shadow) ? '안쪽 ' : ''}${lengths.join(' ')} ${hexOf(color)}`;
-    });
-
-    return shadows.filter(Boolean).sort().join(' | ') || '없음';
+    return shadows.sort().join(' | ') || '없음';
   }
 
   function backgroundOf(style) {
@@ -266,7 +340,7 @@
       .filter((rect) => rect.width > 0 && rect.height > 0);
 
     if (rects.length < 2) {
-      return '없음';
+      return undefined;
     }
 
     if (style.justifyContent.startsWith('space-')) {
@@ -288,7 +362,16 @@
     return `${directionOf(style)} ${main || style.justifyContent}/${cross || style.alignItems}`;
   }
 
-  function boxValues(element, style, rect) {
+  // root 의 왼쪽 위에서 잰 자리. 시안이 어느 끝을 기준으로 삼는지 모르므로 세 끝을 다 낸다
+  function placeOf({ left, right, height, heightName }, origin) {
+    const parts = [['왼쪽', left - origin.x], ['가운데', (left + right) / 2 - origin.x], ['오른쪽', right - origin.x], [heightName, height - origin.y]];
+
+    return parts.map(([name, value]) => `${name} ${round(value)}`).join(' · ');
+  }
+
+  const boxPlace = (rect, origin) => placeOf({ left: rect.left, right: rect.right, height: rect.top, heightName: '위' }, origin);
+
+  function boxValues(element, style, rect, origin) {
     return {
       크기: sizeOf(rect),
       '안쪽 여백': SIDES.map((side) => round(style[`padding${side}`])).join('/'),
@@ -297,11 +380,12 @@
       그림자: shadowOf(style),
       배경: backgroundOf(style),
       정렬: alignmentOf(style),
+      자리: boxPlace(rect, origin),
     };
   }
 
-  function borderValues(style, rect) {
-    const widths = SIDES.map((side) => borderWidth(style, side));
+  function edgeValues(edges, rect) {
+    const widths = edges.map(({ width }) => width);
     const used = SIDES.filter((_, index) => widths[index] > 0);
     const thickness = new Set(widths.filter((width) => width > 0));
 
@@ -310,7 +394,7 @@
       '어느 변': used.length === 4 ? '네 변' : used.map((side) => SIDE_NAMES[SIDES.indexOf(side)]).join('·'),
       굵기: thickness.size === 1 ? String(round([...thickness][0])) : widths.map(round).join('/'),
       길이: used.length === 4 ? '둘레' : String(round(/Top|Bottom/.test(used[0]) ? rect.width : rect.height)),
-      색: [...new Set(used.map((side) => hexOf(style[`border${side}Color`])))].join(' + '),
+      색: [...new Set(edges.filter(isDrawnEdge).map(({ color }) => color))].join(' + '),
     };
   }
 
@@ -322,6 +406,12 @@
       길이: String(round(Math.max(width, height))),
       색: color,
     };
+  }
+
+  function textPlace(element, style, origin) {
+    const { left, right, middle, count } = textLines(element, style);
+
+    return { 자리: placeOf({ left, right, height: middle, heightName: '첫 줄' }, origin), '줄 수': count > 1 ? String(count) : undefined };
   }
 
   function textValues(element, style, text = textOf(element)) {
@@ -387,7 +477,8 @@
       부품: [role, ...variant].join(' · '),
       배경: backgroundOf(style),
       글자색: textStyle ? hexOf(textStyle.color) : '글자 없음',
-      자리: `${round(rect.x - origin.x)},${round(rect.y - origin.y)}`,
+      자리: boxPlace(rect, origin),
+      크기: sizeOf(rect),
       누르면: pressedResult(element),
       '올렸을 때': '',
     };
@@ -427,8 +518,8 @@
       const background = hexOf(style.backgroundColor);
       const text = oneLine(style.content.replace(/^"|"$/g, ''));
 
-      if (SIDES.some((side) => borderWidth(style, side) > 0)) {
-        return [[name, '선', borderValues(style, { width, height })]];
+      if (hasBorder(style)) {
+        return [[name, '선', edgeValues(edgesOf(element, style), { width, height })]];
       }
 
       if (background && width && height && Math.min(width, height) <= LINE_MAX) {
@@ -443,30 +534,32 @@
   function describe(element, style, rect, origin) {
     const tag = element.tagName.toLowerCase();
     const isSmall = Math.max(rect.width, rect.height) <= ICON_MAX;
+    const place = boxPlace(rect, origin);
     const mask = style.maskImage || style.webkitMaskImage || 'none';
 
     if (tag === 'svg') {
       return isSmall
-        ? [['', '아이콘', { 이름: iconName(element), 크기: sizeOf(rect), 색: drawnColors(element) }]]
-        : [['', '이미지', { '있고 없음': '있음', 크기: sizeOf(rect), 모서리: radiusOf(style, rect), '채우는 방식': '' }]];
+        ? [['', '아이콘', { 이름: iconName(element), 크기: sizeOf(rect), 자리: place, 색: drawnColors(element) }]]
+        : [['', '이미지', { '있고 없음': '있음', 크기: sizeOf(rect), 모서리: radiusOf(style, rect), 자리: place }]];
     }
 
     if (mask !== 'none' && isSmall) {
-      return [['', '아이콘', { 이름: fileName(mask.match(/url\("?([^")]+)/)?.[1]) || iconName(element), 크기: sizeOf(rect), 색: backgroundOf(style) }]];
+      return [['', '아이콘', { 이름: fileName(mask.match(/url\("?([^")]+)/)?.[1]) || iconName(element), 크기: sizeOf(rect), 자리: place, 색: backgroundOf(style) }]];
     }
 
     if (tag === 'img' && isSmall && /\.svg|image\/svg/.test(element.currentSrc || element.src)) {
-      return [['', '아이콘', { 이름: element.getAttribute('data-icon') || (element.src.startsWith('data:') ? element.alt : fileName(element.src)), 크기: sizeOf(rect), 색: '' }]];
+      return [['', '아이콘', { 이름: element.getAttribute('data-icon') || (element.src.startsWith('data:') ? element.alt : fileName(element.src)), 크기: sizeOf(rect), 자리: place, 색: '' }]];
     }
 
     const kinds = [];
     const isTooltip = element.getAttribute('role') === 'tooltip';
     const hasImage = ['img', 'video', 'canvas'].includes(tag) || /url\(/.test(style.backgroundImage);
-    const hasBorder = SIDES.some((side) => borderWidth(style, side) > 0);
-    const isThin = !hasBorder && Math.min(rect.width, rect.height) <= LINE_MAX && hexOf(style.backgroundColor) && !deepText(element);
+    const edges = edgesOf(element, style);
+    const isEdged = edges.some(isDrawnEdge);
+    const isThin = !isEdged && Math.min(rect.width, rect.height) <= LINE_MAX && hexOf(style.backgroundColor) && !deepText(element);
 
     if (isThin) {
-      return [['', '선', thinValues(rect.width, rect.height, hexOf(style.backgroundColor))]];
+      return [['', '선', { ...thinValues(rect.width, rect.height, hexOf(style.backgroundColor)), 자리: place }]];
     }
 
     if (isTooltip) {
@@ -481,27 +574,69 @@
 
     if (hasImage) {
       const fit = tag === 'div' || /url\(/.test(style.backgroundImage) ? style.backgroundSize : style.objectFit;
-      kinds.push(['', '이미지', { '있고 없음': '있음', 크기: sizeOf(rect), 모서리: radiusOf(style, rect), '채우는 방식': IMAGE_FITS[fit] || fit }]);
-    } else if (kinds.length || isBox(element, style)) {
-      kinds.push(['', '상자', boxValues(element, style, rect)]);
+      kinds.push(['', '이미지', { '있고 없음': '있음', 크기: sizeOf(rect), 모서리: radiusOf(style, rect), 자리: place, '채우는 방식': IMAGE_FITS[fit] || fit }]);
+    } else if (kinds.length || isEdged || hasLook(style)) {
+      kinds.push(['', '상자', boxValues(element, style, rect, origin)]);
     }
 
-    if (hasBorder) {
-      kinds.push(['', '선', borderValues(style, rect)]);
+    if (isEdged) {
+      kinds.push(['', '선', edgeValues(edges, rect)]);
+    }
+
+    if (isColumn(element)) {
+      kinds.push(['', '칸', { 폭: String(round(rect.width)) }]);
+    }
+
+    const rows = listRowsOf(element).map((row) => row.getBoundingClientRect());
+
+    if (rows.length) {
+      kinds.push(['', '목록', { 건수: String(rows.length), '줄마다 위': rows.map(({ top }) => round(top - origin.y)).join('/'), 끝: String(round(rows[rows.length - 1].bottom - origin.y)) }]);
     }
 
     if (textOf(element) && !isTooltip) {
-      kinds.push(['', '글자', textValues(element, style)]);
+      kinds.push(['', '글자', { ...textValues(element, style), ...textPlace(element, style, origin) }]);
     }
 
     return [...kinds, ...pseudoKinds(element)];
   }
 
-  function isBox(element, style) {
-    const hasPadding = SIDES.some((side) => parseFloat(style[`padding${side}`]) > 0);
-    const isLaidOut = /flex|grid/.test(style.display) && laidOutChildren(element).length > 1;
+  // 배경 · 선 · 그림자가 있는 것만 상자다. 없는 감싸개는 안에 그려지는 것의 자리로 본다
+  const hasLook = (style) => backgroundOf(style) !== '없음' || shadowsOf(style).length > 0;
 
-    return backgroundOf(style) !== '없음' || style.boxShadow !== 'none' || hasPadding || isLaidOut || hasFrame(style);
+  const isInFlow = (element) => !/absolute|fixed/.test(getComputedStyle(element).position) && element.getBoundingClientRect().width > 0;
+
+  // 한 줄을 나누는 것 (표의 칸)
+  function isColumn(element) {
+    const parent = parentOf(element);
+    const style = parent && getComputedStyle(parent);
+
+    return !!style && /flex|grid|table-row$/.test(style.display) && directionOf(style) === '가로' && laidOutChildren(parent).filter(isInFlow).length > 1;
+  }
+
+  function isDivider(element) {
+    const { width, height } = element.getBoundingClientRect();
+
+    return Math.min(width, height) <= LINE_MAX && !deepText(element);
+  }
+
+  // 같은 태그가 이어서 아래로 쌓인 것 가운데 가장 긴 묶음. 목록인지는 시안이 정하므로 (figma-read) 줄이지 않고 후보만 낸다
+  function listRowsOf(element) {
+    const runs = [];
+
+    for (const child of laidOutChildren(element).filter((inner) => isInFlow(inner) && !isDivider(inner))) {
+      const before = runs[runs.length - 1]?.[runs[runs.length - 1].length - 1];
+      const isBelow = before?.tagName === child.tagName && child.getBoundingClientRect().top >= before.getBoundingClientRect().bottom - 1;
+
+      if (isBelow) {
+        runs[runs.length - 1].push(child);
+      } else {
+        runs.push([child]);
+      }
+    }
+
+    const [longest] = runs.sort((first, second) => second.length - first.length);
+
+    return longest?.length > 1 ? longest : [];
   }
 
   function labelOf(element) {
@@ -561,12 +696,17 @@
       usedNames.set(base, count);
 
       for (const [suffix, kind, values] of kinds) {
+        // 안의 요소가 이 자리로 시작하는지로 목록의 줄을 찾으므로 root 자신은 빈 자리로 적는다
+        const path = kind === '목록' && element === root ? '' : pathOf(element, root) + suffix;
+
         for (const item of Object.keys(values)) {
-          if (kind === '툴팁' && ['갈래', '색'].includes(item)) {
+          const isExtra = kind === '툴팁' && ['갈래', '색'].includes(item);
+
+          if (values[item] === undefined || isExtra) {
             continue;
           }
 
-          rows.push({ 부분: '대조', '프레임 · 조건': options.frame || '', 요소: name + (suffix && ` ${suffix}`), 종류: kind, 항목: item, '화면 값': values[item], 근거: `\`${pathOf(element, root)}${suffix}\`` });
+          rows.push({ 부분: '대조', '프레임 · 조건': options.frame || '', 요소: name + (suffix && ` ${suffix}`), 종류: kind, 항목: item, '화면 값': values[item], 근거: `\`${path}\`` });
         }
       }
     });
@@ -674,19 +814,53 @@
       .map(([other]) => [element, `「${labelOf(other)}」 과 겹침`]));
   }
 
+  // 낱말의 폭과, 줄이 바뀐 자리마다 바로 앞 글자
+  function readWord(node, word) {
+    const letters = [];
+    let index = word.index;
+
+    for (const letter of word[0]) {
+      const range = document.createRange();
+      range.setStart(node, index);
+      index += letter.length;
+      range.setEnd(node, index);
+      const rect = [...range.getClientRects()].find(({ width }) => width > 0);
+      letters.push(...(rect ? [{ letter, rect }] : []));
+    }
+
+    const breaks = letters.slice(1).map((after, order) => [letters[order], after]).filter(([before, after]) => after.rect.top > before.rect.top + after.rect.height / 2);
+
+    return { width: letters.reduce((sum, { rect }) => sum + rect.width, 0), breaks: breaks.map(([before]) => before.letter) };
+  }
+
+  function lineWidth(element) {
+    let block = element;
+
+    while (parentOf(block) && /^(inline|contents)$/.test(getComputedStyle(block).display)) {
+      block = parentOf(block);
+    }
+
+    const style = getComputedStyle(block);
+
+    return ['Left', 'Right'].reduce((width, side) => width - parseFloat(style[`padding${side}`]) - parseFloat(style[`border${side}Width`]), block.getBoundingClientRect().width);
+  }
+
+  // 한글이 든 낱말 (「3,000원」 포함) 은 어디서 꺾여도 잡는다. 영문 · 숫자는 한 줄에 들어가는데 꺾인 것만 잡는다 —
+  // 한 줄보다 긴 주소나 번호는 꺾일 수밖에 없고, 붙임표와 빗금 뒤는 원래 줄이 바뀌는 자리다
+  function isBrokenWord(node, word, width) {
+    const read = readWord(node, word);
+    const isKorean = /\p{Script=Hangul}/u.test(word[0]);
+
+    return read.breaks.some((before) => isKorean || (read.width <= width && !/[-–/]/.test(before)));
+  }
+
   function findBrokenWords(root) {
     const found = [];
 
     walk(root, (element) => {
-      const broken = ownTextNodes(element).flatMap((node) => [...node.textContent.matchAll(/\S+/g)]
-        .filter((word) => {
-          const range = document.createRange();
-          range.setStart(node, word.index);
-          range.setEnd(node, word.index + word[0].length);
-
-          return new Set([...range.getClientRects()].filter((rect) => rect.width > 0).map((rect) => Math.round(rect.top))).size > 1;
-        })
-        .map((word) => word[0]));
+      const nodes = ownTextNodes(element);
+      const width = nodes.length ? lineWidth(element) : 0;
+      const broken = nodes.flatMap((node) => [...node.textContent.matchAll(/\S+/g)].filter((word) => isBrokenWord(node, word, width)).map((word) => word[0]));
 
       if (broken.length) {
         found.push([element, broken.slice(0, 3).join(' · ')]);
@@ -725,7 +899,7 @@
 
   function findFocusRings(pressables) {
     return pressables
-      .filter((element) => element.getRootNode().activeElement === element)
+      .filter(isFocused)
       .map((element) => [element, getComputedStyle(element)])
       .filter(([, style]) => style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0)
       .map(([element, style]) => [element, `${style.outlineStyle === 'auto' ? '브라우저 기본 ' : ''}${style.outlineWidth} ${hexOf(style.outlineColor)}`]);

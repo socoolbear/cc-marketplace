@@ -55,12 +55,46 @@ CARD = """
 </div>
 """
 
+# 테두리를 border 가 아닌 것으로 그린 요소, 감싸개, 표의 칸과 되풀이되는 줄
+DRAWN = """
+<style>
+  #drawn { position: absolute; left: 0; top: 800px; width: 400px; background: #fff; font: 14px/20px Arial }
+  #drawn > * { height: 20px }
+  .outlined { outline: 1px solid #aabbcc; outline-offset: -1px }
+  .ringed { box-shadow: 0 0 0 1px #aabbcc, 0 2px 4px #00000019 }
+  .under { box-shadow: inset 0 -1px 0 0 #aabbcc }
+  .flow { display: flex; align-items: flow-end; justify-content: flow-start; background: #eee }
+  .holder { padding: 0 10px }
+  #drawn > .rows { height: auto; margin: 0; padding: 0; list-style: none }
+  .rows li { display: flex; width: 400px; height: 30px }
+  .rows b { width: 100px; font-weight: 400 }
+  .rows span { flex: 1 }
+</style>
+<div id="drawn">
+  <div class="outlined" aria-label="바깥 선"></div>
+  <div class="ringed" aria-label="두른 그림자"></div>
+  <div class="under" aria-label="안쪽 그림자"></div>
+  <div class="flow" aria-label="정렬"><i>하나</i><i>둘</i></div>
+  <div class="holder"><span>감싼 글</span></div>
+  <ul class="rows"><li><b>날짜 1</b><span>이름 1</span></li><li><b>날짜 2</b><span>이름 2</span></li><li><b>날짜 3</b><span>이름 3</span></li></ul>
+</div>
+"""
+
+# 좁은 자리에서 꺾인 낱말. 앞의 둘은 꺾일 수밖에 없거나 꺾여도 되는 자리고, 뒤의 셋은 결함이다
+WORDS = """
+<style>
+  #words { position: absolute; left: 500px; top: 800px; width: 60px; font: 14px/20px Arial }
+  #words p { margin: 0; width: 60px; overflow-wrap: anywhere }
+</style>
+<div id="words"><p>abcdefghijklmnopqrstuvwxyz</p><p>abcde-fghij/klmno</p><p>가나다라마바사</p><p>1,234,567원</p><p style="word-break: break-all">abc defghij</p></div>
+"""
+
 PAGE = """<!doctype html><meta charset="utf-8"><body style="margin:0">
 <order-card><em slot="extra" style="font-size: 13px; line-height: 20px; color: #445566; font-style: normal">꽂아 넣은 글</em></order-card>
 <closed-card style="display: block; width: 50px; height: 50px"></closed-card>
 <div role="tooltip" style="position: absolute; left: 10px; top: 700px; width: 120px; padding: 4px 8px; font: 12px/18px Arial; color: #fff; background: #1a2b3c; text-align: center">도움말 글</div>
 <img alt="사진" style="display: block; width: 60px; height: 60px; border-radius: 4px; object-fit: cover" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=">
-<pre id="out"></pre>
+%(drawn)s%(words)s<pre id="out"></pre>
 <script>
   document.querySelector('order-card').attachShadow({ mode: 'open' }).innerHTML = %(card)s;
   document.querySelector('closed-card').attachShadow({ mode: 'closed' }).innerHTML = '<p>안 보임</p>';
@@ -76,6 +110,8 @@ PAGE = """<!doctype html><meta charset="utf-8"><body style="margin:0">
     page: attempt(() => elements()),
     behavior: attempt(() => behavior({ root: '.card' })),
     clean: attempt(() => behavior({ root: '[role=tooltip]', frame: '툴팁' })),
+    drawn: attempt(() => elements({ root: '#drawn' })),
+    words: attempt(() => behavior({ root: '#words' })),
     missing: attempt(() => elements({ root: '.nothing' })),
     ambiguous: attempt(() => elements({ root: '.icon-button' })),
     center: attempt(() => centerOf('전체 보기')),
@@ -90,7 +126,7 @@ def read_must_measure():
 
     cells = [[cell.strip() for cell in line.strip("|").split("|")] for line in section.splitlines() if line.startswith("|")][2:]
 
-    return {kind: [set(names.split(" 또는 ")) for names in items.split(" · ")] for kind, items, *_ in cells if items != "—"}
+    return {kind: [set(names.split(" 또는 ")) for names in items.split(" · ") if not names.endswith("(있으면)")] for kind, items, *_ in cells if items != "—"}
 
 
 def parse_table(output):
@@ -104,7 +140,7 @@ class MeasureTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with open(os.path.join(SKILL_DIR, "scripts", "measure.js"), encoding="utf-8") as source:
-            page = PAGE % {"card": json.dumps(CARD), "script": source.read()}
+            page = PAGE % {"card": json.dumps(CARD), "drawn": DRAWN, "words": WORDS, "script": source.read()}
 
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "page.html")
@@ -170,7 +206,7 @@ class MeasureTest(unittest.TestCase):
         must_measure = read_must_measure()
         kinds = {row["종류"] for row in rows}
 
-        self.assertEqual(kinds, {"상자", "선", "글자", "아이콘", "누르는 것", "툴팁"})
+        self.assertEqual(kinds, {"상자", "칸", "선", "글자", "아이콘", "누르는 것", "목록", "툴팁"})
 
         for element, kind in {(row["요소"], row["종류"]) for row in rows}:
             measured = {row["항목"] for row in rows if (row["요소"], row["종류"]) == (element, kind)}
@@ -204,10 +240,46 @@ class MeasureTest(unittest.TestCase):
 
         self.assertEqual(found["넘침"], [("div", "59px")])
         self.assertEqual(found["겹침"], [("겹친 글 하나", "「겹친 글 둘」 과 겹침")])
-        self.assertEqual(found["낱말 꺾임"], [("abcdefghijklmn", "abcdefghijklmn")])
+        self.assertEqual(found["낱말 꺾임"], [("div", "0")])
         self.assertEqual(found["커서"], [("전체 보기", "default")])
         self.assertEqual(found["초점 테두리"][0][0], "지우기")
         self.assertIn("브라우저 기본", found["초점 테두리"][0][1])
+
+    # 한 줄보다 긴 영문은 꺾일 수밖에 없다. 한글 낱말과 단위, 한 줄에 들어가는 영문이 꺾인 것은 결함이다
+    def test_broken_words(self):
+        rows = [row for row in parse_table(self.output["words"]) if row["항목"] == "낱말 꺾임"]
+
+        self.assertEqual([row["화면 값"] for row in rows], ["가나다라마바사", "1,234,567원", "defghij"])
+
+    def test_border_drawn_without_border(self):
+        rows = parse_table(self.output["drawn"])
+
+        for name, side, length in (("바깥 선", "네 변", "둘레"), ("두른 그림자", "네 변", "둘레"), ("안쪽 그림자", "아래", "400")):
+            self.assert_values(rows, {(name, "선", "있고 없음"): "있음", (name, "선", "어느 변"): side, (name, "선", "굵기"): "1", (name, "선", "길이"): length, (name, "선", "색"): "#aabbcc"})
+
+        self.assert_values(rows, {("두른 그림자", "상자", "그림자"): "0 2 4 0 #000000@0.1", ("안쪽 그림자", "상자", "그림자"): "없음"})
+
+    # 초점이 있을 때의 outline 은 선이 아니라 초점 테두리다
+    def test_focus_ring_is_not_border(self):
+        self.assertEqual(self.value(self.card, "지우기", "선", "색"), "#cfd8e3")
+
+    def test_flow_alignment_is_translated(self):
+        self.assertEqual(self.value(parse_table(self.output["drawn"]), "정렬", "상자", "정렬"), "가로 시작/끝")
+
+    def test_plain_holder_has_no_rows(self):
+        rows = parse_table(self.output["drawn"])
+
+        self.assertEqual([row for row in rows if row["종류"] == "상자" and "holder" in row["근거"]], [])
+        self.assertRegex(self.value(rows, "감싼 글", "글자", "자리"), r"^왼쪽 10 · .* · 첫 줄 90$")
+
+    def test_columns_and_list(self):
+        rows = parse_table(self.output["drawn"])
+
+        self.assert_values(rows, {("날짜 1", "칸", "폭"): "100", ("이름 1", "칸", "폭"): "300"})
+        self.assertEqual({row["항목"]: row["화면 값"] for row in rows if row["종류"] == "목록" and "ul" in row["근거"]}, {"건수": "3", "줄마다 위": "100/130/160", "끝": "190"})
+
+    def test_gap_needs_two_children(self):
+        self.assertIsNone(self.value(self.card, "처리 중", "상자", "사이 간격"))
 
     def test_behavior_without_defects(self):
         rows = parse_table(self.output["clean"])

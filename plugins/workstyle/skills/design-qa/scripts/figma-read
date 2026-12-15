@@ -1,12 +1,17 @@
 #!/usr/bin/env node
 // Figma 에서 복사한 데이터 (fig-kiwi) 를 풀어 프레임 색인 줄과 결과표 줄을 TSV 로 낸다. 읽기만 하고 외부 패키지를 쓰지 않는다.
 //
-//   figma-read <복사본> --list [--at <때>]
-//       복사한 섹션의 프레임과 주석을 프레임 색인 줄로 낸다 (노드 주소 · 레이어 수)
-//   figma-read <복사본> <프레임 노드> [--frame <이름>] [--start <번호>] [--at <때>]
-//       프레임 하나의 요소를 꼭 잴 항목마다 한 줄로 낸다. 화면 값 · 판정은 빈칸이다
-//   figma-read <복사본> <프레임 노드> --screen <measure.js 가 낸 줄.tsv> --pairs <짝.tsv>
-//       짝 (한 줄에 「노드<TAB>화면 요소」, 화면에 없으면 「없음」) 대로 화면 값을 채우고,
+//   figma-read <복사본> --list [<노드> …] [--at <때>]
+//       복사한 섹션의 프레임과 주석 항목을 프레임 색인 줄로 낸다 (노드 주소 · 레이어 수 · 주석 원문).
+//       노드를 주면 큰 프레임 안의 그 카드만 색인 한 줄로 내고 레이어 수도 그 아래로 센다
+//   figma-read <복사본> <노드> [--frame <이름>] [--start <번호>] [--at <때>] [--every-row <목록 노드,…>] [--parts <부품 짝.tsv>]
+//       프레임이나 카드 하나의 요소를 꼭 잴 항목마다 한 줄로, 주석을 항목마다 한 줄로 낸다. 화면 값 · 판정은 빈칸이다.
+//       되풀이되는 목록은 첫 줄 · 가장 긴 줄과 건수만 낸다. 줄마다 봐야 하는 목록이면 --every-row 로 준다 (--list 에도 같이)
+//       부품 짝: 저장소 지침에 적힌 짝이 있을 때만. 한 줄에 「시안 부품 이름<TAB>화면 부품」
+//   figma-read <복사본> <노드> --screen <measure.js 가 낸 줄.tsv> --draft-pairs
+//       시안과 화면의 짝을 순서 · 종류 · 글 · 자리로 맞춘 초안을 낸다. 사람이 읽고 고쳐 쓴다
+//   figma-read <복사본> <노드> --screen <measure.js 가 낸 줄.tsv> --pairs <짝.tsv>
+//       짝 (한 줄에 「노드<TAB>화면 요소」, 화면에 없으면 「없음」, 한 레이어를 화면이 여럿으로 나눠 그렸으면 「요소 + 요소」) 대로 화면 값을 채우고,
 //       짝이 없는 화면의 누르는 요소 · 글자 · 아이콘 · 이미지를 「기준 값: 없음」 줄로 더한다
 //
 // 복사본: 클립보드의 text/html 을 저장한 파일. macOS 의 osascript 가 내는 «data HTML…» 꼴도 읽는다. `-` 는 표준 입력.
@@ -23,6 +28,8 @@ const FRAME_COLUMNS = ['구분', '프레임', '주소', '상태', '여는 방법
 const MUST_MEASURE = path.join(__dirname, '..', 'references', 'must-measure.md');
 const ICON_MAX = 48;
 const LINE_MAX = 2;
+// 자리의 차이가 이만큼 (1px 미만) 이면 같다
+const SAME_WITHIN = 0.99;
 
 class InputError extends Error {}
 
@@ -364,7 +371,25 @@ class FigmaCopy {
       return target && { ...target, name: variable.name };
     }
 
+    if (value?.expressionValue) {
+      const color = this.composeColor(value.expressionValue, depth + 1);
+      return color && { name: variable.name, color };
+    }
+
     return { name: variable.name, color: value?.colorValue, number: value?.floatValue };
+  }
+
+  // 색 변수에 투명도 (0 ~ 100) 를 섞은 식. 모르는 식이면 null — 못 푼 값으로 낸다
+  composeColor({ expressionFunction, expressionArguments }, depth) {
+    if (expressionFunction !== 'COMPOSE_COLOR') {
+      return null;
+    }
+
+    const [base, opacity] = (expressionArguments || []).map(({ value }) => (value?.alias
+      ? this.resolveVariable(value.alias, depth)
+      : { color: value?.colorValue, number: value?.floatValue }));
+
+    return base?.color && opacity?.number != null ? { ...base.color, a: opacity.number / 100 } : null;
   }
 
   // 글자 스타일과 숫자 변수를 푼다. 못 푼 항목 이름은 unresolved 에 모은다 (복사본에 저장된 값은 낡았을 수 있어 쓰지 않는다)
@@ -469,6 +494,7 @@ class FigmaCopy {
         width: node.size?.x ?? 0,
         height: node.size?.y ?? 0,
         node: this.settle(node),
+        origin: idOf(source.guid),
         annotations: node.annotations || [],
       };
       layers.push(layer);
@@ -483,9 +509,11 @@ class FigmaCopy {
         }
 
         const componentSet = this.byId.get(idOf(symbol.parentIndex?.guid));
+        layer.origin = symbolId;
+        layer.annotations = layer.annotations.length ? layer.annotations : symbol.annotations || [];
         layer.component = symbol.name?.includes('=') ? componentSet?.name || symbol.name : symbol.name || '';
         layer.variant = symbol.name?.includes('=') ? symbol.name : '';
-        layer.node = this.settle(mergeNode(symbol, Object.fromEntries(Object.entries(node).filter(([, value]) => value !== undefined))));
+        layer.node = this.settle(mergeNode(symbol, this.ownFields(node, symbolId)));
 
         const innerProperties = {};
 
@@ -521,8 +549,39 @@ class FigmaCopy {
     };
 
     walk({ ...root, transform: { ...root.transform, m02: 0, m12: 0 } }, 0, 0, 0, [], {}, '');
+    linkLayers(layers);
+    placeExactly(layers[0], 0, 0);
 
     return layers;
+  }
+
+  // 인스턴스에는 원본의 칠 · 그림자가 복사돼 있다. 변형을 바꿔 끼웠으면 앞 원본에서 물려받은 값은 버려야 새 변형의 모양이 나온다
+  ownFields(node, symbolId) {
+    const originalId = idOf(node.symbolData?.symbolID);
+    const original = originalId === symbolId ? null : this.byId.get(originalId);
+    const isInherited = (key, value) => original && !['type', 'size', 'transform'].includes(key) && JSON.stringify(value) === JSON.stringify(original[key]);
+
+    return Object.fromEntries(Object.entries(node).filter(([key, value]) => value !== undefined && !isInherited(key, value)));
+  }
+
+  // 섹션 바로 아래까지의 바깥 노드. 안쪽부터 낸다
+  ancestorsOf(id) {
+    const ancestors = [];
+    let parent = this.byId.get(idOf(this.byId.get(id)?.parentIndex?.guid));
+
+    while (parent && !['SECTION', 'CANVAS', 'DOCUMENT'].includes(parent.type)) {
+      ancestors.push(parent);
+      parent = this.byId.get(idOf(parent.parentIndex?.guid));
+    }
+
+    return ancestors;
+  }
+
+  // 프레임 안의 카드 하나면 「프레임 이름 · 카드 이름」
+  frameName(id) {
+    const names = [this.ancestorsOf(id).pop(), this.byId.get(id)].filter(Boolean).map((node) => oneLine(node.name));
+
+    return names.join(' · ');
   }
 
   // 섹션 안까지 들어가 프레임을 모은다. 컴포넌트가 담긴 숨은 캔버스는 뺀다
@@ -537,7 +596,7 @@ class FigmaCopy {
         }
 
         if (['FRAME', 'INSTANCE', 'SYMBOL'].includes(node.type) && node.visible !== false) {
-          frames.push({ id: idOf(node.guid), name: node.name || '', section });
+          frames.push({ id: idOf(node.guid), type: node.type, section });
         }
       }
     };
@@ -589,7 +648,8 @@ const sizeOf = (layer) => `${round(layer.width)}×${round(layer.height)}`;
 
 const SHAPE_TYPES = new Set(['VECTOR', 'BOOLEAN_OPERATION', 'STAR', 'REGULAR_POLYGON', 'ELLIPSE', 'LINE']);
 const BOX_TYPES = new Set(['FRAME', 'INSTANCE', 'SYMBOL', 'RECTANGLE', 'ROUNDED_RECTANGLE', 'ELLIPSE', 'SECTION']);
-const PRESSABLE_NAME = /button|btn|\btabs?\b|checkbox|radio|switch|toggle|\bselect\b|dropdown|menu ?item|\blink\b|\bchip\b|버튼|탭|링크|메뉴 항목|체크/i;
+const PRESSABLE_NAME = /button|btn|\btabs?\b|segment\w*\.?item|checkbox|radio|switch|toggle|\bselect\b|dropdown|menu ?item|\blink\b|\bchip\b|버튼|탭|링크|메뉴 항목|체크/i;
+const HOLDER_NAME = /(group|list|slot|content|contents|wrapper|container|bar|panel|row|묶음|목록)$/i;
 const TOOLTIP_NAME = /tool ?tip|툴팁/i;
 const WEIGHTS = [
   [/thin|hairline/i, 100], [/extra ?light|ultra ?light/i, 200], [/light/i, 300], [/medium/i, 500],
@@ -704,25 +764,30 @@ function shadowValue(copy, node) {
   return shadows.includes(null) ? null : shadows.sort().join(' | ') || '없음';
 }
 
+// 보이는 자식이 하나뿐이면 벌어진 자리가 없다. 속성 패널은 이때도 설정값을 보이므로 「없음」 이라 적지 않고 줄을 내지 않는다
 function gapValue(node, childCount) {
+  if (childCount < 2 || !isStacked(node)) {
+    return undefined;
+  }
+
   if (node.unresolved.includes('사이 간격')) {
     return null;
-  }
-
-  if (childCount < 2) {
-    return '없음';
-  }
-
-  if (!isStacked(node)) {
-    return '';
   }
 
   return /SPACE/.test(node.stackPrimaryAlignItems || '') ? '양 끝 맞춤' : String(round(node.stackSpacing));
 }
 
-function alignmentValue(node) {
+function paddingValue(node) {
   if (!isStacked(node)) {
-    return '';
+    return undefined;
+  }
+
+  return node.unresolved.includes('안쪽 여백') ? null : paddingOf(node).join('/');
+}
+
+function alignmentValue(node, childCount) {
+  if (!isStacked(node) || !childCount) {
+    return undefined;
   }
 
   const direction = node.stackMode === 'VERTICAL' ? '세로' : '가로';
@@ -730,6 +795,7 @@ function alignmentValue(node) {
   return `${direction} ${ALIGNMENTS[node.stackPrimaryAlignItems] || '시작'}/${ALIGNMENTS[node.stackCounterAlignItems] || '시작'}`;
 }
 
+const EMOJI = /[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}]/gu;
 const oneLine = (text) => String(text ?? '').replace(/\s*\n\s*/g, ' / ').replace(/\s+/g, ' ').trim();
 const textOf = (layer) => oneLine(layer.node.textData?.characters);
 
@@ -737,13 +803,14 @@ function boxValues(copy, layer, childCount) {
   const { node } = layer;
 
   return {
-    크기: sizeOf(layer),
-    '안쪽 여백': node.unresolved.includes('안쪽 여백') ? null : paddingOf(node).join('/'),
-    '사이 간격': gapValue(node, childCount),
+    크기: exactSize(layer),
     모서리: radiusValue(layer),
     그림자: shadowValue(copy, node),
     배경: backgroundValue(copy, node),
-    정렬: alignmentValue(node),
+    '안쪽 여백': paddingValue(node),
+    '사이 간격': gapValue(node, childCount),
+    정렬: alignmentValue(node, childCount),
+    자리: placeValue(layer),
   };
 }
 
@@ -763,8 +830,9 @@ function strokeValues(copy, layer) {
       '있고 없음': '있음',
       '어느 변': isWide ? '가로' : '세로',
       굵기: String(round(Math.min(layer.width, layer.height) || node.strokeWeight)),
-      길이: String(round(Math.max(layer.width, layer.height))),
+      길이: isWide ? withStored(layer.exactWidth, layer.width) : String(round(layer.height)),
       색: copy.paints(visiblePaints(node.fillPaints).length ? node.fillPaints : node.strokePaints),
+      자리: placeValue(layer),
     };
   }
 
@@ -778,6 +846,7 @@ function strokeValues(copy, layer) {
     굵기: used.length === 1 ? String(round(used[0])) : weights.map(round).join('/'),
     길이: sides.length === 4 ? '둘레' : String(round(/위|아래/.test(sides[0]) ? layer.width : layer.height)),
     색: copy.paints(node.strokePaints),
+    자리: undefined,
   };
 }
 
@@ -801,24 +870,63 @@ function iconValues(copy, layer, descendants) {
   const colors = shapes.flatMap(({ node }) => [copy.paints(node.fillPaints), hasStroke(node) ? copy.paints(node.strokePaints) : '']);
 
   return {
-    이름: oneLine(layer.component || layer.name),
+    이름: oneLine((layer.component || layer.name).replace(EMOJI, '')),
     크기: sizeOf(layer),
+    자리: placeValue(layer),
     색: colors.includes(null) ? null : [...new Set(colors.filter(Boolean))].sort().join(' + ') || '없음',
   };
 }
 
 function textValues(copy, layer) {
+  const lineCount = layer.node.derivedTextData?.baselines?.length;
+
   return {
     갈래: textOf(layer),
     문구: textOf(layer),
     글꼴: fontValue(layer.node),
     색: copy.paints(layer.node.fillPaints),
-    정렬: TEXT_ALIGNMENTS[layer.node.textAlignHorizontal] || '왼쪽',
+    자리: placeValue(layer),
+    정렬: isFitted(layer) ? undefined : TEXT_ALIGNMENTS[layer.node.textAlignHorizontal] || '왼쪽',
+    '줄 수': lineCount > 1 ? String(lineCount) : undefined,
   };
 }
 
-// 요소 하나가 여러 종류일 수 있다 (버튼은 누르는 것 · 상자 · 선). [종류, 항목 값] 목록을 낸다
-function describe(copy, layer, descendants, childCount) {
+function pressableValues(copy, layer, firstText, partNames) {
+  const part = oneLine(layer.component || layer.name);
+
+  return {
+    배경: backgroundValue(copy, layer.node),
+    글자색: firstText ? copy.paints(firstText.node.fillPaints) : '글자 없음',
+    자리: placeValue(layer),
+    크기: hasLook(layer.node) ? undefined : exactSize(layer),
+    부품: partNames.has(part) ? `${partNames.get(part)} (${part})` : undefined,
+  };
+}
+
+// 누르는 부품을 담은 묶음 (버튼 묶음 · 탭 전체) 은 누르는 것이 아니다
+function isPressable(layer, descendants) {
+  const label = layer.component || layer.name;
+  const isNamed = (text) => PRESSABLE_NAME.test(text) && !HOLDER_NAME.test(text);
+
+  return isNamed(label) && descendants.filter((inner) => isNamed(inner.component || inner.name)).length < 2;
+}
+
+// 배경 · 선이 없어도 한 줄을 정해진 폭으로 나누는 것 (표의 열). 글에 맞춰지는 것은 칸이 아니다
+function isColumn(layer) {
+  const { parent } = layer;
+
+  if (!BOX_TYPES.has(layer.type) || parent?.node.stackMode !== 'HORIZONTAL' || !layer.children.length) {
+    return false;
+  }
+
+  const fixed = flowChildren(parent).filter((sibling) => BOX_TYPES.has(sibling.type) && sibling.children.length && !hugsWidth(sibling));
+
+  return fixed.length > 1 && fixed.includes(layer);
+}
+
+// 요소 하나가 여러 종류일 수 있다 (버튼은 누르는 것 · 상자 · 선). [종류, 항목 값] 목록을 낸다.
+// 배경 · 선 · 그림자가 없는 감싸개는 내지 않는다 — 안에 그려지는 것의 자리로 본다
+function describe(copy, layer, descendants, partNames) {
   const { node } = layer;
 
   if (layer.type === 'TEXT') {
@@ -832,45 +940,299 @@ function describe(copy, layer, descendants, childCount) {
   if (isDrawing(layer, descendants)) {
     return Math.max(layer.width, layer.height) <= ICON_MAX
       ? [['아이콘', iconValues(copy, layer, descendants)]]
-      : [['이미지', { '있고 없음': '있음', 크기: sizeOf(layer), 모서리: '0' }]];
+      : [['이미지', { '있고 없음': '있음', 크기: sizeOf(layer), 모서리: '0', 자리: placeValue(layer), '채우는 방식': undefined }]];
   }
 
   const firstText = descendants.find((inner) => inner.type === 'TEXT');
   const image = visiblePaints(node.fillPaints).find((paint) => paint.type === 'IMAGE');
-  const label = layer.component || layer.name;
   const kinds = [];
 
-  if (TOOLTIP_NAME.test(label) && firstText) {
+  if (TOOLTIP_NAME.test(layer.component || layer.name) && firstText) {
     const hasArrow = descendants.some((inner) => /arrow|caret|화살표/i.test(inner.name) || SHAPE_TYPES.has(inner.type));
-    kinds.push(['툴팁', { ...textValues(copy, firstText), 화살표: hasArrow ? '있음' : '없음', 크기: sizeOf(layer) }]);
-  } else if (PRESSABLE_NAME.test(label)) {
-    kinds.push(['누르는 것', {
-      부품: oneLine([layer.component || layer.name, layer.variant].filter(Boolean).join(' · ')),
-      배경: backgroundValue(copy, node),
-      글자색: firstText ? copy.paints(firstText.node.fillPaints) : '글자 없음',
-      자리: `${round(layer.x)},${round(layer.y)}`,
-    }]);
+    kinds.push(['툴팁', { ...textValues(copy, firstText), 정렬: TEXT_ALIGNMENTS[firstText.node.textAlignHorizontal] || '왼쪽', 화살표: hasArrow ? '있음' : '없음', 크기: sizeOf(layer) }]);
+  } else if (isPressable(layer, descendants)) {
+    kinds.push(['누르는 것', pressableValues(copy, layer, firstText, partNames)]);
   }
 
   if (image) {
-    kinds.push(['이미지', { '있고 없음': '있음', 크기: sizeOf(layer), 모서리: radiusValue(layer), '채우는 방식': IMAGE_MODES[image.imageScaleMode] || '채움' }]);
-  } else if (BOX_TYPES.has(layer.type) && (kinds.length || hasLook(node) || isLaidOut(node, childCount))) {
-    kinds.push(['상자', boxValues(copy, layer, childCount)]);
+    kinds.push(['이미지', { '있고 없음': '있음', 크기: sizeOf(layer), 모서리: radiusValue(layer), 자리: placeValue(layer), '채우는 방식': IMAGE_MODES[image.imageScaleMode] || '채움' }]);
+  } else if (BOX_TYPES.has(layer.type) && hasLook(node)) {
+    const values = boxValues(copy, layer, flowChildren(layer).length);
+    kinds.push(['상자', kinds.length ? { ...values, 자리: undefined } : values]);
   }
 
   if (hasStroke(node)) {
     kinds.push(['선', strokeValues(copy, layer)]);
   }
 
-  return kinds;
+  return kinds.length || !isColumn(layer) ? kinds : [['칸', { 폭: withStored(layer.exactWidth, layer.width) }]];
 }
 
-function isLaidOut(node, childCount) {
-  return isStacked(node) && (childCount > 1 || paddingOf(node).some(Boolean));
+// ---------- 자리 ----------
+
+// 깊이만 있는 목록에 부모와 자식을 잇는다
+function linkLayers(layers) {
+  const ancestors = [];
+
+  for (const layer of layers) {
+    ancestors.length = layer.depth;
+    layer.parent = ancestors[layer.depth - 1] || null;
+    layer.children = [];
+    layer.parent?.children.push(layer);
+    ancestors.push(layer);
+  }
+}
+
+const isFloating = (layer) => layer.node.stackPositioning === 'ABSOLUTE';
+const flowChildren = (layer) => layer.children.filter((child) => !isFloating(child));
+const isFitted = (layer) => layer.type === 'TEXT' && layer.node.textAutoResize === 'WIDTH_AND_HEIGHT';
+
+// 부모가 남는 폭을 주어 늘어나는 것
+function isWidened(layer) {
+  const direction = layer.parent?.node.stackMode;
+
+  return (direction === 'HORIZONTAL' && layer.node.stackChildPrimaryGrow === 1) || (direction === 'VERTICAL' && layer.node.stackChildAlignSelf === 'STRETCH');
+}
+
+// 폭이 안의 것에 맞춰지는 상자. 크기 설정이 비어 오는 때가 있어 실제 폭으로도 본다
+function hugsWidth(layer) {
+  const { node } = layer;
+  const isRow = node.stackMode === 'HORIZONTAL';
+  const widths = flowChildren(layer).map((child) => child.width);
+
+  if (!isStacked(node) || !widths.length || isWidened(layer) || (isRow ? node.stackPrimarySizing : node.stackCounterSizing) === 'FIXED') {
+    return false;
+  }
+
+  const inner = isRow ? widths.reduce((sum, width) => sum + width, (widths.length - 1) * (node.stackSpacing || 0)) : Math.max(...widths);
+
+  return Math.abs(layer.width - (node.stackHorizontalPadding || 0) - (node.stackPaddingRight || 0) - inner) < 1;
+}
+
+// Figma 는 글에 맞춘 글자 상자의 폭을 정수로 올린다. 올린 만큼 (1px 미만) 을 글자 데이터의 실제 폭으로 구한다
+function roundedUp(layer) {
+  if (isFitted(layer)) {
+    const widest = Math.max(...(layer.node.derivedTextData?.baselines || []).map((line) => line.width));
+    const extra = layer.width - widest;
+    return extra > 0 && extra < 1 ? extra : 0;
+  }
+
+  if (!hugsWidth(layer)) {
+    return 0;
+  }
+
+  const children = flowChildren(layer);
+
+  return layer.node.stackMode === 'HORIZONTAL'
+    ? children.reduce((sum, child) => sum + roundedUp(child), 0)
+    : Math.max(...children.map((child) => child.width)) - Math.max(...children.map((child) => child.width - roundedUp(child)));
+}
+
+// 올린 폭은 나란히 놓인 것의 자리에 쌓인다 (탭 일곱 개면 4px 가까이). 올리지 않았을 때의 왼쪽 끝과 폭을 구한다
+function placeExactly(layer, left, shrink) {
+  layer.exactLeft = left;
+  layer.exactWidth = layer.width - shrink;
+
+  const isRow = layer.node.stackMode === 'HORIZONTAL';
+  const flow = isStacked(layer.node) ? flowChildren(layer) : [];
+  const widened = flow.filter(isWidened);
+  const extras = flow.map((child) => (isWidened(child) ? 0 : roundedUp(child)));
+  const spare = extras.reduce((sum, extra) => sum + extra, 0) - shrink;
+  const main = layer.node.stackPrimaryAlignItems || '';
+  let moved = widened.length ? 0 : { MAX: spare, CENTER: spare / 2 }[main] || 0;
+
+  for (const child of layer.children) {
+    const start = left + child.x - layer.x;
+    const index = flow.indexOf(child);
+
+    if (index < 0) {
+      placeExactly(child, start, child.width === layer.width ? shrink : 0);
+      continue;
+    }
+
+    if (!isRow) {
+      const childShrink = isWidened(child) ? shrink : extras[index];
+      const aside = { MAX: childShrink - shrink, CENTER: (childShrink - shrink) / 2 }[layer.node.stackCounterAlignItems] || 0;
+      placeExactly(child, start + aside, childShrink);
+      continue;
+    }
+
+    const childShrink = isWidened(child) ? -spare / widened.length : extras[index];
+    placeExactly(child, start + moved, childShrink);
+    moved += (/SPACE/.test(main) && !widened.length ? spare / Math.max(flow.length - 1, 1) : 0) - childShrink;
+  }
+}
+
+// 글이 길어지거나 짧아져도 움직이지 않는 쪽. 샘플과 실제 데이터의 길이가 달라도 자리를 견줄 수 있다
+function steadySide(layer) {
+  const { parent } = layer;
+
+  if (layer.type === 'TEXT' && !isFitted(layer)) {
+    return { CENTER: '가운데', RIGHT: '오른쪽' }[layer.node.textAlignHorizontal] || '왼쪽';
+  }
+
+  if (!parent || !isStacked(parent.node) || isFloating(layer)) {
+    return '왼쪽';
+  }
+
+  const siblings = flowChildren(parent);
+  const index = siblings.indexOf(layer);
+  const isRow = parent.node.stackMode === 'HORIZONTAL';
+  const alignment = (isRow ? parent.node.stackPrimaryAlignItems : parent.node.stackCounterAlignItems) || 'MIN';
+  const isLast = index === siblings.length - 1;
+
+  if (isWidened(layer)) {
+    return '왼쪽';
+  }
+
+  if (isRow && siblings.slice(0, index).some(isWidened)) {
+    return siblings.slice(index + 1).some(isWidened) ? '왼쪽' : '오른쪽';
+  }
+
+  if (/SPACE/.test(alignment)) {
+    return isLast && index > 0 ? '오른쪽' : '왼쪽';
+  }
+
+  if (alignment !== 'MIN') {
+    return alignment === 'CENTER' ? '가운데' : '오른쪽';
+  }
+
+  return hugsWidth(parent) && (isLast || !isRow) ? steadySide(parent) : '왼쪽';
+}
+
+// 프레임 왼쪽 위에서 잰 자리. 글자는 줄 높이를 적는 법이 달라도 같도록 첫 줄의 가운데 높이를 쓴다.
+// 목록 아래와 목록의 가장 긴 줄은 건수에 따라 밀리므로 목록 끝 · 그 줄의 위에서 잰다
+function placeValue(layer) {
+  const side = steadySide(layer);
+  const portion = { 왼쪽: 0, 가운데: 0.5, 오른쪽: 1 }[side];
+  const firstLine = layer.node.derivedTextData?.baselines?.[0];
+  const middle = firstLine ? (firstLine.lineY || 0) + firstLine.lineHeight / 2 : layer.height / 2;
+  const top = layer.anchor?.top || 0;
+  const height = [layer.anchor?.name, layer.type === 'TEXT' ? `첫 줄 ${round(layer.y + middle - top)}` : `위 ${round(layer.y - top)}`].filter(Boolean).join(' ');
+
+  return `${side} ${withStored(layer.exactLeft + layer.exactWidth * portion, layer.x + layer.width * portion, ` · ${height}`)}`;
+}
+
+// 속성 패널에 보이는 (올린) 값이 다르면 괄호에 함께 적는다. 괄호 안은 견주지 않는다
+function withStored(exact, stored, rest = '') {
+  return `${round(exact)}${rest}${round(exact) === round(stored) ? '' : ` (Figma 는 ${round(stored)})`}`;
+}
+
+const exactSize = (layer) => withStored(layer.exactWidth, layer.width, `×${round(layer.height)}`);
+
+// ---------- 되풀이되는 목록 ----------
+
+// 이름의 번호와 뒤에 붙은 설명을 뺀 짜임새. 같은 줄을 되풀이한 것인지 본다
+function shapeOf(layer) {
+  if (layer.type === 'TEXT') {
+    return 'TEXT';
+  }
+
+  const name = oneLine(layer.name).split(' · ')[0].replace(/[\s_-]*\d+$/, '');
+
+  return `${layer.type}:${name}:${layer.component || ''}(${layer.children.map(shapeOf).join()})`;
+}
+
+const textsIn = (layer) => (layer.type === 'TEXT' ? [textOf(layer)] : layer.children.flatMap(textsIn));
+const isDivider = (layer) => (layer.children.length ? layer.children.every(isDivider) : isLine(layer, []));
+
+// 끝에서부터 이어진 같은 짜임새의 줄. 앞에 제목이 있어도 되고, 뒤에 다른 것이 오면 목록으로 보지 않는다
+function trailingRows(layer) {
+  const children = flowChildren(layer).filter((child) => !isDivider(child));
+  const shapes = children.map(shapeOf);
+  const others = shapes.filter((shape) => shape !== shapes[shapes.length - 1]);
+
+  return children.slice(shapes.lastIndexOf(others[others.length - 1]) + 1);
+}
+
+// 줄마다 같은 칸에 같은 꼴의 숫자 (금액 · 날짜 · 개수) 가 있어야 데이터 줄로 본다. 고정 이름이 적힌 줄을 줄이지 않기 위해서다
+function listRowsOf(layer) {
+  const rows = layer.node.stackMode === 'VERTICAL' ? trailingRows(layer) : [];
+
+  if (rows.length < 2) {
+    return [];
+  }
+
+  const texts = rows.map(textsIn);
+  const hasSameShape = (index) => texts.every((row) => /\d/.test(row[index])) && new Set(texts.map((row) => row[index].replace(/[\d,.+-]/g, ''))).size === 1;
+
+  return texts[0].some((_, index) => hasSameShape(index)) ? rows : [];
+}
+
+// 첫 줄과 나머지 가운데 글이 가장 긴 줄만 남긴다. 뺀 줄과 그 사이의 선에는 표시를 한다
+function shortenLists(layers, everyRowOf) {
+  const visit = (layer, change) => {
+    change(layer);
+    layer.children.forEach((child) => visit(child, change));
+  };
+
+  for (const layer of layers) {
+    const rows = layer.isOmitted || everyRowOf.includes(layer.id) ? [] : listRowsOf(layer);
+
+    if (!rows.length) {
+      continue;
+    }
+
+    const lengths = rows.map((row) => textsIn(row).join('').length);
+    const longest = lengths.indexOf(Math.max(...lengths.slice(1)), 1);
+    const kept = [rows[0], rows[longest]];
+    const last = rows[rows.length - 1];
+    const children = flowChildren(layer);
+    const [firstDivider, ...dividers] = children.filter((child) => isDivider(child) && child.y > rows[0].y && child.y < last.y);
+
+    [...rows, ...dividers].filter((child) => !kept.includes(child)).forEach((child) => visit(child, (inner) => {
+      inner.isOmitted = true;
+    }));
+    kept.forEach((row) => visit(row, (inner) => {
+      inner.insideLists = [...(inner.insideLists || []), layer.id];
+      inner.anchor = row === kept[1] ? { name: '줄 위에서', top: row.y, list: layer.id } : inner.anchor;
+    }));
+    layer.list = { count: rows.length, note: `${rows.length}줄 가운데 첫 줄 (노드 ${kept[0].id}) 과 가장 긴 ${longest + 1}번째 줄 (노드 ${kept[1].id}) 만 견줌` };
+
+    const bottom = last.y + last.height;
+    const isBelow = (other) => other.y >= bottom - 0.5 && other.x < layer.x + layer.width && other.x + other.width > layer.x;
+
+    layers.filter((other) => isBelow(other) && other.anchor?.name !== '줄 위에서').forEach((other) => {
+      other.anchor = !other.anchor || other.anchor.top < bottom ? { name: '목록 아래', top: bottom, list: layer.id } : other.anchor;
+    });
+  }
+
+  return layers.filter((layer) => !layer.isOmitted);
+}
+
+// 한 선을 나눠 그린 조각 (이어져 있고 색 · 굵기가 같은 것) 을 하나로 잇는다
+function joinLinePieces(copy, layers) {
+  const isPiece = (layer) => !layer.children.length && isLine(layer, []) && layer.type !== 'LINE';
+  const colorOf = (layer) => copy.paints(layer.node.fillPaints);
+  const isSamePiece = (first, layer) => isPiece(first) && isPiece(layer) && colorOf(first) === colorOf(layer);
+
+  return layers.filter((layer) => {
+    const before = layer.parent?.children[layer.parent.children.indexOf(layer) - 1];
+    const first = before?.joinedTo || before;
+
+    if (!first || !isSamePiece(first, layer)) {
+      return true;
+    }
+
+    const isBeside = first.y === layer.y && first.height === layer.height && Math.abs(first.x + first.width - layer.x) < 0.5;
+    const isBelow = first.x === layer.x && first.width === layer.width && Math.abs(first.y + first.height - layer.y) < 0.5;
+
+    if (!isBeside && !isBelow) {
+      return true;
+    }
+
+    first.width += isBeside ? layer.width : 0;
+    first.exactWidth += isBeside ? layer.exactWidth : 0;
+    first.height += isBelow ? layer.height : 0;
+    layer.joinedTo = first;
+
+    return false;
+  });
 }
 
 // 프레임의 레이어에서 요소를 올린다. 이름은 프레임 안에서 겹치지 않게 번호를 붙인다
-function listElements(copy, layers) {
+function listElements(copy, allLayers, { everyRowOf = [], partNames = new Map() } = {}) {
+  const layers = joinLinePieces(copy, shortenLists(allLayers, everyRowOf));
   const elements = [];
   const usedNames = new Map();
   let skipDepth = Infinity;
@@ -887,8 +1249,11 @@ function listElements(copy, layers) {
     }
 
     const descendants = layers.slice(index + 1, end);
-    const childCount = descendants.filter((inner) => inner.depth === layer.depth + 1).length;
-    const kinds = layer.missingSymbol ? [['상자', boxValues(copy, layer, 0)]] : describe(copy, layer, descendants, childCount);
+    const kinds = layer.missingSymbol ? [['상자', boxValues(copy, layer, 0)]] : describe(copy, layer, descendants, partNames);
+
+    if (layer.list) {
+      kinds.push(['목록', { 건수: String(layer.list.count) }]);
+    }
 
     const isWhole = kinds.some(([kind]) => kind === '툴팁') || isDrawing(layer, descendants);
     skipDepth = isWhole ? layer.depth : Infinity;
@@ -916,7 +1281,7 @@ function readMustMeasure() {
     const [kind, names] = line.split('|').slice(1).map((cell) => cell.trim());
 
     if (kind !== '종류' && names !== '—') {
-      items[kind] = names.split(' · ').map((name) => name.split(' 또는 '));
+      items[kind] = names.split(' · ').map((name) => name.replace(' (있으면)', '').split(' 또는 '));
     }
   }
 
@@ -927,7 +1292,10 @@ function readMustMeasure() {
   return items;
 }
 
-// 시안 값을 모르는 항목도 빈칸 줄로 낸다 — 사람이 속성 패널에서 읽거나 「시안에 없음」 으로 채운다
+const outerIds = (layer) => (layer.parent ? [layer.parent.id, ...outerIds(layer.parent)] : []);
+
+// 시안 값을 모르는 항목도 빈칸 줄로 낸다 — 사람이 속성 패널에서 읽거나 「시안에 없음」 으로 채운다.
+// 그 요소에 해당하지 않는 항목 (값이 undefined) 은 내지 않는다
 function elementRows(elements, mustMeasure, frame, at, problems) {
   const rows = [];
 
@@ -942,13 +1310,17 @@ function elementRows(elements, mustMeasure, frame, at, problems) {
       for (const alternatives of mustMeasure[kind] || []) {
         const item = kind === '글자' ? alternatives.find((candidate) => candidate === '갈래') || alternatives[0] : alternatives[0];
         const isUnresolved = values[item] === null;
-        const notes = isUnresolved ? ' 못 풂' : '';
+        const notes = [isUnresolved && '못 풂', kind === '목록' && layer.list.note].filter(Boolean).map((note) => ` · ${note}`).join('');
+
+        if (item in values && values[item] === undefined) {
+          continue;
+        }
 
         if (isUnresolved) {
           problems.push(`${address}: ${kind} ${item} — 변수나 스타일을 풀지 못했다`);
         }
 
-        rows.push({ node: layer.id, 부분: '대조', '프레임 · 조건': frame, 요소: name, 종류: kind, 항목: item, '기준 값': values[item] ?? '', '화면 값': '', 판정: '', 근거: address + notes, '읽은 때': at });
+        rows.push({ node: layer.id, outer: outerIds(layer), anchor: layer.anchor, insideLists: layer.insideLists || [], 부분: '대조', '프레임 · 조건': frame, 요소: name, 종류: kind, 항목: item, '기준 값': values[item] ?? '', '화면 값': '', 판정: '', 근거: address + notes, '읽은 때': at });
       }
     }
   }
@@ -956,26 +1328,97 @@ function elementRows(elements, mustMeasure, frame, at, problems) {
   return rows;
 }
 
-function frameRows(copy, at, problems) {
-  const rows = [];
+// ---------- 주석 ----------
 
-  for (const { id, name, section } of copy.frames()) {
+const ENTITIES = { lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', amp: '&' };
+
+function decodeEntities(text) {
+  return text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(\w+));/gi, (whole, hex, decimal, name) => {
+    const code = hex ? parseInt(hex, 16) : Number(decimal);
+
+    return code ? String.fromCodePoint(code) : ENTITIES[name] ?? whole;
+  });
+}
+
+// 주석의 글은 HTML 목록이다. 태그를 벗겨 항목마다 한 줄로 나눈다. 글은 줄이거나 고치지 않는다
+function noteItems(annotation) {
+  const items = (annotation.label || '')
+    .replace(/<\/?(?:li|p|ul|ol|div|h[1-6]|br)\b[^>]*>/gi, '\n')
+    .replace(/<\/?[a-z][^>]*>/gi, '')
+    .split('\n')
+    .map((line) => oneLine(decodeEntities(line)))
+    .filter(Boolean);
+  const properties = (annotation.properties || []).map((property) => property.type).filter(Boolean);
+
+  return items.length || !properties.length ? items : [`글 없이 속성만 표시: ${properties.join(' · ')}`];
+}
+
+// 같은 컴포넌트가 되풀이돼 같은 주석이 여러 번 잡히면 한 번만 낸다
+function listNotes(layers) {
+  const seen = new Set();
+  const notes = [];
+
+  for (const layer of layers) {
+    for (const annotation of layer.annotations || []) {
+      const items = noteItems(annotation).map((text) => ({ text, key: `${layer.origin}\n${text}` })).filter(({ key }) => !seen.has(key));
+      items.forEach(({ key }) => seen.add(key));
+
+      if (items.length) {
+        notes.push({ id: layer.id, name: oneLine(layer.name), items });
+      }
+    }
+  }
+
+  return notes.flatMap((note, index) => note.items.map((item, itemIndex) => ({ ...item, id: note.id, holder: note.name, label: `주석 ${index + 1}-${itemIndex + 1}` })));
+}
+
+// 카드 하나만 볼 때도 바깥 프레임에 붙은 주석은 그 카드에 걸린다
+function notesFor(copy, id, layers) {
+  const outer = copy.ancestorsOf(id).map((node) => ({ id: idOf(node.guid), origin: idOf(node.guid), name: node.name, annotations: node.annotations }));
+
+  return listNotes([...outer, ...layers]);
+}
+
+function noteRows(notes, frame, at) {
+  return notes.map(({ id, holder, label, text }) => ({
+    node: id, 부분: '대조', '프레임 · 조건': frame, 요소: label, 종류: '주석', 항목: '주석', '기준 값': text, '화면 값': '', 판정: '', 근거: `노드 ${id} 「${holder.slice(0, 30)}」`, '읽은 때': at,
+  }));
+}
+
+// 카드만 골랐을 때 같은 프레임의 다른 자리에 붙어 색인에 들어가지 않는 주석
+function reportOutsideNotes(copy, ids, rows) {
+  const tops = new Set(ids.map((id) => idOf(copy.ancestorsOf(id).pop()?.guid)).filter(Boolean));
+  const known = new Set(rows.filter((row) => row['구분'] === '주석').map((row) => `${row['주소']}\n${row['상태']}`));
+
+  for (const top of tops) {
+    for (const note of listNotes(copy.expand(top)).filter(({ id, text }) => !known.has(`노드 ${id}\n${text}`))) {
+      console.error(`고른 노드 밖의 주석 — 노드 ${note.id} 「${note.holder}」: ${note.text}`);
+    }
+  }
+}
+
+function frameRows(copy, ids, options, at, problems) {
+  const frames = ids.length ? ids.map((id) => ({ id, section: '' })) : copy.frames();
+  const read = frames.map(({ id, type, section }) => {
     const layers = copy.expand(id);
-    const frame = oneLine(name);
+    return { id, section, layers, isOriginal: type === 'SYMBOL', notes: notesFor(copy, id, layers) };
+  });
+  const usedInFrames = new Set(read.filter(({ isOriginal }) => !isOriginal).flatMap(({ notes }) => notes.map(({ key }) => key)));
+
+  return read.flatMap(({ id, section, layers, isOriginal, notes }) => {
+    const frame = copy.frameName(id);
     const missing = layers.filter((layer) => layer.missingSymbol).length;
 
     if (missing) {
       problems.push(`노드 ${id} 「${frame}」: 복사본에 없는 컴포넌트 ${missing}개 — 레이어 수가 모자란다`);
     }
 
-    rows.push({ 구분: '프레임', 프레임: frame, 주소: `노드 ${id}`, 상태: section ? `섹션 「${oneLine(section)}」` : '', '레이어 수': listElements(copy, layers).length, '읽은 때': at });
-
-    layers.flatMap((layer) => layer.annotations.map(() => layer)).forEach((layer, index) => {
-      rows.push({ 구분: '주석', 프레임: `${frame} · 주석 ${index + 1}`, 주소: `노드 ${layer.id}`, 상태: `「${oneLine(layer.name)}」 에 붙은 주석`, '읽은 때': at });
-    });
-  }
-
-  return rows;
+    return [
+      { 구분: '프레임', 프레임: frame, 주소: `노드 ${id}`, 상태: section ? `섹션 「${oneLine(section)}」` : '', '레이어 수': listElements(copy, layers, options).length, '읽은 때': at },
+      ...notes.filter(({ key }) => !isOriginal || !usedInFrames.has(key))
+        .map((note) => ({ 구분: '주석', 프레임: `${frame} · ${note.label}`, 주소: `노드 ${note.id}`, 상태: note.text, '읽은 때': at })),
+    ];
+  });
 }
 
 // ---------- 화면 줄과 짝짓기 ----------
@@ -1001,26 +1444,238 @@ function readPairs(file, nodeIds, screenNames) {
       throw new InputError(`${file}: 이 프레임에 노드 ${node} 요소가 없다`);
     }
 
-    if (screen !== '없음' && !screenNames.has(screen)) {
-      throw new InputError(`${file}: 화면 줄에 요소 「${screen}」 이 없다`);
+    const names = screenNames.has(screen) ? [screen] : screen.split(' + ');
+    const unknown = names.find((name) => name !== '없음' && !screenNames.has(name));
+
+    if (unknown !== undefined) {
+      throw new InputError(`${file}: 화면 줄에 요소 「${unknown}」 이 없다`);
     }
 
-    pairs.set(node, screen);
+    pairs.set(node, names);
   }
 
   return pairs;
 }
 
-function joinScreen(rows, screenFile, pairsFile, frame, frameId) {
-  const screenRows = readTable(screenFile).filter((row) => row['부분'] === '대조');
+// 줄을 요소별로 모은다. [종류, 항목 값] 이 여럿일 수 있다
+function groupElements(rows, keyOf, column) {
+  const elements = new Map();
+
+  for (const row of rows.filter((candidate) => !['주석', '목록'].includes(candidate['종류']))) {
+    const element = elements.get(keyOf(row)) || { key: keyOf(row), name: row['요소'], kinds: {} };
+    const values = element.kinds[row['종류']] ||= {};
+    values[row['항목']] = /^(문구|갈래|이름)$/.test(row['항목']) ? row[column] : row[column].replace(/ \(.*$/, '');
+    elements.set(element.key, element);
+  }
+
+  return [...elements.values()];
+}
+
+// 화면은 글자와 그 상자가 한 요소일 때가 많다. 둘로 나눠 시안의 두 레이어가 같은 요소를 가리킬 수 있게 한다
+function splitText(element) {
+  const { 글자: text, ...others } = element.kinds;
+
+  return [Object.keys(others).length && { ...element, kinds: others }, text && { ...element, kinds: { 글자: text } }].filter(Boolean);
+}
+
+function likeness(left, right) {
+  const pairsOf = (text) => new Set([...text].map((letter, index) => letter + (text[index + 1] || '')));
+  const [first, second] = [pairsOf(left), pairsOf(right)];
+  const common = [...first].filter((pair) => second.has(pair)).length;
+
+  return (2 * common) / Math.max(first.size + second.size, 1);
+}
+
+function placeParts(value) {
+  return Object.fromEntries([...(value || '').matchAll(/(?:^| · )([^·]+?) (-?[\d.]+)(?= · | \(|$)/g)].map(([, name, number]) => [name, Number(number)]));
+}
+
+function isNearby(design, screen, distance) {
+  const screenPlace = placeParts(screen);
+  const sides = Object.entries(placeParts(design)).filter(([name]) => name in screenPlace);
+
+  return sides.length > 0 && sides.every(([name, value]) => Math.abs(value - screenPlace[name]) <= distance);
+}
+
+function isCloseSize(left, right, distance) {
+  const [first, second] = [left, right].map((value) => (value || '').split('×').map(Number));
+
+  return first.length === second.length && first.every((value, index) => Math.abs(value - second[index]) <= distance);
+}
+
+// 짝이 될 만한 만큼의 점수. 종류가 다르면 null
+function pairScore(design, screen) {
+  const [kind] = ['글자', '아이콘', '이미지', '툴팁', '누르는 것', '상자', '칸', '선'].filter((name) => design.kinds[name]);
+  const left = design.kinds[kind];
+  const right = screen.kinds[kind] || (['누르는 것', '상자'].includes(kind) && (screen.kinds['상자'] || screen.kinds['누르는 것']));
+
+  if (!right) {
+    return null;
+  }
+
+  const near = isNearby(left['자리'], right['자리'], 2) ? 2 : isNearby(left['자리'], right['자리'], 16) ? 1 : 0;
+
+  if (kind === '글자') {
+    const words = likeness(left['갈래'], right['갈래']);
+    return 4 * words + near + (left['글꼴'] === right['글꼴'] ? 1 : 0) - (words < 0.2 && near < 2 ? 2 : 0);
+  }
+
+  if (kind === '선') {
+    return near + (left['어느 변'] === right['어느 변'] ? 1.5 : -1) + (left['색'] === right['색'] ? 0.5 : 0);
+  }
+
+  if (kind === '칸') {
+    return 1 + (Math.abs(left['폭'] - right['폭']) < 2 ? 2 : 0);
+  }
+
+  const isSameKind = kind in screen.kinds ? 1 : 0;
+
+  return 1 + near + isSameKind + (isCloseSize(left['크기'], right['크기'], 2) ? 1.5 : 0) + (left['배경'] === right['배경'] ? 0.5 : 0);
+}
+
+// 순서를 지키면서 점수의 합이 가장 큰 짝을 찾는다
+function draftPairs(rows, screenRows) {
+  const design = groupElements(rows, (row) => row.node, '기준 값');
+  const screen = groupElements(screenRows, (row) => row['요소'], '화면 값').flatMap(splitText);
+  const best = Array.from({ length: design.length + 1 }, () => new Float64Array(screen.length + 1));
+  const scores = design.map((left) => screen.map((right) => pairScore(left, right)));
+
+  for (let i = 1; i <= design.length; i++) {
+    for (let j = 1; j <= screen.length; j++) {
+      const score = scores[i - 1][j - 1];
+      best[i][j] = Math.max(best[i - 1][j], best[i][j - 1], score > 0 ? best[i - 1][j - 1] + score : 0);
+    }
+  }
+
+  const pairs = new Map();
+  let i = design.length;
+  let j = screen.length;
+
+  while (i && j) {
+    const score = scores[i - 1][j - 1];
+
+    // 점수가 같으면 뒤의 것을 고른다 — 글자를 감싼 칸은 그 글자 바로 앞에 있다
+    if (score > 0 && best[i][j] === best[i - 1][j - 1] + score) {
+      pairs.set(design[--i].key, screen[--j].name);
+    } else if (best[i][j] === best[i - 1][j]) {
+      i--;
+    } else {
+      j--;
+    }
+  }
+
+  return design.map(({ key, name }) => `${key}\t${pairs.get(key) || '없음'}\t${name}`);
+}
+
+// 바깥 상자끼리의 어긋남. 시안의 프레임이 화면에서 잰 상자보다 넓게 그려졌을 때 (옆에 여백을 둔 시트) 생긴다
+function rootOffset(rows, screenRows, pairs) {
+  const isRoot = (value) => isNearby('왼쪽 0 · 위 0', value, 0);
+
+  for (const row of rows.filter(({ 종류: kind, 항목: item }) => item === '자리' && ['상자', '누르는 것', '이미지'].includes(kind))) {
+    const isBoxPlace = (candidate) => candidate['항목'] === '자리' && candidate['종류'] !== '글자';
+    const screen = screenRows.find((candidate) => pairs.get(row.node)?.includes(candidate['요소']) && isBoxPlace(candidate));
+
+    if (screen && (isRoot(row['기준 값']) || isRoot(screen['화면 값']))) {
+      const [design, shown] = [placeParts(row['기준 값']), placeParts(screen['화면 값'])];
+      const [side] = Object.keys(design);
+      return { left: design[side] - shown[side], top: design['위'] - shown['위'] };
+    }
+  }
+
+  return { left: 0, top: 0 };
+}
+
+// 화면 줄에는 세 끝이 모두 있다. 시안이 기준으로 삼은 끝만 남기고 바깥 상자의 어긋남을 뺀다.
+// 목록에 기댄 높이는 그 목록의 화면 자리에서 다시 잰다
+function screenPlace(row, screen, offset, lists) {
+  const parts = placeParts(screen);
+  const list = lists.get(row.anchor?.list);
+
+  return Object.keys(placeParts(row['기준 값'])).map((name) => {
+    const plain = name.replace(`${row.anchor?.name} `, '');
+    const shift = /첫 줄|위/.test(plain) ? offset.top : offset.left;
+
+    if (plain === name || !list) {
+      return `${plain} ${round(parts[plain] + shift)}`;
+    }
+
+    const start = row.anchor.name === '목록 아래' ? list.bottom : Math.max(...list.tops.filter((top) => top <= parts[plain] + 0.5));
+
+    return `${name} ${round(parts[plain] - start)}`;
+  }).join(' · ');
+}
+
+const isCountOf = (screen) => screen['종류'] === '목록' && screen['항목'] === '건수';
+
+const pathOf = (row) => row['근거'].match(/`(.*?)`/)?.[1] ?? '';
+const isInside = (path, outer) => !outer || path.startsWith(`${outer} >`);
+
+// 시안의 목록마다 첫 줄과 가장 긴 줄의 짝을 함께 담은 가장 안쪽의 화면 목록을 찾는다
+function findScreenLists(rows, screenRows, pairs) {
+  const lists = new Map();
+  const paths = new Map(screenRows.map((screen) => [screen['요소'], pathOf(screen)]));
+  const valueOf = (list, item) => screenRows.find((screen) => screen['요소'] === list['요소'] && screen['종류'] === '목록' && screen['항목'] === item)?.['화면 값'] || '';
+
+  for (const { node } of rows.filter((row) => row['종류'] === '목록')) {
+    const inner = rows.filter((row) => row.insideLists.includes(node)).flatMap((row) => pairs.get(row.node) || []).filter((name) => paths.has(name)).map((name) => paths.get(name));
+    const holdsAll = (screen) => inner.length > 0 && inner.every((path) => isInside(path, pathOf(screen)));
+    const [list] = screenRows
+      .filter((screen) => isCountOf(screen) && holdsAll(screen))
+      .sort((first, second) => pathOf(second).length - pathOf(first).length);
+
+    if (!list) {
+      console.error(`노드 ${node} 의 목록을 화면에서 찾지 못했다 — 첫 줄과 가장 긴 줄의 짝을 확인한다`);
+      continue;
+    }
+
+    const path = pathOf(list);
+    const keptRows = new Set(inner.map((other) => rowStep(other, path)));
+    const isKept = (screen) => isInside(pathOf(screen), path) && keptRows.has(rowStep(pathOf(screen), path));
+    const heights = screenRows.filter((screen) => screen['항목'] === '자리' && isKept(screen))
+      .map((screen) => placeParts(screen['화면 값'])).map((place) => place['위'] ?? place['첫 줄']);
+    const tops = valueOf(list, '줄마다 위').split('/').map(Number);
+    const first = Math.max(...tops.filter((top) => top <= Math.min(...heights) + 0.5));
+    // 같은 상자에 든 제목은 첫 줄보다 위에 있으므로 세지 않는다
+    const count = String(tops.filter((top) => top >= first).length);
+    lists.set(node, { path, count, evidence: list['근거'], at: list['읽은 때'], keptRows, tops, first, bottom: Number(valueOf(list, '끝')) });
+  }
+
+  return lists;
+}
+
+// 목록 바로 아래의 단계 (`li:nth-of-type(3)`)
+const rowStep = (path, listPath) => path.slice(listPath.length).replace(/^ ?>+ /, '').split(' >')[0];
+
+// 견주지 않기로 한 줄의 요소
+function isOmittedRow(screen, lists) {
+  const path = pathOf(screen);
+  const place = placeParts(screen['화면 값']);
+
+  return [...lists.values()].some((list) => isInside(path, list.path) && !list.keptRows.has(rowStep(path, list.path)) && (place['위'] ?? place['첫 줄']) >= list.first);
+}
+
+function joinScreen(rows, screenRows, pairsFile, frame, frameId) {
   const pairs = readPairs(pairsFile, new Set(rows.map((row) => row.node)), new Set(screenRows.map((row) => row['요소'])));
+  const offset = rootOffset(rows, screenRows, pairs);
+  const lists = findScreenLists(rows, screenRows, pairs);
   const joined = [];
   const absent = new Set();
+  const lineCounts = new Set(rows.filter((row) => row['항목'] === '줄 수').map((row) => row.node));
+
+  if (offset.left || offset.top) {
+    console.error(`바깥 상자의 자리가 ${round(offset.left)},${round(offset.top)} 만큼 다르다 — 화면의 자리를 그만큼 옮겨 적었다`);
+  }
 
   for (const row of rows) {
-    const screenName = pairs.get(row.node);
+    const names = pairs.get(row.node) || [];
+    const list = row['종류'] === '목록' && lists.get(row.node);
 
-    if (screenName === '없음') {
+    if (row['종류'] === '목록') {
+      joined.push(list ? { ...row, '화면 값': list.count, 근거: `${row['근거']} / ${list.evidence}`, '읽은 때': list.at } : row);
+      continue;
+    }
+
+    if (names[0] === '없음') {
       if (!absent.has(row.node)) {
         absent.add(row.node);
         joined.push({ ...row, 항목: '있고 없음', '기준 값': '있음', '화면 값': '없음' });
@@ -1029,33 +1684,96 @@ function joinScreen(rows, screenFile, pairsFile, frame, frameId) {
       continue;
     }
 
-    const candidates = screenRows.filter((screen) => screen['요소'] === screenName && screen['항목'] === row['항목']);
-    const match = candidates.find((screen) => screen['종류'] === row['종류']) || candidates[0];
+    const match = findMatch(row, screenRows.filter((screen) => names.includes(screen['요소']) && screen['항목'] === row['항목']));
 
-    joined.push(match ? { ...row, '화면 값': match['화면 값'], 근거: `${row['근거']} / ${match['근거']}`, '읽은 때': match['읽은 때'] } : row);
-  }
+    if (!match) {
+      const isOneLine = row['항목'] === '줄 수' && names.length;
+      joined.push(isOneLine ? { ...row, '화면 값': '1' } : row);
+      continue;
+    }
 
-  const paired = new Set(pairs.values());
+    const value = row['항목'] === '자리' ? screenPlace(row, match['화면 값'], offset, lists) : match['화면 값'];
+    const filled = { ...row, '화면 값': value, 근거: `${row['근거']} / ${match['근거']}`, '읽은 때': match['읽은 때'] };
+    const wrapped = row['종류'] === '글자' && row['항목'] === '자리' && screenRows.find((screen) => names.includes(screen['요소']) && screen['항목'] === '줄 수');
+    joined.push(filled);
 
-  for (const kind of ['누르는 것', '글자', '아이콘', '이미지']) {
-    for (const screen of screenRows.filter((candidate) => candidate['종류'] === kind && !paired.has(candidate['요소']))) {
-      paired.add(screen['요소']);
-      joined.push({ ...screen, '프레임 · 조건': frame, 항목: '있고 없음', '기준 값': '없음', '화면 값': '있음', 판정: '', 근거: `노드 ${frameId} 안에 없음 / ${screen['근거']}` });
+    // 두 줄 이상일 때만 나오는 항목이라 한쪽에만 있으면 다른 쪽은 한 줄이다
+    if (wrapped && !lineCounts.has(row.node)) {
+      joined.push({ ...filled, 항목: '줄 수', '기준 값': '1', '화면 값': wrapped['화면 값'] });
     }
   }
 
-  return joined;
+  const paired = new Set([...pairs.values()].flat());
+  const pairedPaths = screenRows.filter((screen) => paired.has(screen['요소'])).map(pathOf);
+
+  for (const kind of ['누르는 것', '글자', '아이콘', '이미지']) {
+    for (const screen of screenRows.filter((candidate) => candidate['종류'] === kind && candidate['항목'] === '자리')) {
+      if (paired.has(screen['요소']) || isOmittedRow(screen, lists)) {
+        continue;
+      }
+
+      paired.add(screen['요소']);
+      const evidence = { '프레임 · 조건': frame, 판정: '', 근거: `노드 ${frameId} 안에 없음 / ${screen['근거']}` };
+
+      if (kind === '누르는 것' && isPlainHolder(screen, screenRows, pairedPaths)) {
+        const pressed = screenRows.find((candidate) => candidate['요소'] === screen['요소'] && candidate['항목'] === '누르면')?.['화면 값'] || '';
+        joined.push(...[['누르면', pressed], ['올렸을 때', '']].map(([item, value]) => ({ ...screen, ...evidence, 종류: '누르는 자리', 항목: item, '기준 값': '', '화면 값': value })));
+        continue;
+      }
+
+      joined.push({ ...screen, ...evidence, 항목: '있고 없음', '기준 값': '없음', '화면 값': '있음' });
+    }
+  }
+
+  return dropSameSpacing(joined);
+}
+
+// 시안의 글 · 줄을 감싸 누르게만 한 것. 모양이 없으므로 더 그려진 요소가 아니라 누르면 일어나는 일로 본다
+function isPlainHolder(screen, screenRows, pairedPaths) {
+  const isPlain = screenRows.every((row) => row['요소'] !== screen['요소'] || (row['종류'] !== '선' && !(row['항목'] === '배경' && row['화면 값'] !== '없음')));
+
+  return isPlain && pairedPaths.some((path) => isInside(path, pathOf(screen)));
+}
+
+// 같은 종류의 값을 먼저 쓴다. 한 레이어를 여럿으로 나눠 그렸으면 그려진 쪽의 값을 쓴다
+function findMatch(row, candidates) {
+  const isText = row['종류'] === '글자';
+  const usable = candidates.filter((screen) => (screen['종류'] === '글자') === isText);
+  const drawn = usable.filter((screen) => !['', '없음'].includes(screen['화면 값']));
+  const sameKind = (screens) => screens.find((screen) => screen['종류'] === row['종류']);
+
+  return sameKind(drawn) || drawn[0] || sameKind(usable) || usable[0];
+}
+
+// 여백과 간격은 어느 상자에 주었는지에 따라 값이 다르다. 안에 그려진 것의 자리가 모두 같으면 같은 모양이므로 그 줄을 뺀다
+function dropSameSpacing(rows) {
+  const places = rows.filter((row) => row['항목'] === '자리' && row['화면 값']);
+  const isSpacing = (row) => ['안쪽 여백', '사이 간격'].includes(row['항목']) && row['화면 값'] !== row['기준 값'];
+
+  const isSameInside = (box) => {
+    const inner = places.filter((row) => row.outer?.includes(box.node));
+    return inner.length > 0 && inner.every((row) => isNearby(row['기준 값'], row['화면 값'], SAME_WITHIN));
+  };
+
+  const dropped = rows.filter((row) => isSpacing(row) && isSameInside(row));
+
+  if (dropped.length) {
+    console.error(`여백 · 간격을 다른 상자에 주었을 뿐 안의 자리가 같아 뺀 줄 ${dropped.length}개: ${dropped.map((row) => `「${row['요소']}」 ${row['항목']} ${row['기준 값']} ↔ ${row['화면 값']}`).join(', ')}`);
+  }
+
+  return rows.filter((row) => !dropped.includes(row));
 }
 
 // ---------- 명령 ----------
 
 function parseArguments(argv) {
   const options = { positional: [] };
-  const named = { '--frame': 'frame', '--start': 'start', '--at': 'at', '--screen': 'screen', '--pairs': 'pairs' };
+  const named = { '--frame': 'frame', '--start': 'start', '--at': 'at', '--screen': 'screen', '--pairs': 'pairs', '--every-row': 'everyRow', '--parts': 'parts' };
+  const flags = { '--list': 'list', '--draft-pairs': 'draftPairs' };
 
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--list') {
-      options.list = true;
+    if (flags[argv[i]]) {
+      options[flags[argv[i]]] = true;
     } else if (named[argv[i]]) {
       options[named[argv[i]]] = argv[++i];
     } else if (argv[i].startsWith('--')) {
@@ -1065,16 +1783,21 @@ function parseArguments(argv) {
     }
   }
 
-  const [file, node] = options.positional;
-
-  const hasTarget = file && (options.list || node);
-  const hasHalfPair = !options.screen !== !options.pairs;
+  const [file, ...nodes] = options.positional.map((value, index) => (index ? value.replace('-', ':') : value));
+  const hasTarget = file && (options.list || nodes.length === 1);
+  const hasHalfPair = !options.screen !== !(options.pairs || options.draftPairs);
 
   if (!hasTarget || hasHalfPair) {
-    throw new InputError('쓰는 법: figma-read <복사본> --list | <프레임 노드> [--frame 이름] [--start 번호] [--at 때] [--screen 화면.tsv --pairs 짝.tsv]');
+    throw new InputError('쓰는 법: figma-read <복사본> --list [노드 …] | <노드> [--frame 이름] [--start 번호] [--at 때] [--every-row 노드] [--parts 부품 짝.tsv] [--screen 화면.tsv (--draft-pairs | --pairs 짝.tsv)]');
   }
 
-  return { ...options, file, node: node?.replace('-', ':') };
+  return { ...options, file, nodes };
+}
+
+function readParts(file) {
+  const lines = file ? fs.readFileSync(file, 'utf8').split(/\r?\n/) : [];
+
+  return new Map(lines.filter((line) => line.includes('\t') && !line.startsWith('#')).map((line) => line.split('\t').map((cell) => cell.trim())));
 }
 
 function timestamp(date) {
@@ -1091,28 +1814,40 @@ function run(argv) {
   const raw = fs.readFileSync(isStandardInput ? 0 : options.file, 'utf8');
   const at = options.at || timestamp(isStandardInput ? new Date() : fs.statSync(options.file).mtime);
   const copy = new FigmaCopy(decode(raw));
+  const elementOptions = { everyRowOf: (options.everyRow || '').split(',').map((id) => id.trim().replace('-', ':')), partNames: readParts(options.parts) };
   const problems = [];
 
   if (options.list) {
-    const rows = frameRows(copy, at, problems);
+    const rows = frameRows(copy, options.nodes, elementOptions, at, problems);
 
     if (!rows.length) {
       throw new InputError('복사본에 프레임이 없다 — 섹션이나 프레임을 골라 복사한다');
     }
 
     console.log(toTable(FRAME_COLUMNS, rows));
+    reportOutsideNotes(copy, options.nodes, rows);
   } else {
-    const layers = copy.expand(options.node);
-    const elements = listElements(copy, layers);
-    const frame = options.frame || oneLine(layers[0]?.name);
+    const [node] = options.nodes;
+    const layers = copy.expand(node);
+    const elements = listElements(copy, layers, elementOptions);
+    const frame = options.frame || copy.frameName(node);
+    const notes = noteRows(notesFor(copy, node, layers), frame, at);
+    const screenRows = options.screen ? readTable(options.screen).filter((row) => row['부분'] === '대조') : [];
     let rows = elementRows(elements, readMustMeasure(), frame, at, problems);
 
-    if (options.screen) {
-      rows = joinScreen(rows, options.screen, options.pairs, frame, options.node);
+    if (options.draftPairs) {
+      console.log(draftPairs(rows, screenRows).join('\n'));
+      console.error('짝의 초안이다 — 「없음」 과 이름이 다른 짝을 화면에서 확인하고 고친다');
+      return;
     }
 
+    if (options.pairs) {
+      rows = joinScreen(rows, screenRows, options.pairs, frame, node);
+    }
+
+    rows.push(...notes);
     console.log(toTable(RESULT_COLUMNS, rows.map((row, index) => ({ ...row, 번호: Number(options.start || 1) + index }))));
-    console.error(`${frame}: 전체 레이어 ${layers.length}개, 요소 ${elements.length}개 (색인의 레이어 수), 줄 ${rows.length}개`);
+    console.error(`${frame}: 전체 레이어 ${layers.length}개, 요소 ${elements.length}개 (색인의 레이어 수), 주석 항목 ${notes.length}개, 줄 ${rows.length}개`);
   }
 
   for (const problem of problems) {

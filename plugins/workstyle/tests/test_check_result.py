@@ -16,13 +16,19 @@ SCRIPT = glob.glob(os.path.join(PLUGIN_ROOT, "skills", "*", "scripts", "check-re
 
 RESULT_COLUMNS = ["번호", "부분", "프레임 · 조건", "요소", "종류", "항목", "기준 값", "화면 값", "판정", "근거", "읽은 때"]
 FRAME_COLUMNS = ["구분", "프레임", "주소", "상태", "여는 방법", "레이어 수", "마지막 편집", "읽은 때"]
+OLD_FEATURE_COLUMNS = ["번호", "갈래", "기능", "대상", "본 곳"]
 DECISION_COLUMNS = ["번호", "날짜", "누가", "원문", "노드", "갱신 요청한 날"]
 READ_AT = "01-02 10:05"
 LATER = "01-03 09:00"
 
 FRAMES = [
     ["프레임", "목록 표", "노드 12:30", "기본", "목록을 연다", "5", "01-02 09:00", "01-02 10:00"],
-    ["주석", "목록 표 · 주석 1", "노드 12:40", "", "", "", "", "01-02 10:30"],
+    ["주석", "목록 표 · 주석 1-1", "노드 12:40", "누르면 새 창으로 연다", "", "", "", "01-02 10:30"],
+    ["주석", "목록 표 · 주석 1-2", "노드 12:40", "없으면 흐리게 보인다", "", "", "", "01-02 10:30"],
+]
+OLD_FEATURES = [
+    ["1", "확인 창", "지우기 전에 확인 창을 띄운다", "모두", "옛 화면 01-02 09:30"],
+    ["2", "잠금", "손님은 이름을 못 고친다", "손님", "옛 화면 01-02 09:30"],
 ]
 DECISIONS = [
     ["1", "01-02", "사용자", "줄을 누르면 새 창으로 연다", "12:34", "01-02"],
@@ -40,19 +46,22 @@ def compared(element, kind, node, **values):
 
 
 def good_rows():
-    icon = compared("전체 보기", "아이콘", "12:40", 이름="share", 크기="16×16", 색="#1a2b3c")
+    icon = compared("전체 보기", "아이콘", "12:40", 이름="share", 크기="16×16", 색="#1a2b3c", 자리="왼쪽 8 · 위 9")
     line = compared("머리 줄", "선", "12:34", 있고_없음="있음", 어느_변="아래", 굵기="1", 길이="400")
-    amount = compared("금액 칸", "글자", "12:51", 글꼴="14/22 500 (본문)", 정렬="오른쪽", 색="#1a2b3c")
-    name = compared("확인 글자", "글자", "12:55", 문구="확인", 글꼴="14/22 500", 정렬="왼쪽", 색="#1a2b3c")
+    amount = compared("금액 칸", "글자", "12:51", 글꼴="14/22 500 (본문)", 정렬="오른쪽", 색="#1a2b3c", 자리="오른쪽 380 · 첫 줄 71")
+    name = compared("확인 글자", "글자", "12:55", 문구="확인", 글꼴="14/22 500", 색="#1a2b3c", 자리="왼쪽 20 · 첫 줄 71")
 
     return [
         *icon, *line, *amount, *name,
         row("대조", "목록 표", "머리 줄", "선", "색", "선-기본 #D0D0D0", "#d0d0d0", "맞음", "노드 12:34 「head」 / `thead`"),
         row("대조", "목록 표", "금액 칸", "글자", "꼴", "{금액}원 (예 12,340원)", "{금액}원", "맞음", "노드 12:51 / `td.amount` 실제 데이터"),
         row("대조", "목록 표", "사진", "이미지", "있고 없음", "24×24", "없음", "그대로 둠", "노드 12:70 · 결정 2 · 디자이너에게 01-02 알림"),
-        row("대조", "목록 표", "전체 보기", "주석", "누르면", "새 창", "새 창", "맞음", "노드 12:40 / `a`"),
+        row("대조", "목록 표", "주석 1-1", "주석", "주석", "누르면 새 창으로 연다", "새 창이 열림", "맞음", "노드 12:40 / `a` 실제 데이터"),
+        row("대조", "목록 표", "주석 1-2", "주석", "주석", "없으면 흐리게 보인다", "배경 #eeeeee", "맞음", "노드 12:40 / `a` 바꿔 띄운 응답"),
         row("결정", "목록 표", "줄", "누르는 것", "누르면", "새 창 (결정 1)", "새 창", "맞음", "결정 1 · 노드 12:34"),
         row("동작", "폭 1024", "목록 표", "—", "넘침", "0 (기대 5)", "0", "정상", "`table`"),
+        row("동작", "지우기", "지우기 버튼", "—", "누르면", "확인 창 (옛 기능 1)", "확인 창", "정상", "`button`"),
+        row("동작", "손님", "이름 칸", "—", "고치기", "잠김", "잠김", "정상", "옛 기능 2 · `input`"),
     ]
 
 
@@ -77,10 +86,11 @@ class CheckResultTest(unittest.TestCase):
     def write_result(self, name, rows):
         return self.write(name, RESULT_COLUMNS, [[str(number), *cells] for number, cells in enumerate(rows, 1)])
 
-    def check(self, *options, rows=None, frames=FRAMES, decisions=DECISIONS):
+    def check(self, *options, rows=None, frames=FRAMES, decisions=DECISIONS, old_features=OLD_FEATURES):
         command = [sys.executable, SCRIPT, self.write_result("result.tsv", self.rows if rows is None else rows),
                    "--decisions", self.write("decisions.tsv", DECISION_COLUMNS, decisions), *options]
         command += ["--frames", self.write("frames.tsv", FRAME_COLUMNS, frames)] if frames is not None else []
+        command += ["--old-features", self.write("old-features.tsv", OLD_FEATURE_COLUMNS, old_features)] if old_features is not None else []
         result = subprocess.run(command, capture_output=True, text=True)
 
         return result.returncode, result.stdout + result.stderr
@@ -109,18 +119,59 @@ class CheckResultTest(unittest.TestCase):
     def test_skipped_behavior_needs_reason(self):
         compared_rows = [cells for cells in self.rows if cells[0] != "동작"]
 
-        code, output = self.check(rows=[*compared_rows, row("동작", "생략", "문구만 고침", "", "", "", "", "", "", "")])
+        code, output = self.check("--small", rows=[*compared_rows, row("동작", "생략", "문구만 고침", "", "", "", "", "", "", "")], old_features=None)
         self.assertEqual(code, 0, output)
         self.assertIn("동작 확인 생략: 문구만 고침", output)
 
-        self.assert_fails("생략한 이유가 없다", rows=[*compared_rows, row("동작", "생략", "", "", "", "", "", "", "", "")])
+        self.assert_fails("「생략」 의 이유가 없다", rows=[*compared_rows, row("동작", "생략", "", "", "", "", "", "", "", "")])
+
+    # 옛 화면에 있던 기능이 말없이 사라지지 않게 한다
+    def test_old_features_are_required(self):
+        self.assert_fails("옛 화면의 기능 목록이 없다", old_features=None)
+        self.assertEqual(self.check("--small", old_features=None)[0], 0)
+
+    def test_missing_old_feature(self):
+        self.rows.remove(find(self.rows, "지우기 버튼", "누르면"))
+
+        self.assertIn("옛 기능 1 「지우기 전에 확인 창을 띄운다」", self.assert_fails("옛 화면의 기능인데 「동작」 줄이 없다"))
+
+    def test_old_feature_needs_behavior_row(self):
+        find(self.rows, "지우기 버튼", "누르면")[0] = "결정"
+
+        self.assert_fails("옛 화면의 기능인데 「동작」 줄이 없다")
+
+    def test_screen_without_old_one(self):
+        rows = [cells for cells in self.rows if "옛 기능" not in f"{cells[5]} {cells[8]}"]
+        new_screen = row("동작", "옛 화면 없음", "처음 만드는 화면", "", "", "", "", "", "", "")
+
+        code, output = self.check(rows=[*rows, new_screen], old_features=None)
+        self.assertEqual(code, 0, output)
+
+        new_screen[2] = ""
+        self.assert_fails("이유가 없다", rows=[*rows, new_screen], old_features=None)
+        new_screen[2] = "처음 만드는 화면"
+        self.assert_fails("「동작」 줄이 없다", rows=[*[cells for cells in rows if cells[0] != "동작"], new_screen], old_features=None)
 
     # 2. 색인의 프레임 · 주석, 결정 목록의 항목에 줄이 없다
     def test_missing_frame(self):
         self.assert_fails("색인의 프레임인데 줄이 없다", frames=[*FRAMES, ["프레임", "빈 목록", "노드 12:90", "", "", "3", "", READ_AT]])
 
+    def test_same_frame_name_twice(self):
+        self.assert_fails("색인에 이름이 같은 프레임이 있다", frames=[*FRAMES, ["프레임", "목록 표", "노드 12:90", "", "", "5", "", READ_AT]])
+
     def test_missing_note(self):
-        self.assert_fails("색인의 주석인데 줄이 없다", frames=[*FRAMES, ["주석", "목록 표 · 주석 2", "노드 12:40", "", "", "", "", ""]])
+        self.assert_fails("색인의 주석 항목인데 줄이 없다", frames=[*FRAMES, ["주석", "목록 표 · 주석 2", "노드 12:40", "있으면 진하게 보인다", "", "", "", ""]])
+
+    def test_note_item_must_keep_original_words(self):
+        summary = find(self.rows, "주석 1-2", "주석")
+        summary[5] = "없을 때 모양"
+        self.assertIn("목록 표 · 주석 1-2 (노드 12:40) 「없으면 흐리게 보인다」", self.assert_fails("색인의 주석 항목인데 줄이 없다"))
+
+        summary[5:7] = ["없으면  흐리게 보인다", "흐리지 않음"]
+        self.assertEqual(self.check()[0], 0)
+
+        summary[8] = "노드 12:41"
+        self.assert_fails("색인의 주석 항목인데 줄이 없다")
 
     def test_missing_decision(self):
         self.assert_fails("결정 목록의 항목인데 줄이 없다", decisions=[*DECISIONS, ["3", "01-02", "사용자", "이름을 줄인다", "12:51", "01-02"]])
@@ -136,11 +187,17 @@ class CheckResultTest(unittest.TestCase):
     def test_element_count(self):
         frame = [*FRAMES[0][:5], "6", *FRAMES[0][6:]]
 
-        self.assert_fails("목록 표: 표 5 · 색인 6", frames=[frame, FRAMES[1]])
+        self.assert_fails("목록 표: 표 5 · 색인 6", frames=[frame, *FRAMES[1:]])
 
     def test_screen_only_element_is_not_counted(self):
         extra = row("대조", "목록 표", "도움말", "누르는 것", "있고 없음", "없음", "있음", "그대로 둠", "노드 12:30 안에 없음 · 결정 1")
         code, output = self.check(rows=[*self.rows, extra])
+
+        self.assertEqual(code, 0, output)
+
+    def test_pressable_place_is_not_counted(self):
+        extra = [row("대조", "목록 표", "감싼 링크", "누르는 자리", item, value, value, "맞음", "노드 12:30 · 결정 1") for item, value in (("누르면", "새 창"), ("올렸을 때", "바뀌지 않음"))]
+        code, output = self.check(rows=[*self.rows, *extra])
 
         self.assertEqual(code, 0, output)
 
@@ -149,6 +206,15 @@ class CheckResultTest(unittest.TestCase):
         self.rows.remove(find(self.rows, "전체 보기", "이름"))
 
         self.assertIn("「전체 보기」 아이콘: 이름", self.assert_fails("꼭 잴 항목이 빠졌다"))
+
+    def test_optional_item_may_be_absent(self):
+        self.rows += compared("빈 판", "상자", "12:60", 크기="20×20", 모서리="4", 그림자="없음", 배경="#eeeeee")
+        frames = [[*FRAMES[0][:5], "6", *FRAMES[0][6:]], *FRAMES[1:]]
+        code, output = self.check(frames=frames)
+        self.assertEqual(code, 0, output)
+
+        self.rows.remove(find(self.rows, "빈 판", "배경"))
+        self.assertIn("「빈 판」 상자: 배경", self.assert_fails("꼭 잴 항목이 빠졌다", frames=frames))
 
     def test_state_suffix_counts_as_item(self):
         find(self.rows, "전체 보기", "색")[4] = "색 (못 누름)"
@@ -195,8 +261,11 @@ class CheckResultTest(unittest.TestCase):
     def test_rounding_and_notation_are_same(self):
         find(self.rows, "전체 보기", "크기")[6] = "15.6px × 16.3px"
         find(self.rows, "전체 보기", "색")[5:7] = ["글자-기본 #1a2b3c", "#1a2b3c (text)"]
-
+        find(self.rows, "확인 글자", "자리")[5:7] = ["왼쪽 20 · 첫 줄 71 (Figma 는 21)", "왼쪽 20.6 · 첫 줄 70.3"]
         self.assertEqual(self.check()[0], 0)
+
+        find(self.rows, "확인 글자", "자리")[6] = "왼쪽 21 · 첫 줄 71"
+        self.assert_fails("두 값이 다른데 「맞음」")
 
     def test_small_difference_counts_outside_size(self):
         find(self.rows, "머리 줄", "굵기")[6] = "0.5"
@@ -212,7 +281,7 @@ class CheckResultTest(unittest.TestCase):
         self.assertEqual(self.check()[0], 0)
 
     def test_value_absent_in_design_needs_peer(self):
-        target = find(self.rows, "전체 보기", "누르면")
+        target = find(self.rows, "확인 글자", "색")
         target[5:7] = ["시안에 없음", "배경 8%"]
         target[8] = "노드 12:40"
         self.assert_fails("견준 같은 화면의 요소")
@@ -331,7 +400,7 @@ class CheckResultTest(unittest.TestCase):
         self.assertIn("arrow → share", output)
 
     def test_fresh_design_differs(self):
-        fresh = [cells for cells in good_rows() if cells[0] == "대조" and cells[3] != "주석"]
+        fresh = [cells for cells in good_rows() if cells[0] == "대조"]
         self.assertEqual(self.check("--now", self.write_result("now.tsv", fresh))[0], 0)
 
         find(fresh, "확인 글자", "문구")[4:6] = ["갈래", "저장"]
@@ -343,15 +412,25 @@ class CheckResultTest(unittest.TestCase):
         self.assertIn("시안에서 없어진 요소다", output)
 
     def test_fresh_design_has_new_element(self):
-        fresh = [cells for cells in good_rows() if cells[0] == "대조" and cells[3] != "주석"]
+        fresh = [cells for cells in good_rows() if cells[0] == "대조"]
         fresh += compared("새 꼬리표", "상자", "12:99", 크기="20×20")
 
         self.assert_fails("노드 12:99 「새 꼬리표」", "--now", self.write_result("now.tsv", fresh))
 
+    def test_fresh_design_has_changed_note(self):
+        fresh = [list(cells) for cells in good_rows() if cells[0] == "대조"]
+        note = find(fresh, "주석 1-2", "주석")
+        note[5:9] = ["없으면 감춘다", "", "", "노드 12:30"]
+        output = self.assert_fails("시안에 새로 생긴 주석 항목이다", "--now", self.write_result("now.tsv", fresh))
+
+        self.assertIn("노드 12:30 「없으면 감춘다」", output)
+        self.assertIn("시안에서 없어지거나 바뀐 주석 항목이다", output)
+        self.assertNotIn("시안에 새로 생긴 요소다", output)
+
     def test_frame_edited_after_reading(self):
         frame = [*FRAMES[0][:6], "01-02 11:00", FRAMES[0][7]]
 
-        self.assert_fails("나중에 편집된 프레임이다", frames=[frame, FRAMES[1]])
+        self.assert_fails("나중에 편집된 프레임이다", frames=[frame, *FRAMES[1:]])
 
     # 고친 줄은 새 화면에서 다시 잰 때가 있어야 닫힌다
     def test_fixed_row_needs_remeasure(self):

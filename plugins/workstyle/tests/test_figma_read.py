@@ -6,6 +6,7 @@
 
 import base64
 import glob
+import math
 import os
 import shutil
 import struct
@@ -31,7 +32,8 @@ SCHEMA = {
     "Matrix": (STRUCT, {"m02": "float", "m12": "float"}),
     "ParentIndex": (STRUCT, {"guid": "GUID", "position": "string"}),
     "Alias": (MESSAGE, {"guid": "GUID"}),
-    "VariableValue": (MESSAGE, {"alias": "Alias", "colorValue": "Color", "floatValue": "float", "textDataValue": "TextData"}),
+    "VariableValue": (MESSAGE, {"alias": "Alias", "colorValue": "Color", "floatValue": "float", "textDataValue": "TextData", "expressionValue": "Expression"}),
+    "Expression": (MESSAGE, {"expressionFunction": "string", "expressionArguments": "VariableData[]"}),
     "VariableData": (MESSAGE, {"value": "VariableValue"}),
     "ModeValue": (MESSAGE, {"variableData": "VariableData", "variableField": "string"}),
     "ModeValues": (MESSAGE, {"entries": "ModeValue[]"}),
@@ -39,6 +41,8 @@ SCHEMA = {
     "Number": (MESSAGE, {"value": "float", "units": "string"}),
     "FontName": (MESSAGE, {"family": "string", "style": "string"}),
     "TextData": (MESSAGE, {"characters": "string"}),
+    "Baseline": (MESSAGE, {"width": "float", "lineY": "float", "lineHeight": "float"}),
+    "DerivedText": (MESSAGE, {"baselines": "Baseline[]"}),
     "Effect": (MESSAGE, {"type": "string", "color": "Color", "offset": "Vector", "radius": "float", "spread": "float"}),
     "Annotation": (MESSAGE, {"label": "string"}),
     "GuidPath": (MESSAGE, {"guids": "GUID[]"}),
@@ -55,7 +59,9 @@ SCHEMA = {
         "fontName": "FontName", "fontSize": "float", "lineHeight": "Number", "textData": "TextData", "textAlignHorizontal": "string",
         "annotations": "Annotation[]", "symbolData": "SymbolData", "guidPath": "GuidPath", "variableDataValues": "ModeValues",
         "parameterConsumptionMap": "ModeValues", "componentPropDefs": "PropertyDefinition[]", "componentPropAssignments": "PropertyAssignment[]",
-        "componentPropRefs": "PropertyReference[]",
+        "componentPropRefs": "PropertyReference[]", "overriddenSymbolID": "GUID", "derivedTextData": "DerivedText", "textAutoResize": "string",
+        "stackPrimarySizing": "string", "stackCounterSizing": "string", "stackChildPrimaryGrow": "float", "stackChildAlignSelf": "string",
+        "stackPositioning": "string",
     }),
     "Message": (MESSAGE, {"nodeChanges": "NodeChange[]"}),
 }
@@ -146,6 +152,10 @@ def pack_copy(nodes, compress_body=deflate):
 
 # ---------- 지어낸 화면 ----------
 
+NOTE = '<ul><li value="1"><span style="color: red">누르면 <b>저장</b>한다</span></li><li value="2">이름이 &lt;비면&gt; 못 누른다 &amp; 흐리다</li></ul>'
+NOTE_ITEMS = ["누르면 저장한다", "이름이 <비면> 못 누른다 & 흐리다"]
+
+
 def guid(text):
     session, local = text.split(":")
 
@@ -185,6 +195,48 @@ def text(identifier, parent, position, characters, digits, **fields):
                 **{"fillPaints": [paint(digits)], **fields})
 
 
+def fitted(identifier, parent, position, characters, width, at=(0, 0), **fields):
+    """글에 맞춘 글자. Figma 는 상자 폭을 정수로 올리고 글자 데이터에 실제 폭을 남긴다"""
+    return {
+        **text(identifier, parent, position, characters, "1a2b3c", **fields),
+        "size": {"x": math.ceil(width), "y": 22}, "transform": {"m02": at[0], "m12": at[1]}, "textAutoResize": "WIDTH_AND_HEIGHT",
+        "derivedTextData": {"baselines": [{"width": width, "lineY": 0.0, "lineHeight": 22.0}]}}
+
+
+def stack(identifier, parent, position, name, size, at=(0, 0), direction="HORIZONTAL", **fields):
+    return node(identifier, parent, position, "FRAME", name, size, at, stackMode=direction, **fields)
+
+
+def make_list_nodes():
+    """카드 하나: 제목 · 탭 넷 · 줄 넷 (날짜와 이름의 두 칸) · 아래 글"""
+    nodes = [
+        *make_nodes()[:3],
+        node("7:1", "0:1", "a", "FRAME", "큰 화면", (900, 700), annotations=[{"label": "<p>화면 전체의 주석</p>"}]),
+        text("7:9", "7:1", "b", "다른 카드의 글", "000000", annotations=[{"label": "<p>다른 카드의 주석</p>"}]),
+        stack("7:2", "7:1", "a", "할 일 카드", (400, 400), (100, 100), "VERTICAL", fillPaints=[paint("ffffff")]),
+        stack("7:3", "7:2", "a", "탭 묶음", (200, 22), (20, 20), stackSpacing=10.0, stackPrimarySizing="FIXED"),
+    ]
+    left = 0
+
+    for index, width in enumerate((24.3, 51.3, 36.3, 36.3)):
+        nodes.append(fitted(f"7:{10 + index}", "7:3", "abcd"[index], f"갈래 {'가나다라'[index]}", width, (left, 0)))
+        left += math.ceil(width) + 10
+
+    nodes.append(stack("7:4", "7:2", "b", "줄 묶음", (360, 160), (20, 60), "VERTICAL"))
+
+    for index, name in enumerate(("짧은 이름", "두 번째", "가장 긴 이름이 적힌 줄", "끝 줄")):
+        first = 20 + index * 10
+        nodes += [
+            stack(f"7:{first}", "7:4", "abcd"[index], f"줄 {index + 1}", (360, 40), (0, index * 40), stackPrimarySizing="FIXED"),
+            stack(f"7:{first + 1}", f"7:{first}", "a", "날짜 칸", (120, 40), stackPrimarySizing="FIXED"),
+            fitted(f"7:{first + 2}", f"7:{first + 1}", "a", f"01-0{index + 1}", 33.5),
+            stack(f"7:{first + 3}", f"7:{first}", "b", "이름 칸", (240, 40), (120, 0), stackPrimarySizing="FIXED", stackChildPrimaryGrow=1.0),
+            fitted(f"7:{first + 4}", f"7:{first + 3}", "a", name, 60.5),
+        ]
+
+    return [*nodes, fitted("7:5", "7:2", "c", "모두 보기", 50.5, (20, 240))]
+
+
 def make_nodes():
     """목록 표 프레임 하나: 제목 · 세로선 · 아래 선이 있는 머리 줄 · 버튼 (아이콘과 글자) · 숨긴 글자"""
     return [
@@ -203,7 +255,7 @@ def make_nodes():
         node("1:4", "1:2", "b", "RECTANGLE", "칸막이", (1, 8), (80, 20), fillPaints=[paint("ff0000", "5:2")]),
         node("1:5", "1:2", "c", "FRAME", "머리 줄", (368, 40), (16, 50), strokePaints=[paint("ff0000", "5:2")], strokeWeight=1.0,
              borderStrokeWeightsIndependent=True, borderBottomWeight=1.0),
-        node("1:6", "1:2", "d", "INSTANCE", "저장 버튼", (80, 32), (300, 150), annotations=[{"label": "누르면 저장한다"}],
+        node("1:6", "1:2", "d", "INSTANCE", "저장 버튼", (80, 32), (300, 150), annotations=[{"label": NOTE}],
              symbolData={"symbolID": guid("3:1"), "symbolOverrides": [{"guidPath": {"guids": [guid("3:3")]}, "fillPaints": [paint("0000ff")]}]},
              componentPropAssignments=[{"defID": guid("4:1"), "varValue": text_value("저장")}]),
         text("1:7", "1:2", "e", "숨긴 글자", "000000", visible=False),
@@ -248,9 +300,10 @@ class FigmaReadTest(unittest.TestCase):
         code, rows, errors = self.read_rows(make_nodes(), "--list")
 
         self.assertEqual(code, 0, errors)
-        self.assertEqual([(row["구분"], row["프레임"], row["주소"]) for row in rows], [("프레임", "목록 표", "노드 1:2"), ("주석", "목록 표 · 주석 1", "노드 1:6")])
+        self.assertEqual([(row["구분"], row["프레임"], row["주소"]) for row in rows], [
+            ("프레임", "목록 표", "노드 1:2"), ("주석", "목록 표 · 주석 1-1", "노드 1:6"), ("주석", "목록 표 · 주석 1-2", "노드 1:6")])
         self.assertEqual(rows[0]["레이어 수"], "7")
-        self.assertNotIn("누르면 저장한다", str(rows))
+        self.assertEqual([row["상태"] for row in rows[1:]], NOTE_ITEMS)
 
     def test_element_rows(self):
         code, rows, errors = self.read_rows(make_nodes(), "1:2")
@@ -266,14 +319,14 @@ class FigmaReadTest(unittest.TestCase):
             ("목록 표", "상자", "사이 간격"): "12",
             ("목록 표", "상자", "모서리"): "8",
             ("목록 표", "상자", "그림자"): "0 2 4 0 #000000@0.1",
-            ("목록 표", "상자", "정렬"): "세로 시작/시작",
             ("할 일 목록", "글자", "갈래"): "할 일 목록",
             ("할 일 목록", "글자", "글꼴"): "14/22 500 (Sample Sans)",
             ("할 일 목록", "글자", "색"): "#1a2b3c",
             ("칸막이", "선", "길이"): "8",
             ("머리 줄", "선", "어느 변"): "아래",
-            ("저장 버튼", "누르는 것", "부품"): "Button",
-            ("저장 버튼", "누르는 것", "자리"): "300,150",
+            ("목록 표", "상자", "자리"): "왼쪽 0 · 위 0",
+            ("할 일 목록", "글자", "자리"): "왼쪽 0 · 첫 줄 11",
+            ("저장 버튼", "누르는 것", "자리"): "왼쪽 300 · 위 150",
             ("저장 버튼", "누르는 것", "누르면"): "",
             ("저장 버튼", "상자", "모서리"): "둥글게",
             ("아이콘 자리", "아이콘", "이름"): "share",
@@ -283,6 +336,124 @@ class FigmaReadTest(unittest.TestCase):
         for key, value in expected.items():
             with self.subTest(key=key):
                 self.assertEqual(self.value(rows, *key), value)
+
+    def items(self, rows, element, kind):
+        return {row["항목"] for row in rows if (row["요소"], row["종류"]) == (element, kind)}
+
+    def test_note_rows_keep_original_words(self):
+        _, rows, errors = self.read_rows(make_nodes(), "1:2")
+        notes = [row for row in rows if row["종류"] == "주석"]
+
+        self.assertEqual([(row["요소"], row["항목"], row["기준 값"], row["화면 값"]) for row in notes], [("주석 1-1", "주석", NOTE_ITEMS[0], ""), ("주석 1-2", "주석", NOTE_ITEMS[1], "")])
+        self.assertIn("노드 1:6 ", notes[0]["근거"])
+        self.assertIn("주석 항목 2개", errors)
+
+    def test_note_on_component_and_instance_once(self):
+        nodes = make_nodes()
+        component = next(entry for entry in nodes if entry["guid"] == guid("3:1"))
+        component["annotations"] = [{"label": NOTE}]
+        component["parentIndex"] = {"guid": guid("1:1"), "position": "b"}
+        nodes.append(node("1:8", "1:2", "f", "INSTANCE", "저장 버튼", (80, 32), (300, 160), symbolData={"symbolID": guid("3:1")}))
+        _, rows, _ = self.read_rows(nodes, "--list")
+
+        self.assertEqual([row["프레임"] for row in rows if row["구분"] == "프레임"], ["목록 표", "Button"])
+        self.assertEqual([row["상태"] for row in rows if row["구분"] == "주석"], NOTE_ITEMS)
+
+    def test_card_inside_large_frame(self):
+        code, rows, errors = self.read_rows(make_list_nodes(), "--list", "7:2")
+
+        self.assertEqual(code, 0, errors)
+        self.assertEqual([(row["프레임"], row["주소"], row["상태"]) for row in rows], [("큰 화면 · 할 일 카드", "노드 7:2", ""), ("큰 화면 · 할 일 카드 · 주석 1-1", "노드 7:1", "화면 전체의 주석")])
+        self.assertIn("다른 카드의 주석", errors)
+
+        _, card, errors = self.read_rows(make_list_nodes(), "7:2")
+        self.assertIn(f"요소 {rows[0]['레이어 수']}개", errors)
+        self.assertEqual({row["프레임 · 조건"] for row in card}, {"큰 화면 · 할 일 카드"})
+
+    def test_color_mixed_with_opacity(self):
+        base = {"value": {"alias": {"guid": guid("5:1")}}}
+
+        for opacity in ({"value": {"floatValue": 12.0}}, {"value": {"alias": {"guid": guid("5:3")}}}):
+            with self.subTest(opacity=opacity):
+                mixed = variable("5:2", "선-흐림", {"expressionValue": {"expressionFunction": "COMPOSE_COLOR", "expressionArguments": [base, opacity]}})
+                code, rows, errors = self.read_rows([mixed if entry["guid"] == guid("5:2") else entry for entry in make_nodes()], "1:2")
+
+                self.assertEqual(code, 0, errors)
+                self.assertEqual(self.value(rows, "칸막이", "선", "색"), "#d0d0d0@0.12 (선-흐림)")
+
+    def test_unknown_expression_is_unresolved(self):
+        mixed = variable("5:2", "선-흐림", {"expressionValue": {"expressionFunction": "OTHER", "expressionArguments": []}})
+        code, rows, errors = self.read_rows([mixed if entry["guid"] == guid("5:2") else entry for entry in make_nodes()], "1:2")
+
+        self.assertEqual((code, self.value(rows, "칸막이", "선", "색")), (1, ""))
+        self.assertIn("풀지 못했다", errors)
+
+    # 속성 패널에는 자식이 하나뿐이어도 설정값이 보인다. 「없음」 은 틀린 값이다
+    def test_gap_needs_two_children(self):
+        nodes = [entry for entry in make_nodes() if entry["guid"] != guid("3:2")]
+        _, rows, _ = self.read_rows(nodes, "1:2")
+
+        self.assertNotIn("사이 간격", self.items(rows, "저장 버튼", "상자"))
+        self.assertIn("안쪽 여백", self.items(rows, "저장 버튼", "상자"))
+        self.assertEqual(self.value(self.read_rows(make_nodes(), "1:2")[1], "저장 버튼", "상자", "사이 간격"), "4")
+
+    def test_swapped_variant_drops_copied_look(self):
+        nodes = make_nodes()
+        button = next(entry for entry in nodes if entry["guid"] == guid("1:6"))
+        button.update(fillPaints=[paint("eeeeee")], cornerRadius=16.0, overriddenSymbolID=guid("3:6"))
+        nodes += [node("3:6", "0:2", "c", "SYMBOL", "Button", (80, 32), cornerRadius=4.0), text("3:7", "3:6", "a", "글자", "ffffff")]
+        _, rows, _ = self.read_rows(nodes, "1:2")
+
+        self.assertEqual(self.value(rows, "저장 버튼", "누르는 것", "배경"), "없음")
+
+        button["fillPaints"] = [paint("123456")]
+        _, rows, _ = self.read_rows(nodes, "1:2")
+        self.assertEqual(self.value(rows, "저장 버튼", "누르는 것", "배경"), "#123456")
+
+    def test_plain_holder_has_no_rows(self):
+        _, rows, _ = self.read_rows(make_list_nodes(), "7:2")
+
+        self.assertEqual([row for row in rows if row["요소"] == "탭 묶음"], [])
+        self.assertEqual(self.value(rows, "할 일 카드", "상자", "크기"), "400×400")
+
+    # 올린 폭은 나란히 놓인 글자의 자리에 쌓인다
+    def test_place_without_rounded_widths(self):
+        _, rows, _ = self.read_rows(make_list_nodes(), "7:2")
+        places = [self.value(rows, f"갈래 {name}", "글자", "자리") for name in "가나다라"]
+
+        self.assertEqual(places, ["왼쪽 20 · 첫 줄 31", "왼쪽 54.3 · 첫 줄 31 (Figma 는 55)", "왼쪽 115.6 · 첫 줄 31 (Figma 는 117)", "왼쪽 161.9 · 첫 줄 31 (Figma 는 164)"])
+        self.assertNotIn("정렬", self.items(rows, "갈래 가", "글자"))
+
+    def test_repeated_rows_are_shortened(self):
+        _, rows, _ = self.read_rows(make_list_nodes(), "7:2")
+        shown = {row["요소"] for row in rows}
+        listed = next(row for row in rows if row["종류"] == "목록")
+
+        self.assertEqual((listed["항목"], listed["기준 값"]), ("건수", "4"))
+        self.assertIn("4줄 가운데 첫 줄 (노드 7:20) 과 가장 긴 3번째 줄 (노드 7:40)", listed["근거"])
+        self.assertTrue({"짧은 이름", "가장 긴 이름이 적힌 줄"} <= shown)
+        self.assertFalse({"두 번째", "끝 줄"} & shown)
+        self.assertEqual([self.value(rows, name, "칸", "폭") for name in ("날짜 칸", "이름 칸")], ["120", "240"])
+        self.assertEqual(self.value(rows, "가장 긴 이름이 적힌 줄", "글자", "자리"), "왼쪽 140 · 줄 위에서 첫 줄 11")
+        self.assertEqual(self.value(rows, "모두 보기", "글자", "자리"), "왼쪽 20 · 목록 아래 첫 줄 31")
+
+        _, rows, _ = self.read_rows(make_list_nodes(), "7:2", "--every-row", "7:4")
+        self.assertTrue({"두 번째", "끝 줄"} <= {row["요소"] for row in rows})
+
+    # 고정 이름이 적힌 줄 (메뉴) 은 하나도 줄이지 않는다
+    def test_fixed_rows_are_kept(self):
+        nodes = [entry if not entry["name"].startswith("01-0") else {**entry, "textData": {"characters": "갈래"}} for entry in make_list_nodes()]
+        _, rows, _ = self.read_rows(nodes, "7:2")
+
+        self.assertTrue({"두 번째", "끝 줄"} <= {row["요소"] for row in rows})
+        self.assertNotIn("목록", {row["종류"] for row in rows})
+
+    def test_part_row_needs_written_pair(self):
+        self.assertNotIn("부품", self.items(self.read_rows(make_nodes(), "1:2")[1], "저장 버튼", "누르는 것"))
+
+        parts = self.write("parts.tsv", "Button\tbutton · primary\n")
+        _, rows, _ = self.read_rows(make_nodes(), "1:2", "--parts", parts)
+        self.assertEqual(self.value(rows, "저장 버튼", "누르는 것", "부품"), "button · primary (Button)")
 
     def test_variable_wins_over_stored_color(self):
         _, rows, _ = self.read_rows(make_nodes(), "1:2")
@@ -347,13 +518,105 @@ class FigmaReadTest(unittest.TestCase):
 
         self.assertEqual(self.run_script(pack_copy(make_nodes(), compress), "1:2")[0], 0)
 
+    def write_screen(self, rows):
+        """measure.js 가 내는 꼴. rows: (요소, 종류, 자리, {항목: 값})"""
+        columns = ["번호", "부분", "프레임 · 조건", "요소", "종류", "항목", "기준 값", "화면 값", "판정", "근거", "읽은 때"]
+        lines = [["1", "대조", "", name, kind, item, "", value, "", f"`{path}`", "2026-01-02 11:00"] for name, kind, path, values in rows for item, value in values.items()]
+
+        return self.write("screen.tsv", "\n".join("\t".join(cells) for cells in [columns, *lines]))
+
+    def list_screen(self, count=100):
+        """make_list_nodes 를 그린 화면. 줄이 count 개고 줄 높이가 같다"""
+        def place(left, right, middle):
+            return f"왼쪽 {left} · 가운데 {(left + right) / 2} · 오른쪽 {right} · 첫 줄 {middle}"
+
+        rows = [("카드", "상자", "div", {"크기": f"400×{240 + count * 40}", "배경": "#ffffff", "자리": "왼쪽 0 · 가운데 200 · 오른쪽 400 · 위 0"})]
+        rows += [(f"갈래 {name}", "글자", f"p:nth-of-type({index})", {"갈래": f"갈래 {name}", "글꼴": "14/22 500", "자리": place(left, left + 30, 31)})
+                 for index, (name, left) in enumerate(zip("가나다라", (20, 54.3, 115.6, 161.9)), 1)]
+        rows.append(("ul", "목록", "ul", {"건수": str(count), "줄마다 위": "/".join(str(60 + index * 40) for index in range(count)), "끝": str(60 + count * 40)}))
+
+        for index in range(count):
+            name = {0: "짧은 이름", 2: "가장 긴 이름이 적힌 줄"}.get(index, f"이름 {index}")
+            middle = 71 + index * 40
+            rows += [
+                (f"칸 {index}", "칸", f"ul > li:nth-of-type({index + 1}) > div:nth-of-type(1)", {"폭": "120"}),
+                (f"날짜 {index}", "글자", f"ul > li:nth-of-type({index + 1}) > div:nth-of-type(1) > b", {"갈래": f"01-{index + 1:02}", "글꼴": "14/22 500", "자리": place(20, 53.5, middle)}),
+                (f"넓은 칸 {index}", "칸", f"ul > li:nth-of-type({index + 1}) > div:nth-of-type(2)", {"폭": "240"}),
+                (f"이름 {index}", "글자", f"ul > li:nth-of-type({index + 1}) > div:nth-of-type(2) > b", {"갈래": name, "글꼴": "14/22 500", "자리": place(140, 200, middle)}),
+            ]
+
+        return [*rows, ("모두 보기", "글자", "i", {"갈래": "모두 보기", "글꼴": "14/22 500", "자리": place(20, 70, 91 + count * 40)})]
+
+    def test_draft_pairs_and_list_join(self):
+        screen = self.write_screen(self.list_screen())
+        code, output, errors = self.run_script(pack_copy(make_list_nodes()), "7:2", "--screen", screen, "--draft-pairs")
+        pairs = {line.split("\t")[2]: line.split("\t")[1] for line in output.splitlines()}
+
+        self.assertEqual(code, 0, errors)
+        self.assertEqual({name: pairs[name] for name in ("할 일 카드", "갈래 라", "짧은 이름", "가장 긴 이름이 적힌 줄", "모두 보기")}, {
+            "할 일 카드": "카드", "갈래 라": "갈래 라", "짧은 이름": "이름 0", "가장 긴 이름이 적힌 줄": "이름 2", "모두 보기": "모두 보기"})
+
+        _, rows, errors = self.read_rows(make_list_nodes(), "7:2", "--screen", screen, "--pairs", self.write("pairs.tsv", output))
+        shown = {(row["요소"], row["항목"]): row["화면 값"] for row in rows}
+        self.assertEqual(shown[("줄 묶음", "건수")], "100")
+        self.assertEqual(shown[("가장 긴 이름이 적힌 줄", "자리")], "왼쪽 140 · 줄 위에서 첫 줄 11")
+        self.assertEqual(shown[("모두 보기", "자리")], "왼쪽 20 · 목록 아래 첫 줄 31")
+        self.assertEqual([row["요소"] for row in rows if row["기준 값"] == "없음" and row["항목"] == "있고 없음"], [])
+
+    # 시안의 프레임이 화면에서 잰 상자보다 넓으면 그만큼 옮겨 견준다
+    def test_shifted_root(self):
+        nodes = [entry if entry["guid"] != guid("7:2") else {**entry, "fillPaints": []} for entry in make_list_nodes()]
+        nodes.append(node("7:6", "7:2", "0", "RECTANGLE", "판", (376, 400), (24, 0), fillPaints=[paint("ffffff")], stackPositioning="ABSOLUTE"))
+        screen = self.write_screen([("판", "상자", "div", {"크기": "376×400", "자리": "왼쪽 0 · 가운데 188 · 오른쪽 376 · 위 0"}),
+                                    ("모두 보기", "글자", "i", {"갈래": "모두 보기", "자리": "왼쪽 -4 · 가운데 21 · 오른쪽 46 · 첫 줄 251", "줄 수": "2"})])
+        _, rows, errors = self.read_rows(nodes, "7:2", "--screen", screen, "--every-row", "7:4", "--pairs", self.write("pairs.tsv", "7:6\t판\n7:5\t모두 보기\n"))
+
+        self.assertIn("24,0 만큼", errors)
+        self.assertEqual([(row["항목"], row["기준 값"], row["화면 값"]) for row in rows if row["요소"] == "모두 보기" and row["항목"] in ("자리", "줄 수")],
+                         [("자리", "왼쪽 20 · 첫 줄 251", "왼쪽 20 · 첫 줄 251"), ("줄 수", "1", "2")])
+
+    def test_element_only_on_screen(self):
+        screen = self.write_screen([
+            ("저장", "누르는 것", "a > button", {"배경": "#eeeeee", "자리": "왼쪽 300 · 가운데 340 · 오른쪽 380 · 위 150", "누르면": ""}),
+            ("도움말", "누르는 것", "i", {"배경": "#ffffff", "글자색": "#000000", "자리": "왼쪽 0 · 가운데 5 · 오른쪽 10 · 위 0", "누르면": "", "올렸을 때": ""}),
+            ("감싼 링크", "누르는 것", "a", {"배경": "없음", "글자색": "#000000", "자리": "왼쪽 0 · 가운데 5 · 오른쪽 10 · 위 0", "누르면": "새 창", "올렸을 때": ""}),
+        ])
+        _, rows, _ = self.read_rows(make_nodes(), "1:2", "--screen", screen, "--pairs", self.write("pairs.tsv", "1:6\t저장\n"))
+
+        self.assertEqual([(row["항목"], row["기준 값"], row["화면 값"]) for row in rows if row["요소"] == "도움말"], [("있고 없음", "없음", "있음")])
+        self.assertEqual([(row["종류"], row["항목"], row["기준 값"], row["화면 값"]) for row in rows if row["요소"] == "감싼 링크"], [("누르는 자리", "누르면", "", "새 창"), ("누르는 자리", "올렸을 때", "", "")])
+
+    # 여백을 다른 상자에 주었어도 안의 자리가 같으면 같은 모양이고, 자리가 다르면 그 줄이 남는다
+    def test_spacing_on_other_box(self):
+        def join(left):
+            screen = self.write_screen([
+                ("표", "상자", "div", {"크기": "400×200", "안쪽 여백": "0/0/0/0", "사이 간격": "0", "자리": "왼쪽 0 · 가운데 200 · 오른쪽 400 · 위 0"}),
+                ("제목", "글자", "div > b", {"갈래": "할 일 목록", "자리": f"왼쪽 {left} · 가운데 30 · 오른쪽 60 · 첫 줄 11"})])
+            _, rows, errors = self.read_rows(make_nodes(), "1:2", "--screen", screen, "--pairs", self.write("pairs.tsv", "1:2\t표\n1:3\t제목\n"))
+            return self.items(rows, "목록 표", "상자"), errors
+
+        items, errors = join(0)
+        self.assertFalse({"안쪽 여백", "사이 간격"} & items)
+        self.assertIn("「목록 표」 안쪽 여백 16/16/16/16 ↔ 0/0/0/0", errors)
+        self.assertTrue({"안쪽 여백", "사이 간격"} <= join(4)[0])
+
+    # 화면이 바탕과 누르는 요소를 나눠 그렸으면 둘을 이어 적는다
+    def test_pair_with_two_screen_elements(self):
+        screen = self.write_screen([("글", "누르는 것", "button", {"배경": "없음", "글자색": "#0000ff", "자리": "왼쪽 300 · 가운데 340 · 오른쪽 380 · 위 150"}),
+                                    ("바탕", "상자", "div", {"배경": "#eeeeee", "모서리": "둥글게", "자리": "왼쪽 300 · 가운데 340 · 오른쪽 380 · 위 150"})])
+        _, rows, _ = self.read_rows(make_nodes(), "1:2", "--screen", screen, "--pairs", self.write("pairs.tsv", "1:6\t글 + 바탕\n"))
+        shown = {(row["종류"], row["항목"]): row["화면 값"] for row in rows if row["요소"] == "저장 버튼"}
+
+        self.assertEqual((shown[("누르는 것", "배경")], shown[("누르는 것", "글자색")], shown[("상자", "모서리")]), ("#eeeeee", "#0000ff", "둥글게"))
+
     def test_join_with_screen_rows(self):
         columns = ["번호", "부분", "프레임 · 조건", "요소", "종류", "항목", "기준 값", "화면 값", "판정", "근거", "읽은 때"]
         screen = [
             ["1", "대조", "", "저장", "누르는 것", "배경", "", "#eeeeee", "", "`button`", "2026-01-02 11:00"],
             ["2", "대조", "", "저장", "글자", "색", "", "#0000ff", "", "`button`", "2026-01-02 11:00"],
-            ["3", "대조", "", "도움말", "누르는 것", "배경", "", "없음", "", "`a`", "2026-01-02 11:00"],
-            ["4", "대조", "", "도움말", "글자", "색", "", "#000000", "", "`a`", "2026-01-02 11:00"],
+            ["3", "대조", "", "도움말", "누르는 것", "배경", "", "#ffffff", "", "`a`", "2026-01-02 11:00"],
+            ["4", "대조", "", "도움말", "누르는 것", "자리", "", "왼쪽 0 · 가운데 5 · 오른쪽 10 · 위 0", "", "`a`", "2026-01-02 11:00"],
+            ["5", "대조", "", "도움말", "글자", "색", "", "#000000", "", "`a`", "2026-01-02 11:00"],
         ]
         screen_path = self.write("screen.tsv", "\n".join("\t".join(cells) for cells in [columns, *screen]))
         pairs_path = self.write("pairs.tsv", "1:6\t저장\nI1:6;3:3\t저장\n1:4\t없음\n")
