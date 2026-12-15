@@ -12,6 +12,7 @@
 2. **시안**: <시안 파일의 주소>, 읽는 수단 <복사본 · 속성 패널>
 3. **부품**:
    - 시안 부품 이름 ↔ 코드 부품: 「Table/Row」 ↔ `TableRow`
+   - 누르는 부품이면 `measure.js` 가 내는 이름까지 (`figma-read --parts` 에 시안 이름과 짝지어 준다): 「Button」 ↔ `Button` ↔ `button · primary`
    - 시안과 다른 기본값: `TableRow` 는 아래 선 1px 을 높이에 더한다. 마우스를 올리면 배경이 생긴다
 4. **토큰과 구조**:
    - 시안 토큰 ↔ 코드 토큰: 「text/muted」 ↔ `--color-text-muted`
