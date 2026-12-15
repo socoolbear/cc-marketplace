@@ -304,6 +304,44 @@
     return new Set(corners).size === 1 ? String(round(corners[0])) : corners.map(round).join('/');
   }
 
+  // 이미지는 둥글지 않아도 같은 자리의 부모가 넘친 것을 자르면 부모의 모서리로 보인다
+  function imageRadius(element, style, rect) {
+    const own = radiusOf(style, rect);
+
+    if (own !== '0') {
+      return { value: own, note: '' };
+    }
+
+    const isSamePlace = (other) => ['left', 'top', 'width', 'height'].every((side) => Math.abs(other[side] - rect[side]) < 0.5);
+
+    for (let parent = parentOf(element); parent; parent = parentOf(parent)) {
+      const parentStyle = getComputedStyle(parent);
+      const parentRect = parent.getBoundingClientRect();
+
+      if (/^(inline|contents)$/.test(parentStyle.display)) {
+        continue;
+      }
+
+      if (!isSamePlace(parentRect)) {
+        break;
+      }
+
+      const radius = radiusOf(parentStyle, parentRect);
+
+      if (parentStyle.overflowX !== 'visible' && radius !== '0') {
+        return { value: radius, note: ` · 모서리는 같은 자리에서 자르는 부모 (${parent.tagName.toLowerCase()}) 의 값` };
+      }
+    }
+
+    return { value: own, note: '' };
+  }
+
+  function describeImage(element, style, rect, place, fit) {
+    const corner = imageRadius(element, style, rect);
+
+    return ['', '이미지', { '있고 없음': '있음', 크기: sizeOf(rect), 모서리: corner.value, 자리: place, '채우는 방식': fit }, { 모서리: corner.note }];
+  }
+
   // 「x y 흐림 번짐 색」. 선으로 내는 그림자는 뺀다
   function shadowOf(style) {
     const shadows = shadowsOf(style)
@@ -530,7 +568,7 @@
     });
   }
 
-  // 요소 하나가 여러 종류일 수 있다. [이름 꼬리, 종류, 항목 값] 목록을 낸다
+  // 요소 하나가 여러 종류일 수 있다. [이름 꼬리, 종류, 항목 값, 항목마다 근거에 덧붙일 글] 목록을 낸다
   function describe(element, style, rect, origin) {
     const tag = element.tagName.toLowerCase();
     const isSmall = Math.max(rect.width, rect.height) <= ICON_MAX;
@@ -540,7 +578,7 @@
     if (tag === 'svg') {
       return isSmall
         ? [['', '아이콘', { 이름: iconName(element), 크기: sizeOf(rect), 자리: place, 색: drawnColors(element) }]]
-        : [['', '이미지', { '있고 없음': '있음', 크기: sizeOf(rect), 모서리: radiusOf(style, rect), 자리: place }]];
+        : [describeImage(element, style, rect, place)];
     }
 
     if (mask !== 'none' && isSmall) {
@@ -574,7 +612,7 @@
 
     if (hasImage) {
       const fit = tag === 'div' || /url\(/.test(style.backgroundImage) ? style.backgroundSize : style.objectFit;
-      kinds.push(['', '이미지', { '있고 없음': '있음', 크기: sizeOf(rect), 모서리: radiusOf(style, rect), 자리: place, '채우는 방식': IMAGE_FITS[fit] || fit }]);
+      kinds.push(describeImage(element, style, rect, place, IMAGE_FITS[fit] || fit));
     } else if (kinds.length || isEdged || hasLook(style)) {
       kinds.push(['', '상자', boxValues(element, style, rect, origin)]);
     }
@@ -669,6 +707,19 @@
     return (isClosedHost || isForeignFrame) && rect.width > 0 ? [`# 못 읽음: ${pathOf(element, root)} ${sizeOf(rect)} — 안을 볼 수 없다. 따로 잰다`] : [];
   }
 
+  // 초점이 있는 요소는 테두리 · 그림자가 초점 모양으로 재어진다. 초점 모양을 재는 때도 있으므로 빼지 않고 알리기만 한다
+  function focusNote(root) {
+    let focused = document.activeElement;
+
+    while (focused?.shadowRoot?.activeElement) {
+      focused = focused.shadowRoot.activeElement;
+    }
+
+    const isInRoot = focused && focused !== document.body && isWithin(focused, root);
+
+    return isInRoot ? [`# 초점이 있음: ${pathOf(focused, root) || focused.tagName.toLowerCase()} — 테두리 · 그림자가 초점 모양일 수 있다. 기본 모양을 재는 것이면 초점을 빼고 다시 잰다`] : [];
+  }
+
   function elements(options = {}) {
     const root = findRoot(options.root);
     const origin = root.getBoundingClientRect();
@@ -695,7 +746,7 @@
       const name = count > 1 ? `${base} (${count})` : base;
       usedNames.set(base, count);
 
-      for (const [suffix, kind, values] of kinds) {
+      for (const [suffix, kind, values, remarks] of kinds) {
         // 안의 요소가 이 자리로 시작하는지로 목록의 줄을 찾으므로 root 자신은 빈 자리로 적는다
         const path = kind === '목록' && element === root ? '' : pathOf(element, root) + suffix;
 
@@ -706,12 +757,12 @@
             continue;
           }
 
-          rows.push({ 부분: '대조', '프레임 · 조건': options.frame || '', 요소: name + (suffix && ` ${suffix}`), 종류: kind, 항목: item, '화면 값': values[item], 근거: `\`${path}\`` });
+          rows.push({ 부분: '대조', '프레임 · 조건': options.frame || '', 요소: name + (suffix && ` ${suffix}`), 종류: kind, 항목: item, '화면 값': values[item], 근거: `\`${path}\`${remarks?.[item] || ''}` });
         }
       }
     });
 
-    return toTable(rows, options, notes);
+    return toTable(rows, options, [...focusNote(root), ...notes]);
   }
 
   // ---------- 동작 확인 ----------

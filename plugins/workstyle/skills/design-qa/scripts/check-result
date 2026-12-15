@@ -57,6 +57,7 @@ DECISION = re.compile(r"결정\s*(\d+)")
 OLD_FEATURE = re.compile(r"옛 기능\s*(\d+)")
 SWAPPED_RESPONSE = "바꿔 띄"
 HAND_READ = re.compile(r"손으로 읽음\s*[—–-]\s*\S")
+SPACING = re.compile(r"자간 (-?[\d.]+)")
 SELECTOR = re.compile(r"`([^`]*)`")
 MOVED = re.compile(r"자리를 (-?[\d.]+),(-?[\d.]+) 옮김")
 NOT_LISTED = re.compile(r"위 (\d+)줄은 목록이 아님")
@@ -194,7 +195,7 @@ def colors_of(value):
 
 
 def is_same(item, expected, actual):
-    """두 값이 같은가. 괄호 안 (토큰 이름 · 글꼴 이름) 은 견주지 않고, 크기는 1px 미만의 차이를 같다고 본다"""
+    """두 값이 같은가. 괄호 안은 글꼴의 자간만 견주고 (토큰 이름 · 글꼴 이름은 견주지 않는다), 크기는 1px 미만의 차이를 같다고 본다"""
     item = base_item(item)
     expected, actual = (re.sub(r"\s+", " ", drop_marks(value)).strip("「」\"' ") for value in (expected, actual))
 
@@ -204,15 +205,27 @@ def is_same(item, expected, actual):
     if COLOR_ITEM.search(item) and colors_of(expected) and colors_of(actual):
         return colors_of(expected) == colors_of(actual)
 
-    expected, actual = (canonical(value) for value in (expected, actual))
+    written = expected, actual
+    expected, actual = (canonical(value) for value in written)
 
     if NUMBER.sub("0", expected) != NUMBER.sub("0", actual):
+        return False
+
+    if item == "글꼴" and not is_same_spacing(*written):
         return False
 
     tolerance = 1 if SIZE_ITEM.search(item) else 0.05
     pairs = zip(NUMBER.findall(expected), NUMBER.findall(actual))
 
     return all(abs(float(left) - float(right)) < tolerance for left, right in pairs)
+
+
+def is_same_spacing(expected, actual):
+    """글꼴 값의 자간이 같은가. 안 적힌 것은 0 이고, 반올림해서 생기는 0.05px 까지의 차이는 같다고 본다"""
+    found = [SPACING.search(value) for value in (expected, actual)]
+    left, right = (float(match.group(1)) if match else 0 for match in found)
+
+    return round(abs(left - right), 3) <= 0.05
 
 
 def canonical(value):
@@ -485,6 +498,9 @@ def is_raw_value(row, raw_value):
         unlisted = NOT_LISTED.search(row["근거"])
         counts = [value, raw_value, unlisted.group(1) if unlisted else "0"]
         return all(count.isdigit() for count in counts) and int(counts[0]) + int(counts[2]) == int(counts[1])
+
+    if item == "글꼴" and not is_same_spacing(value, raw_value):
+        return False
 
     return item not in EXACT_ITEMS and canonical(value) == canonical(raw_value)
 
@@ -888,7 +904,7 @@ def print_summary(rows, frames, changes, expectations, origins, report, options)
     print(f"줄 {len(rows)} ({' · '.join(f'{part} {parts[part]}' for part in PARTS)}) · 프레임 {sum(frame['구분'] == '프레임' for frame in frames)} · 요소 {len(elements)}")
     print("판정: " + " · ".join(f"{name} {count}" for name, count in verdicts.most_common()))
     print(f"시안을 읽은 때: {time_range(frames or compared)}")
-    print(f"화면을 잰 때: {time_range([row for row in rows if row['부분'] != '결정'])}")
+    print(f"화면을 잰 때: {time_range([row for row in rows if row['부분'] != '결정' and row['화면 값']])}")
 
     print("통과한 줄을 확인한 것: " + " · ".join(f"{name} {count}" for name, count in sources.most_common()))
 

@@ -364,7 +364,8 @@ class FigmaReadTest(unittest.TestCase):
 
         self.assertEqual(code, 0, errors)
         self.assertEqual([(row["프레임"], row["주소"], row["상태"]) for row in rows], [("큰 화면 · 할 일 카드", "노드 7:2", ""), ("큰 화면 · 할 일 카드 · 주석 1-1", "노드 7:1", "화면 전체의 주석")])
-        self.assertIn("다른 카드의 주석", errors)
+        self.assertNotIn("다른 카드의 주석", errors)
+        self.assertIn("주석 1개 — 보려면 --list 7:1", errors)
 
         _, card, errors = self.read_rows(make_list_nodes(), "7:2")
         self.assertIn(f"요소 {rows[0]['레이어 수']}개", errors)
@@ -588,6 +589,26 @@ class FigmaReadTest(unittest.TestCase):
         self.assertEqual([(row["항목"], row["기준 값"], row["화면 값"]) for row in rows if row["요소"] == "도움말"], [("있고 없음", "없음", "있음")])
         self.assertEqual([(row["종류"], row["항목"], row["기준 값"], row["화면 값"]) for row in rows if row["요소"] == "감싼 링크"], [("누르는 자리", "누르면", "", "새 창"), ("누르는 자리", "올렸을 때", "", "")])
 
+    # 화면에만 있는 색 상자도 줄로 나온다. 모양 없는 감싸개와, 이미 적은 요소에 겹쳐 그린 상자는 뺀다
+    def test_box_only_on_screen(self):
+        def box(name, path, left, **look):
+            return (name, "상자", path, {"크기": "24×24", "그림자": "없음", "배경": "없음", **look, "자리": f"왼쪽 {left} · 가운데 {left + 12} · 오른쪽 {left + 24} · 위 110"})
+
+        screen = self.write_screen([
+            box("짝", "b", 300, 배경="#eeeeee"),
+            box("짝의 바탕", "b > i", 300, 배경="#dddddd"),
+            box("빈 사진", "u", 0, 배경="#dddddd"),
+            box("그림자 판", "s", 40, 그림자="0 2 4 0 #000000@0.1"),
+            box("두른 판", "em", 80),
+            ("두른 판", "선", "em", {"있고 없음": "있음", "색": "#dddddd"}),
+            box("감싸개", "div", 120),
+        ])
+        _, rows, errors = self.read_rows(make_nodes(), "1:2", "--screen", screen, "--pairs", self.write("pairs.tsv", "1:6\t짝\n"))
+
+        self.assertEqual([(row["요소"], row["종류"], row["항목"], row["화면 값"]) for row in rows if row["기준 값"] == "없음" and row["항목"] == "있고 없음"],
+                         [(name, "상자", "있고 없음", "있음") for name in ("빈 사진", "그림자 판", "두른 판")])
+        self.assertIn("상자 1개: 「짝의 바탕」", errors)
+
     # 여백을 다른 상자에 주었어도 안의 자리가 같으면 같은 모양이고, 자리가 다르면 그 줄이 남는다
     def test_spacing_on_other_box(self):
         def join(left):
@@ -627,7 +648,7 @@ class FigmaReadTest(unittest.TestCase):
         self.assertEqual(code, 0, errors)
         button = next(row for row in rows if (row["요소"], row["항목"], row["종류"]) == ("저장 버튼", "배경", "누르는 것"))
         self.assertEqual((button["기준 값"], button["화면 값"], button["읽은 때"]), ("#eeeeee", "#eeeeee", "2026-01-02 11:00"))
-        self.assertEqual([(row["항목"], row["기준 값"], row["화면 값"]) for row in rows if row["요소"] == "칸막이"], [("있고 없음", "있음", "없음")])
+        self.assertEqual([(row["항목"], row["기준 값"], row["화면 값"], row["읽은 때"]) for row in rows if row["요소"] == "칸막이"], [("있고 없음", "있음", "없음", "2026-01-02 11:00")])
         self.assertEqual([(row["항목"], row["기준 값"], row["화면 값"]) for row in rows if row["요소"] == "도움말"], [("있고 없음", "없음", "있음")])
 
         wrong = self.write("wrong.tsv", "1:6\t없는 요소\n")

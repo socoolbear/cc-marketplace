@@ -1385,14 +1385,16 @@ function noteRows(notes, frame, at) {
   }));
 }
 
-// 카드만 골랐을 때 같은 프레임의 다른 자리에 붙어 색인에 들어가지 않는 주석
+// 카드만 골랐을 때 같은 프레임의 다른 자리에 붙은 주석은 다른 카드의 것이라 글을 내지 않고 수만 알린다
 function reportOutsideNotes(copy, ids, rows) {
   const tops = new Set(ids.map((id) => idOf(copy.ancestorsOf(id).pop()?.guid)).filter(Boolean));
   const known = new Set(rows.filter((row) => row['구분'] === '주석').map((row) => `${row['주소']}\n${row['상태']}`));
 
   for (const top of tops) {
-    for (const note of listNotes(copy.expand(top)).filter(({ id, text }) => !known.has(`노드 ${id}\n${text}`))) {
-      console.error(`고른 노드 밖의 주석 — 노드 ${note.id} 「${note.holder}」: ${note.text}`);
+    const outside = listNotes(copy.expand(top)).filter(({ id, text }) => !known.has(`노드 ${id}\n${text}`));
+
+    if (outside.length) {
+      console.error(`고른 노드 밖에 붙어 내지 않은 주석 ${outside.length}개 — 보려면 --list ${top}`);
     }
   }
 }
@@ -1665,6 +1667,7 @@ function joinScreen(rows, screenRows, pairsFile, frame, frameId) {
   const joined = [];
   const absent = new Set();
   const lineCounts = new Set(rows.filter((row) => row['항목'] === '줄 수').map((row) => row.node));
+  const screenAt = screenRows[0]?.['읽은 때'] || '';
 
   if (offset.left || offset.top) {
     console.error(`바깥 상자의 자리가 ${round(offset.left)},${round(offset.top)} 만큼 다르다 — 화면의 자리를 그만큼 옮겨 적었다`);
@@ -1682,7 +1685,7 @@ function joinScreen(rows, screenRows, pairsFile, frame, frameId) {
     if (names[0] === '없음') {
       if (!absent.has(row.node)) {
         absent.add(row.node);
-        joined.push({ ...row, 항목: '있고 없음', '기준 값': '있음', '화면 값': '없음' });
+        joined.push({ ...row, 항목: '있고 없음', '기준 값': '있음', '화면 값': '없음', '읽은 때': screenAt });
       }
 
       continue;
@@ -1692,7 +1695,7 @@ function joinScreen(rows, screenRows, pairsFile, frame, frameId) {
 
     if (!match) {
       const isOneLine = row['항목'] === '줄 수' && names.length;
-      joined.push(isOneLine ? { ...row, '화면 값': '1' } : row);
+      joined.push(isOneLine ? { ...row, '화면 값': '1', '읽은 때': screenAt } : row);
       continue;
     }
 
@@ -1709,10 +1712,20 @@ function joinScreen(rows, screenRows, pairsFile, frame, frameId) {
 
   const paired = new Set([...pairs.values()].flat());
   const pairedPaths = screenRows.filter((screen) => paired.has(screen['요소'])).map(pathOf);
+  const covered = [];
 
-  for (const kind of ['누르는 것', '글자', '아이콘', '이미지']) {
+  for (const kind of ['누르는 것', '글자', '아이콘', '이미지', '상자']) {
     for (const screen of screenRows.filter((candidate) => candidate['종류'] === kind && candidate['항목'] === '자리')) {
       if (paired.has(screen['요소']) || isOmittedRow(screen, lists)) {
+        continue;
+      }
+
+      if (kind === '상자' && !isDrawn(screen, screenRows)) {
+        continue;
+      }
+
+      if (kind === '상자' && isCovered(screen, screenRows, paired)) {
+        covered.push(screen['요소']);
         continue;
       }
 
@@ -1729,14 +1742,30 @@ function joinScreen(rows, screenRows, pairsFile, frame, frameId) {
     }
   }
 
+  if (covered.length) {
+    console.error(`이미 적은 요소와 자리 · 크기가 같아 뺀 화면의 상자 ${covered.length}개: ${covered.map((name) => `「${name}」`).join(', ')}`);
+  }
+
   return dropSameSpacing(joined);
+}
+
+// 배경 · 선 · 그림자가 있는 화면 요소
+function isDrawn(screen, screenRows) {
+  const isLook = (row) => ['배경', '그림자'].includes(row['항목']) && row['화면 값'] !== '없음';
+
+  return screenRows.some((row) => row['요소'] === screen['요소'] && (row['종류'] === '선' || isLook(row)));
+}
+
+// 한 요소를 겹친 상자 여럿으로 그린 것의 나머지 상자
+function isCovered(screen, screenRows, names) {
+  const valueOf = (name, item) => screenRows.find((row) => row['요소'] === name && row['종류'] !== '글자' && row['항목'] === item)?.['화면 값'];
+
+  return [...names].some((name) => ['자리', '크기'].every((item) => valueOf(name, item) === valueOf(screen['요소'], item)));
 }
 
 // 시안의 글 · 줄을 감싸 누르게만 한 것. 모양이 없으므로 더 그려진 요소가 아니라 누르면 일어나는 일로 본다
 function isPlainHolder(screen, screenRows, pairedPaths) {
-  const isPlain = screenRows.every((row) => row['요소'] !== screen['요소'] || (row['종류'] !== '선' && !(row['항목'] === '배경' && row['화면 값'] !== '없음')));
-
-  return isPlain && pairedPaths.some((path) => isInside(path, pathOf(screen)));
+  return !isDrawn(screen, screenRows) && pairedPaths.some((path) => isInside(path, pathOf(screen)));
 }
 
 // 같은 종류의 값을 먼저 쓴다. 한 레이어를 여럿으로 나눠 그렸으면 그려진 쪽의 값을 쓴다

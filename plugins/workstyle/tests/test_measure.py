@@ -80,6 +80,25 @@ DRAWN = """
 </div>
 """
 
+# 부모가 자른 이미지 셋 (같은 자리 · 사이에 낀 줄 안 요소 · 자리가 다른 부모) 과 초점이 있는 입력 칸
+CLIPPED = """
+<style>
+  #clipped { position: absolute; left: 0; top: 1100px; width: 200px }
+  #clipped div { width: 40px; height: 40px; border-radius: 6px; overflow: hidden }
+  #clipped img { display: block; width: 40px; height: 40px }
+  #clipped .padded { padding: 4px }
+  #clipped .open { overflow: visible }
+  #clipped input:focus { outline: none; border: 2px solid #0055aa }
+</style>
+<div id="clipped">
+  <div><img alt="잘린 사진" src="%(pixel)s"></div>
+  <div><picture><img alt="감싼 사진" src="%(pixel)s"></picture></div>
+  <div class="padded"><img alt="안쪽 사진" src="%(pixel)s"></div>
+  <div class="open"><img alt="안 잘린 사진" src="%(pixel)s"></div>
+  <input aria-label="이름">
+</div>
+""" % {"pixel": "data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="}
+
 # 좁은 자리에서 꺾인 낱말. 앞의 둘은 꺾일 수밖에 없거나 꺾여도 되는 자리고, 뒤의 셋은 결함이다
 WORDS = """
 <style>
@@ -94,7 +113,7 @@ PAGE = """<!doctype html><meta charset="utf-8"><body style="margin:0">
 <closed-card style="display: block; width: 50px; height: 50px"></closed-card>
 <div role="tooltip" style="position: absolute; left: 10px; top: 700px; width: 120px; padding: 4px 8px; font: 12px/18px Arial; color: #fff; background: #1a2b3c; text-align: center">도움말 글</div>
 <img alt="사진" style="display: block; width: 60px; height: 60px; border-radius: 4px; object-fit: cover" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=">
-%(drawn)s%(words)s<pre id="out"></pre>
+%(drawn)s%(clipped)s%(words)s<pre id="out"></pre>
 <script>
   document.querySelector('order-card').attachShadow({ mode: 'open' }).innerHTML = %(card)s;
   document.querySelector('closed-card').attachShadow({ mode: 'closed' }).innerHTML = '<p>안 보임</p>';
@@ -115,6 +134,11 @@ PAGE = """<!doctype html><meta charset="utf-8"><body style="margin:0">
     missing: attempt(() => elements({ root: '.nothing' })),
     ambiguous: attempt(() => elements({ root: '.icon-button' })),
     center: attempt(() => centerOf('전체 보기')),
+    clipped: attempt(() => elements({ root: '#clipped' })),
+    focused: attempt(() => {
+      document.querySelector('#clipped input').focus();
+      return elements({ root: '#clipped' });
+    }),
   });
 </script>"""
 
@@ -140,7 +164,7 @@ class MeasureTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with open(os.path.join(SKILL_DIR, "scripts", "measure.js"), encoding="utf-8") as source:
-            page = PAGE % {"card": json.dumps(CARD), "drawn": DRAWN, "words": WORDS, "script": source.read()}
+            page = PAGE % {"card": json.dumps(CARD), "drawn": DRAWN, "clipped": CLIPPED, "words": WORDS, "script": source.read()}
 
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "page.html")
@@ -227,6 +251,22 @@ class MeasureTest(unittest.TestCase):
             ("사진", "이미지", "모서리"): "4",
             ("사진", "이미지", "채우는 방식"): "채움",
         })
+
+    # 이미지 자신은 둥글지 않아도 같은 자리의 부모가 자르면 둥글게 보인다
+    def test_image_clipped_by_parent(self):
+        rows = parse_table(self.output["clipped"])
+        corners = {row["요소"]: row for row in rows if (row["종류"], row["항목"]) == ("이미지", "모서리")}
+
+        self.assertEqual({name: row["화면 값"] for name, row in corners.items()}, {"잘린 사진": "6", "감싼 사진": "6", "안쪽 사진": "0", "안 잘린 사진": "0"})
+        self.assertRegex(corners["잘린 사진"]["근거"], r"^`[^`]+ > img` · 모서리는 같은 자리에서 자르는 부모 \(div\) 의 값$")
+        self.assertTrue(corners["안쪽 사진"]["근거"].endswith("`"))
+
+    # 초점 모양을 재는 때도 있으므로 빼지 않고 알리기만 한다
+    def test_focused_element_is_reported(self):
+        self.assertIn("# 초점이 있음: input", self.output["focused"])
+        self.assertEqual(self.value(parse_table(self.output["focused"]), "이름", "선", "굵기"), "2")
+        self.assertIn("# 초점이 있음: button", self.output["card"])
+        self.assertNotIn("# 초점이 있음", self.output["clipped"])
 
     def test_closed_shadow_is_reported(self):
         self.assertIn("# 못 읽음: closed-card 50×50", self.output["page"])

@@ -282,6 +282,25 @@ class CheckResultTest(unittest.TestCase):
 
         self.assert_fails("두 값이 다른데 「맞음」")
 
+    # 안 적힌 자간은 0 이다. 반올림해서 생기는 0.05px 까지의 차이는 같다고 본다
+    def test_letter_spacing(self):
+        font = find(self.rows, "확인 글자", "글꼴")
+
+        for expected, actual, is_same in ((", 자간 -0.2", "", False), ("", ", 자간 0.1", False), (", 자간 -0.2", ", 자간 -0.15", True), (", 자간 -0.04", "", True)):
+            with self.subTest(expected=expected, actual=actual):
+                font[5:7] = [f"14/22 500 (본문, 가나체{expected})", f"14/22 500 (가나체{actual})"]
+                code, output = self.check()
+                self.assertEqual((code, "두 값이 다른데 「맞음」 이다" in output), (0, False) if is_same else (1, True), output)
+
+    def test_letter_spacing_differs_from_raw(self):
+        font = find(self.rows, "확인 글자", "글꼴")
+        font[5:7] = ["14/22 500 (가나체)"] * 2
+        raw = self.write_good_raw()
+        font[5:7] = ["14/22 500 (본문, 가나체, 자간 -0.2)", "14/22 500 (가나체, 자간 -0.2)"]
+
+        # 원본에는 「14/22 500 (본문)」 인 금액 칸도 있으나 자간은 둘 다 없다
+        self.assert_fails("화면 값이 원본 (--raw) 과 다르다", "--raw", raw)
+
     # 화면 값이 measure.js 가 낸 값 그대로인가
     def test_raw_values_pass(self):
         code, output = self.check("--raw", self.write_good_raw())
@@ -454,6 +473,12 @@ class CheckResultTest(unittest.TestCase):
         self.rows[1][8] += " ← 1"
 
         self.assert_fails("서로를 가리킨다")
+
+    # 아직 안 잰 줄의 때는 시안을 읽은 때다
+    def test_measured_time_skips_unmeasured_rows(self):
+        self.rows.append(row("대조", "목록 표", "전체 보기", "누르는 것", "누르면", "", "", "미확인", "노드 12:40", "01-01 08:00"))
+
+        self.assertIn("화면을 잰 때: 01-02 10:05 ~ 01-02 10:05", self.check()[1])
 
     def test_summary_lists_only_causes(self):
         self.rows[0][6:8] = ["arrow", "다름"]
