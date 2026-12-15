@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh), 결정 질문 기록 (tests/test_decide.py), Fable 쉼 자동 켜기 (tests/test_fable_pause.py), 안전 훅 실행기 확인 (가짜 설정 폴더 · PATH 로 hooks/require-safety-runtime.sh), 화면 대조 스크립트 (tests/test_check_result.py · test_figma_read.py · test_measure.py).
+# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh), 결정 질문 기록 (tests/test_decide.py), Fable 쉼 자동 켜기 (tests/test_fable_pause.py), 안전 훅 실행기 확인 (가짜 설정 폴더 · PATH 로 hooks/require-safety-runtime.sh), 화면 대조 스크립트 (tests/test_check_result.py · test_figma_read.py · test_measure.py), ${CLAUDE_PLUGIN_ROOT} 로 가리킨 경로의 실재.
 #
 #   bash tests/run.sh
 
@@ -298,6 +298,25 @@ done
 for script in check-result figma-read; do
   compgen -G "${PLUGIN_ROOT}/skills/*/scripts/${script}" >/dev/null && [[ -x "$(compgen -G "${PLUGIN_ROOT}/skills/*/scripts/${script}")" ]]; check "${script}: 실행 권한"
 done
+
+# 17. ${CLAUDE_PLUGIN_ROOT} 로 가리킨 경로 — 다른 스킬의 자료는 상대 링크가 아니라 이 변수로 가리켜 verify.sh 의 링크 검사가 보지 못한다
+# missingPluginPaths <플러그인 폴더> — skills · agents · hooks 가 가리킨 경로 중 없는 것을 한 줄씩 낸다
+missingPluginPaths() {
+  local root="$1"
+  local target
+
+  grep -rIhoE '\$\{CLAUDE_PLUGIN_ROOT\}/[A-Za-z0-9._/-]+' "${root}/skills" "${root}/agents" "${root}/hooks" | sort -u | while read -r target; do
+    [[ -e "${root}/${target#*/}" ]] || echo "${target}"
+  done
+}
+
+POINTED="${WORK}/pointed"
+mkdir -p "${POINTED}/skills/sample" "${POINTED}/agents" "${POINTED}/hooks"
+echo '`${CLAUDE_PLUGIN_ROOT}/skills/sample/SKILL.md` · `${CLAUDE_PLUGIN_ROOT}/skills/sample/none.md`' >"${POINTED}/skills/sample/SKILL.md"
+[[ "$(missingPluginPaths "${POINTED}")" == '${CLAUDE_PLUGIN_ROOT}/skills/sample/none.md' ]]; check "가리킨 경로: 없는 것만 잡음"
+
+OUT=$(missingPluginPaths "${PLUGIN_ROOT}")
+[[ -z "${OUT}" ]] && ok "가리킨 경로: 모두 있음" || fail "가리킨 경로" "없음: ${OUT}"
 
 echo
 echo "통과 ${passed} · 실패 ${failed}"
