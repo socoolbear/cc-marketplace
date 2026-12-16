@@ -13,8 +13,9 @@ permissions:
 
 jobs:
   rerun:
-    # 처음 실행까지 모두 3회. 사람이 취소한 실행은 결론이 cancelled 라 여기서 빠진다
-    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
+    # 처음 실행까지 모두 6회 (한 번에 약 15분 기다리므로 약 90분 — 2026-12-16 에 45분 동안 3회 모두 배정받지 못한 실행이 있었다).
+    # 사람이 취소한 실행은 결론이 cancelled 라 여기서 빠진다
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 6
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
