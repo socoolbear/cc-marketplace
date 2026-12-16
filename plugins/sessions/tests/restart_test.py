@@ -520,9 +520,10 @@ with tempfile.TemporaryDirectory() as workDir:
            [call[call.index("-t") + 1] for call in tmuxCommands("split-window")]],
           [0, 3, 0, ["%103"]])
     movedBundles = list(restart.STATE_ROOT.glob("restart-*/parked/bundle.json"))
+    # 앞의 일부만 열린 실행도 기록을 제 폴더에 복사해 둔다 — 두 실행의 초가 다르면 사본이 둘이므로, 묶음이 옮겨 간 폴더의 것만 본다
     check("--reopen: 다 열리면 묶음 기록을 이번 실행 폴더로 옮김",
-          [bundleDir.exists(), len(movedBundles), len(list(restart.STATE_ROOT.glob("restart-*/pause/m-c-x.md")))],
-          [False, 1, 1])
+          [bundleDir.exists(), [(bundle.parent.parent / "pause" / "m-c-x.md").exists() for bundle in movedBundles]],
+          [False, [True]])
 
     # --model 로 고른 세션 — 가짜 세션 (실행 인자에 --model fable 이 든 프로세스) 을 가짜 pane 에 둔다
     modelSession = subprocess.Popen(["/bin/sh", "-c", "sleep 30; :", "--model", "fable"])
