@@ -695,8 +695,8 @@ class CheckResultTest(unittest.TestCase):
         self.assertIn("큰 프레임 안에 든 창 1개가", output)
         self.assertIn("노드 12:80 「지울까요?」", output)
 
-    def write_copy(self):
-        """색인의 목록 표 (안에 창 하나) 와 색인에 없는 화면 하나가 든 시안 복사본"""
+    def write_copy(self, *more):
+        """색인의 목록 표 (안에 창 하나) 와 색인에 없는 화면 하나가 든 시안 복사본. more 는 더할 레이어"""
         path = os.path.join(self.folder.name, "copy.html")
         nodes = [
             *make_nodes()[:3],
@@ -705,6 +705,7 @@ class CheckResultTest(unittest.TestCase):
             *card("12:80", "12:30", "b", "Modal", "지울까요?", (30, 30), effects=[shadow("000000", y=2, blur=4.0, alpha=0.1)]),
             node("13:1", "0:1", "b", "FRAME", "빈 화면", (1000, 800), fillPaints=[paint("eeeeee")]),
             *card("13:2", "13:1", "a", "안내", "아직 없어요", (20, 20), annotations=[{"label": "<p>처음에만 보인다</p>"}]),
+            *more,
         ]
 
         with open(path, "w", encoding="utf-8") as target:
@@ -716,7 +717,7 @@ class CheckResultTest(unittest.TestCase):
     @unittest.skipUnless(NODE, "node 없음")
     def test_design_missing_from_index(self):
         copy = self.write_copy()
-        output = self.assert_fails("색인에 없는 시안이 있다", "--copy", copy)
+        output = self.assert_fails("색인에 없거나 일부만 잰 시안이 있다", "--copy", copy)
 
         for expected in ("빠진 프레임 · 빈 화면", "노드 13:1", "빠진 창 · 목록 표 · Modal", "빠진 주석 · 빈 화면", "처음에만 보인다"):
             self.assertIn(expected, output)
@@ -739,6 +740,14 @@ class CheckResultTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertIn("대조하지 않기로 한 시안", output)
         self.assertIn("다음 배포에 넣는다: 노드 12:80 · 13:1", output)
+
+    @unittest.skipUnless(NODE, "node 없음")
+    def test_partly_measured_frame_in_other_index(self):
+        copy = self.write_copy(*[entry for number in range(6) for entry in card(f"13:{10 + number * 2}", "13:1", "b", f"줄 {number}", f"줄 {number}", (20, 300 + number))])
+        line = ["프레임", "빈 화면", "노드 13:1", "첫 줄만", "", "3", "", "01-02 10:00"]
+        note = ["주석", "빈 화면 · 주석 1-1", "노드 13:2", "처음에만 보인다", "", "", "", "01-02 10:00"]
+        output = self.assert_fails("일부만 잰 프레임 · 빈 화면", "--copy", copy, "--other-frames", self.write("other.tsv", FRAME_COLUMNS, [line, note]))
+        self.assertIn("색인 3 · 시안 15", output)
 
     def test_without_copy_is_notice(self):
         message = "색인을 시안 전체와 견주지 않았다"

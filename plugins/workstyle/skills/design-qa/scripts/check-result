@@ -15,7 +15,7 @@
   --decisions  Figma 와 다르게 하기로 한 결정. 없으면 결정이 하나도 없는 것으로 본다
   --prev       지난 표. 기준 값이 달라진 줄과 다름 · 결함이던 줄을 다시 쟀는지 본다
   --now        figma-read 로 방금 다시 읽은 줄 (바뀐 프레임만). 통과를 선언하기 직전에 시안이 바뀌었는지 본다
-  --copy       시안 섹션 전체의 복사본. 복사본에는 있는데 어느 색인에도 없는 프레임 · 카드 · 창 · 주석이 있으면 막는다 (figma-read --missing 과 같은 검사).
+  --copy       시안 섹션 전체의 복사본. 복사본에는 있는데 어느 색인에도 없는 프레임 · 카드 · 창 · 주석이나, 색인의 레이어 수가 시안보다 많이 적은 프레임이 있으면 막는다 (figma-read --missing 과 같은 검사).
                보지 않기로 한 것은 색인에 「# 대조하지 않음 — 이유: 노드 · 노드」 로 적는다. 없으면 견주지 않았다고 알린다
   --other-frames  같은 시안을 나눠 맡은 다른 담당의 프레임 색인들. --copy 와 함께 준다
   --src        시안의 샘플 값이 코드에 박혀 있는지 찾는다 (꼴 줄의 「(예 …)」 값)
@@ -48,6 +48,7 @@ MUST_MEASURE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__f
 MEASURE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "measure.js")
 FIGMA_READ = os.path.join(os.path.dirname(os.path.realpath(__file__)), "figma-read")
 MISSING_COLUMNS = ["구분", "프레임", "주소", "상태"]
+LEFT_OUT, UNREAD_LINE, OTHER_COUNT = "대조하지 않음", "읽지 못한 줄", "수가 다른 프레임"
 
 PARTS = ("대조", "결정", "동작")
 PASSING = {"맞음", "정상", "그대로 둠"}
@@ -1354,9 +1355,9 @@ def find_missing(copy, indexes):
 
 
 def check_coverage(rows, options, report):
-    """색인들을 시안 전체와 견준다. 이유를 적고 뺀 것과 읽지 못한 줄을 돌려준다"""
+    """색인들을 시안 전체와 견준다. 막지 않고 알릴 것 [(문장, 자세한 것들)] 을 돌려준다"""
     if not options.copy:
-        return [], []
+        return []
 
     if not options.frames:
         raise InputError("--copy 는 --frames 와 함께 준다")
@@ -1367,14 +1368,20 @@ def check_coverage(rows, options, report):
     for row in found:
         is_compared_window = row["구분"] == "빠진 창" and cited_nodes(row["주소"]) <= compared
 
-        if row["구분"].startswith("빠진") and not is_compared_window:
-            report.fail("빠진 시안", "색인에 없는 시안이 있다 (figma-read --list <노드> 로 색인에 더한다. 보지 않기로 했으면 색인에 「# 대조하지 않음 — 이유: 노드」 를 적는다)",
+        if row["구분"] not in (LEFT_OUT, UNREAD_LINE, OTHER_COUNT) and not is_compared_window:
+            report.fail("빠진 시안", "색인에 없거나 일부만 잰 시안이 있다 (figma-read --list <노드> 로 색인에 더한다. 보지 않기로 했으면 색인에 「# 대조하지 않음 — 이유: 노드」 를 적는다)",
                         detail=f"{row['구분']} · {row['프레임']} ({row['주소']}): {row['상태']}")
 
-    left_out = OrderedDict.fromkeys(f"{row['상태']}: {row['주소']}" for row in found if row["구분"] == "대조하지 않음")
-    broken = OrderedDict.fromkeys(row["상태"] for row in found if row["구분"] == "읽지 못한 줄")
+    left_out = list(OrderedDict.fromkeys(f"{row['상태']}: {row['주소']}" for row in found if row["구분"] == LEFT_OUT))
+    unread = list(OrderedDict.fromkeys(row["상태"] for row in found if row["구분"] == UNREAD_LINE))
+    other_counts = [f"{row['프레임']} ({row['주소']}): {row['상태']}" for row in found if row["구분"] == OTHER_COUNT]
+    notices = [
+        (f"대조하지 않기로 한 시안 {len(left_out)}건 (이유가 맞는지 보고 보고에 옮긴다)", left_out),
+        (f"「# 대조하지 않음」 줄 {len(unread)}개를 읽지 못해 빼지 않았다 (이유 뒤에 쌍점과 노드를 적는다)", unread),
+        (f"색인의 레이어 수가 시안보다 조금 적거나 빈 프레임 {len(other_counts)}개 (읽은 뒤 시안이 바뀌었는지, 빠뜨린 것이 있는지 본다)", other_counts),
+    ]
 
-    return list(left_out), list(broken)
+    return [(message, details) for message, details in notices if details]
 
 
 def collect_notices(rows, frames, decisions, unsure, untold, options):
@@ -1728,14 +1735,7 @@ def main():
     check_samples(rows, options.src, report)
     check_causes(rows, report)
     check_edited(frames, report)
-    left_out, broken = check_coverage(rows, options, report)
-    notices = collect_notices(rows, frames, decisions, check_searched(rows, report), untold, options)
-
-    if left_out:
-        notices.append((f"대조하지 않기로 한 시안 {len(left_out)}건 (이유가 맞는지 보고 보고에 옮긴다)", left_out))
-
-    if broken:
-        notices.append((f"「# 대조하지 않음」 줄 {len(broken)}개를 읽지 못해 빼지 않았다 (이유 뒤에 쌍점과 노드를 적는다)", broken))
+    notices = collect_notices(rows, frames, decisions, check_searched(rows, report), untold, options) + check_coverage(rows, options, report)
 
     if options.prev:
         previous = check_previous(rows, read_table(options.prev, RESULT_COLUMNS), report)

@@ -549,13 +549,30 @@ class FigmaReadTest(unittest.TestCase):
         self.assertEqual(self.inner_windows(nodes, "7:60"), [])
         self.assertEqual(self.inner_windows(make_nodes()), [])
 
+    def count_elements(self, nodes, address):
+        """`--list` 가 내는 레이어 수. 복사본에 없는 노드면 1"""
+        _, output, _ = self.run_script(pack_copy(nodes), "--list", address)
+
+        return next((line.split("\t")[5] for line in output.splitlines() if line.startswith("프레임\t")), "1")
+
     def find_missing(self, nodes, *indexes):
-        """indexes: 색인마다 줄들. 노드 번호만 주면 프레임 줄이고, 「주석」 으로 시작하면 주석 원문, `#` 으로 시작하면 그대로 적는다"""
+        """indexes: 색인마다 줄들. 노드 번호만 주면 (빈칸 뒤에 레이어 수) 프레임 줄이고, 「주석」 으로 시작하면 주석 원문, `#` 으로 시작하면 그대로 적는다"""
         columns = ["구분", "프레임", "주소", "상태", "여는 방법", "레이어 수", "마지막 편집", "읽은 때"]
         paths = []
 
+        def write_line(line):
+            if line.startswith("#"):
+                return line
+
+            if line.startswith("주석"):
+                return f"주석\t큰 화면\t노드 8:20\t{line[3:]}\t\t\t\t"
+
+            address, _, count = line.partition(" ")
+
+            return f"프레임\t이름\t노드 {address}\t\t\t{count or self.count_elements(nodes, address)}\t\t"
+
         for number, lines in enumerate(indexes):
-            cells = [line if line.startswith("#") else f"주석\t큰 화면\t노드 8:20\t{line[3:]}\t\t\t\t" if line.startswith("주석") else f"프레임\t이름\t노드 {line}\t\t\t\t\t" for line in lines]
+            cells = [write_line(line) for line in lines]
             paths.append(self.write(f"frames-{number}.tsv", "\n".join(["\t".join(columns), *cells])))
 
         code, rows, errors = self.read_rows(nodes, "--missing", *paths)
@@ -637,6 +654,37 @@ class FigmaReadTest(unittest.TestCase):
 
         self.assertEqual((code, found), (1, [("빠진 창", "노드 8:80")]), errors)
         self.assertEqual(self.find_missing(nodes, [*listed, "8:80"])[:2], (0, []))
+
+    # 주소는 큰 프레임인데 일부만 쟀으면 통째로 본 것으로 세지 않는다
+    def test_partly_measured_frame(self):
+        nodes = [*make_screen_nodes(), *[entry for number in range(6) for entry in card(f"8:{100 + number * 2}", "8:2", "e", f"줄 카드 {number}", f"줄 {number}", (20, 420 + number))]]
+        total = int(self.count_elements(nodes, "8:1"))
+        rest = ["8:50", "주석 기록이 없으면 이 글을 보인다"]
+        code, found, states, errors = self.find_missing(nodes, [f"8:1 {total - 12}", *rest])
+
+        # 일부만 잰 프레임의 것과 똑같은 다른 화면의 카드도 덮이지 않는다
+        self.assertEqual((code, found), (1, [("일부만 잰 프레임", "노드 8:1"), ("빠진 카드", "노드 8:41")]), errors)
+        self.assertIn(f"색인 {total - 12} · 시안 {total}", states["노드 8:1"])
+
+        for count in (total, total + 5):
+            with self.subTest(count=count):
+                self.assertEqual(self.find_missing(nodes, [f"8:1 {count}", *rest])[:2], (0, []))
+
+        # 본 것 말고는 이유를 적고 뺐거나 따로 올렸다
+        left_out = " · ".join(f"8:{100 + number * 2}" for number in range(5))
+        code, found, _, errors = self.find_missing(nodes, [f"8:1 {total - 12}", "8:110", "8:41", *rest, f"# 대조하지 않음 — 다음 배포에 넣는다: {left_out}"])
+        self.assertEqual((code, [kind for kind, _ in found]), (0, ["대조하지 않음"]), errors)
+
+    # 조금 모자란 것은 시안이 바뀐 것일 수 있고, 빈 수는 얼마나 쟀는지 모른다. 막지 않고 알린다
+    def test_small_or_unknown_gap_is_notice(self):
+        total = int(self.count_elements(make_screen_nodes(), "8:1"))
+        rest = ["8:50", "주석 기록이 없으면 이 글을 보인다"]
+
+        for count, expected in ((total - 2, f"색인 {total - 2} · 시안 {total}"), ("—", f"색인 빈칸 · 시안 {total}")):
+            with self.subTest(count=count):
+                code, found, states, errors = self.find_missing(make_screen_nodes(), [f"8:1 {count}", *rest])
+                self.assertEqual((code, found), (0, [("수가 다른 프레임", "노드 8:1")]), errors)
+                self.assertIn(expected, states["노드 8:1"])
 
     # 부품 안쪽의 창은 색인에 올릴 수 없는 번호라 바깥 부품의 노드로 낸다
     def test_missing_window_inside_component(self):

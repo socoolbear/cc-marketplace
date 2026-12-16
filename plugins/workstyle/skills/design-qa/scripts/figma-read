@@ -8,6 +8,7 @@
 //   figma-read <복사본> --missing <프레임 색인.tsv> [<다른 담당의 색인.tsv> …]
 //       복사본에는 있는데 어느 색인에도 없는 프레임 · 큰 화면 안의 카드 · 겹쳐 그린 창 · 주석을 낸다. 색인을 만든 바로 뒤에 돌린다.
 //       주소로 견준다. 글과 값이 모두 같은 되풀이는 하나만 올리면 되고, 글만 같으면 무엇이 다른지와 함께 낸다.
+//       색인의 레이어 수가 시안보다 많이 적으면 일부만 잰 프레임으로 내고, 조금 적거나 비었으면 알리기만 한다.
 //       색인에 「# 대조하지 않음 — 이유: 노드 · 노드」 로 적은 것은 세지 않는다 (주석만 빼려면 「주석 <노드>」)
 //   figma-read <복사본> --since <지난 복사본> [<노드> …]
 //       두 복사본에서 바뀐 프레임 · 요소 · 값 · 주석만 낸다. 프레임은 그대로이고 공용 부품만 바뀐 것도 나온다
@@ -2210,6 +2211,9 @@ const NODE_PATTERN = 'I?\\d+:\\d+(?:;\\d+:\\d+)*';
 const LEFT_OUT_TARGET = `(?:(?:노드|주석)\\s*)?${NODE_PATTERN}`;
 // 이유에 글자가 없으면 이유로 보지 않는다
 const LEFT_OUT_LINE = new RegExp(`^#\\s*대조하지 않음\\s*[—–-]\\s*(.*[가-힣A-Za-z].*?)\\s*:\\s*(${LEFT_OUT_TARGET}(?:\\s*[·,]\\s*${LEFT_OUT_TARGET})*)\\s*$`);
+// 이보다 많이 모자라야 일부만 잰 것이다. 한두 개나 열에 하나는 읽은 뒤 시안이 바뀐 것일 수 있다
+const SMALL_GAP = 2;
+const SMALL_GAP_RATIO = 0.1;
 const DRAWN_KINDS = new Set(['글자', '아이콘', '이미지', '누르는 것', '툴팁']);
 
 const squeeze = (text) => text.replace(/\s+/g, '');
@@ -2223,12 +2227,18 @@ const hasInside = (layer, ids) => layersUnder(layer).some((inner) => inner !== l
 
 // 색인들에 올린 노드와 주석의 원문, 이유를 적고 뺀 것 (「# 대조하지 않음 — 이유: 노드 · 노드」)
 function readIndexes(files) {
-  const index = { listed: new Set(), notes: new Set(), leftOut: new Set(), leftOutNotes: new Set(), reasons: [], broken: [] };
+  const index = { listed: new Set(), counts: new Map(), notes: new Set(), leftOut: new Set(), leftOutNotes: new Set(), reasons: [], broken: [] };
 
   for (const file of files) {
     for (const row of readTable(file, FRAME_COLUMNS, '프레임 색인')) {
       if (row['구분'] === '프레임') {
-        nodesIn(row['주소'] || '').forEach((id) => index.listed.add(id));
+        const ids = nodesIn(row['주소'] || '');
+        const count = Number.parseInt(row['레이어 수'], 10) || 0;
+
+        ids.forEach((id) => {
+          index.listed.add(id);
+          index.counts.set(id, Math.max(count, index.counts.get(id) || 0));
+        });
       } else {
         index.notes.add(squeeze(row['상태'] || ''));
       }
@@ -2312,8 +2322,31 @@ function readScreens(copy) {
   return { screens: frames.filter((frame) => !labels.includes(frame) && !parts.includes(frame)), labels, parts };
 }
 
+// 색인에 적은 레이어 수가 시안과 다른 프레임. 안에서 따로 올렸거나 이유를 적고 뺀 것은 시안의 수에서 뺀다
+function findGaps(copy, screens, index) {
+  const marked = new Set([...index.listed, ...index.leftOut]);
+  const gaps = [];
+
+  for (const screen of screens) {
+    for (const layer of screen.layers.filter(({ id }) => index.counts.has(id) && !index.leftOut.has(id))) {
+      const others = new Set([...marked].filter((id) => id !== layer.id));
+      const elements = listElements(copy, copy.expand(layer.id), {});
+      const rest = elements.filter((element) => element.layer.id === layer.id || !isWithin(element.layer, others)).length;
+      const count = index.counts.get(layer.id);
+      const gap = rest - count;
+      const isPartial = count > 0 && gap > Math.max(SMALL_GAP, rest * SMALL_GAP_RATIO);
+
+      if (!count || gap > 0) {
+        gaps.push({ screen, layer, count, rest, isPartial });
+      }
+    }
+  }
+
+  return gaps;
+}
+
 // 색인에 올린 것과 같은 되풀이를 알아볼 값들. 올린 프레임 안에 겹쳐 그린 창은 따로 봐야 하므로 넣지 않는다
-function readCovered(copy, screens, index) {
+function readCovered(copy, screens, index, partial) {
   const listed = new Map();
   const leftOut = new Set();
 
@@ -2324,7 +2357,7 @@ function readCovered(copy, screens, index) {
     for (const layer of layers) {
       if (isListed(layer, index.leftOut)) {
         [describePiece(copy, layer), ...cutPieces(copy, layer, index.listed)].forEach(({ key }) => leftOut.add(key));
-      } else if (isListed(layer, index.listed)) {
+      } else if (isListed(layer, index.listed) && !partial.has(layer.id)) {
         const inner = cutPieces(copy, layer, new Set()).filter((piece) => piece.layer !== layer && !hasWindow(piece.layer));
         [describePiece(copy, layer), ...inner].forEach((piece) => listed.set(piece.key, piece));
       }
@@ -2346,9 +2379,9 @@ function differenceOf(piece, other) {
 }
 
 // 올린 노드와, 글 · 값이 모두 그와 같은 되풀이만 덮인 것으로 센다. 이름이 같은 것은 보지 않는다
-function findMissing(copy, screens, index) {
+function findMissing(copy, screens, index, partial) {
   const marked = new Set([...index.listed, ...index.leftOut]);
-  const covered = readCovered(copy, screens, index);
+  const covered = readCovered(copy, screens, index, partial);
   const found = new Map();
   const missing = [];
   let plainBoxes = 0;
@@ -2444,8 +2477,17 @@ function findMissingNotes(screens, index) {
 
 function missingRows(copy, index) {
   const { screens, labels, parts } = readScreens(copy);
-  const { missing, plainBoxes } = findMissing(copy, screens, index);
+  const gaps = findGaps(copy, screens, index);
+  const partial = gaps.filter(({ isPartial }) => isPartial);
+  const { missing, plainBoxes } = findMissing(copy, screens, index, new Set(partial.map(({ layer }) => layer.id)));
   const { notes, leftOut } = findMissingNotes(screens, index);
+  const nameOf = (screen, layer) => (layer.parent ? `${screen.name} · ${oneLine(layer.name)}` : screen.name);
+  const gapLines = gaps.map(({ screen, layer, count, rest, isPartial }) => ({
+    구분: isPartial ? '일부만 잰 프레임' : '수가 다른 프레임',
+    프레임: nameOf(screen, layer),
+    주소: `노드 ${layer.id}`,
+    상태: `색인 ${count || '빈칸'} · 시안 ${rest}${isPartial ? ' — 본 카드 · 칸의 노드로 바꿔 올리거나, 나머지를 「# 대조하지 않음」 으로 적는다' : ''}`,
+  }));
   const rows = missing.map(({ kind, screen, piece, near, inside, same }) => {
     const details = [
       `「${piece.words.slice(0, 40)}」 ${sizeOf(piece.layer)}`,
@@ -2454,17 +2496,17 @@ function missingRows(copy, index) {
       same && `같은 것 ${same}곳 더`,
     ];
 
-    return { 구분: kind, 프레임: piece.layer.parent ? `${screen.name} · ${oneLine(piece.layer.name)}` : screen.name, 주소: `노드 ${piece.layer.id}`, 상태: details.filter(Boolean).join(' · ') };
+    return { 구분: kind, 프레임: nameOf(screen, piece.layer), 주소: `노드 ${piece.layer.id}`, 상태: details.filter(Boolean).join(' · ') };
   });
   const noteLines = notes.map(({ name, text, ids }) => ({ 구분: '빠진 주석', 프레임: name, 주소: `노드 ${[...new Set(ids)].join(' · ')}`, 상태: text }));
   const reasons = index.reasons.map(({ reason, targets }) => ({ 구분: '대조하지 않음', 주소: targets, 상태: reason }));
   const broken = index.broken.map((line) => ({ 구분: '읽지 못한 줄', 상태: line }));
 
   return {
-    rows: [...rows, ...noteLines, ...broken, ...reasons],
-    isMissing: rows.length + noteLines.length > 0,
+    rows: [...gapLines, ...rows, ...noteLines, ...broken, ...reasons],
+    isMissing: partial.length + rows.length + noteLines.length > 0,
     summary: [
-      `색인에 없는 시안 ${rows.length}개, 주석 ${noteLines.length}개 (같은 것은 한 줄로 묶음)`,
+      `색인에 없는 시안 ${rows.length}개, 주석 ${noteLines.length}개 (같은 것은 한 줄로 묶음), 일부만 잰 프레임 ${partial.length}개`,
       `세지 않은 것: 이름표 ${labels.length}개 · 화면에 쓴 부품의 원본 ${parts.length}개 · 글 · 그림이 없는 상자 ${plainBoxes}개 · 이유를 적고 뺀 것 안의 주석 ${leftOut}개`,
       ...(rows.length + noteLines.length ? ['색인에 더한다: figma-read <복사본> --list <노드 …>. 이번에 보지 않을 것이면 색인에 「# 대조하지 않음 — 이유: 노드 · 노드」 를 적는다'] : []),
     ],
