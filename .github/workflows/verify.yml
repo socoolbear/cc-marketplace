@@ -25,5 +25,5 @@ jobs:
         run: command -v timeout || echo "timeout 없음 — 대체 처리 경로로 시험"
       - name: 검증 명령
         env:
-          SPEED_BUDGET_MS: "4000"   # 러너가 이 장비보다 느리다 (2.4초 실측). 훅 제한 5초 안
+          SPEED_BUDGET_MS: "4000"   # 러너가 개발 장비보다 느리고 실행마다 속도가 다르다. 훅 제한 5초 안
         run: bash scripts/verify.sh

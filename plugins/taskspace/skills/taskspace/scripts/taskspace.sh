@@ -1873,7 +1873,9 @@ requires_entries() {
   dir="${file%/*}"
 
   # 제어 문자 (탭 · CR 포함) 는 공백으로 바꾼다 — 경로 안에 있었다면 공백 든 경로가 되어 알 수 없는 줄로 걸린다.
-  # 끝 개행이 없는 마지막 줄도 읽고, 앞 REQUIRES_MAX_LINES 줄만 본다 (줄마다 fork 가 있어 훅 제한 5초를 지키려는 것)
+  # 끝 개행이 없는 마지막 줄도 읽고, 앞 REQUIRES_MAX_LINES 줄만 본다 (줄마다 fork 가 있어 훅 제한 5초를 지키려는 것).
+  # 긴 줄은 read 앞에서 자른다 — bash 는 파이프를 한 바이트씩 읽어 수 MB 파일이면 읽기만으로 몇 초가 든다.
+  # 한 글자가 최대 4바이트라, 남긴 길이로도 REQUIRES_MAX_LINE 자를 넘는 줄인지 똑같이 가려진다
   while IFS= read -r line || [[ -n "${line}" ]]; do
     # 아주 긴 줄은 다듬지 않고 넘긴다 — 공백만 수만 자인 줄에서 앞뒤 공백 떼기가 훅 제한을 넘긴다
     if [[ "${#line}" -gt "${REQUIRES_MAX_LINE}" ]]; then
@@ -1947,7 +1949,8 @@ requires_entries() {
     if [[ "${opt}" == "optional" ]]; then opt=1; else opt=0; fi
 
     printf '%s%s%s%s%s%s%s%s%s\n' "${kind}" "${REQUIRES_SEP}" "${target}" "${REQUIRES_SEP}" "${need}" "${REQUIRES_SEP}" "${opt}" "${REQUIRES_SEP}" "${hint}"
-  done < <(head -n "${REQUIRES_MAX_LINES}" "${file}" 2>/dev/null | LC_ALL=C tr '\000-\011\013-\037\177' ' ')
+  done < <(head -n "${REQUIRES_MAX_LINES}" "${file}" 2>/dev/null | LC_ALL=C tr '\000-\011\013-\037\177' ' ' \
+    | LC_ALL=C cut -b "1-$((REQUIRES_MAX_LINE * 4 + 1))")
 }
 
 # 설치 기록에서 플러그인 상태를 뽑는다. 인자는 <이름@마켓> <최소 버전> 쌍. 인자 순서대로 한 줄씩: <대상>␟<상태>␟<설치 버전>

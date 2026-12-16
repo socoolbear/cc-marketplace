@@ -30,7 +30,8 @@ failures=0
 checks=0
 
 # 속도 시험 기준 (밀리초). 잰 값은 여러 번 돌린 최솟값 (minElapsedMs) 이라 부하 스파이크가 걸러진다.
-# 기준은 세션 시작 훅 제한 (5초) 아래의 여유로 잡는다 — 공백 2만 자 199줄의 참 실행 시간이 ~2초라 2초 기준은 여유가 없다.
+# 기준은 세션 시작 훅 제한 (5초) 아래로 잡는다. 참 실행 시간은 두 항목 모두 0.5초 안팎이다 —
+# 공백 2만 자 199줄이 2초 걸리던 때는 느린 CI 러너에서 기준을 넘었다. 다시 넘으면 기준이 아니라 코드를 본다.
 # 느린 CI 러너는 SPEED_BUDGET_MS 로 늘린다.
 readonly SPEED_BUDGET_MS="${SPEED_BUDGET_MS:-3000}"
 
@@ -410,6 +411,14 @@ testNoEvaluation() {
   printf 'path %s\n' "${path200}" >"${DECLARED}"
   out="$(runTs "${GROUP}" check 2>&1)"
   check "200자를 넘는 경로 → 알 수 없는 줄 (세션 시작 때는 조용)" "" "${out}"
+
+  # 긴 줄은 읽기 전에 바이트로 잘린다 — 한 글자가 4바이트여도 1000자까지는 온전히 읽고 (잘린 안내문이 나가지 않음), 넘으면 알 수 없는 줄이다
+  for index in 977 978 2000; do
+    printf 'path ~/nothing-here -- %s\n' "$(printf '\360\220\215\210%.0s' $(seq 1 "${index}"))"   # 앞부분 23자 + 4바이트 글자
+  done >"${DECLARED}"
+  out="$(LC_ALL=en_US.UTF-8 runTs "${GROUP}" requires 2>&1)"
+  check "4바이트 글자로 1000자인 줄 → 온전히 읽음" "1" "$(grep -c '없음 → (안내문이 길어 생략' <<<"${out}")"
+  check "4바이트 글자로 1001자 · 2023자인 줄 → 알 수 없는 줄" "2" "$(grep -c '(1000자를 넘는 줄).*알 수 없는 줄' <<<"${out}")"
 
   : >"${DECLARED}"
   for index in $(seq 1 13); do
