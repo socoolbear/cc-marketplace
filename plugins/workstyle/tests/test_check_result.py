@@ -813,6 +813,50 @@ class CheckResultTest(unittest.TestCase):
         self.assertIn("결정 2 「(빈칸)」", self.assert_fails("디자이너에게 알린 날짜가 없다", decisions=[reason, DECISIONS[1]]))
         self.assertEqual(self.check(decisions=[reason, [*DECISIONS[1][:5], "알리지 않음 — 서버에 값이 없음"]])[0], 0)
 
+    # 옛 화면의 기능을 「그대로 둠」 으로 닫은 줄을 따로 보인다
+    def drop_features(self, who="사용자", evidence="결정 3"):
+        find(self.rows, "지우기 버튼", "누르면")[6:9] = ["버튼이 없음", "그대로 둠", f"`div` {evidence}"]
+
+        return self.check(decisions=[*DECISIONS, ["3", "01-02", who, "지우기와 이름 잠금은 만들지 않는다", "", ""]])
+
+    def test_dropped_feature_is_listed(self):
+        code, output = self.drop_features()
+
+        self.assertEqual(code, 0, output)
+        self.assertIn("\n뺀 기능 1줄", output)
+        self.assertIn("결정 3 · 사용자 · 옛 기능 1개 「지우기와 이름 잠금은 만들지 않는다」", output)
+        self.assertRegex(output, r"\d+  옛 기능 1 「지우기 전에 확인 창을 띄운다」 → 버튼이 없음")
+        self.assertNotIn("사용자가 정했다는 표시가 없다", output)
+
+    def test_kept_rows_that_drop_nothing_are_not_listed(self):
+        self.assertNotIn("뺀 기능", self.check()[1])
+        self.assertNotIn("뺀 기능", self.drop_features(evidence="결정 3 · 볼 수 없음 — 지울 대상이 없음")[1])
+
+    def test_dropped_feature_without_user_is_notice(self):
+        for who, is_told in (("조율 세션", True), ("디자이너 (사용자가 전함)", True), ("사용자 (01-02 에 물음)", False), ("사용자 · 디자이너", False)):
+            with self.subTest(who=who):
+                self.rows = good_rows()
+                code, output = self.drop_features(who)
+
+                self.assertEqual(code, 0, output)
+                self.assertEqual(is_told, "사용자가 정했다는 표시가 없다" in output, output)
+
+        self.rows = good_rows()
+        self.assertNotIn("사용자가 정했다는 표시가 없다", self.drop_features("조율 세션", "결정 3 · 결정 1")[1])
+
+    def test_features_dropped_by_one_decision_are_grouped(self):
+        find(self.rows, "이름 칸", "고치기")[6:9] = ["고칠 수 있음", "그대로 둠", "옛 기능 2 · `input` 결정 3"]
+        output = self.drop_features()[1]
+
+        self.assertIn("\n뺀 기능 2줄", output)
+        self.assertIn("결정 3 · 사용자 · 옛 기능 2개 (항목마다 정한 것인지 원문을 본다) 「지우기와 이름 잠금은 만들지 않는다」", output)
+
+    def test_dropped_feature_without_decision_still_fails(self):
+        code, output = self.drop_features(evidence="시안에 없음")
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("결정 없음 · 옛 기능 1개", output)
+
     # 8. 결정 줄의 화면 값이 결정과 다르다 (그대로 둠으로 넘길 수 없다)
     def test_screen_differs_from_decision(self):
         for verdict in ("맞음", "그대로 둠"):

@@ -21,6 +21,7 @@
 
 요약의 「남은 줄」 은 안 닫힌 줄을 고칠 것 · 물음 · 볼 수 없음 (「미확인」 이고 근거에 「볼 수 없음 — 이유」) · 못 잰 것으로 나눈다.
 물음과 볼 수 없음만 남으면 「불통과」 가 아니라 「답 대기」 다. 통과는 아니다.
+「뺀 기능」 은 옛 화면의 기능을 「그대로 둠」 으로 닫은 동작 줄을 결정마다 묶은 것이다. 사용자가 정했다는 표시가 없으면 알린다.
 종료 코드: 0 통과 · 1 불통과나 답 대기 · 2 파일이나 쓰는 법이 틀렸다.
 표의 열과 판정 규칙은 references/tables.md, 꼭 잴 항목은 references/must-measure.md 에 있다.
 --raw 없이는 표에 적힌 것만 본다. 시안 쪽 값은 원본과 견주지 않으므로 표본을 다시 읽는다.
@@ -439,10 +440,14 @@ def find_unseen_windows(rows, frames, windows):
     return [f"노드 {node} {description}" for node, description in windows if node not in seen]
 
 
+def old_features_of(row):
+    return OLD_FEATURE.findall(f"{row['기준 값']} {row['근거']}")
+
+
 def check_old_features(rows, features, is_small, report):
     """모양의 기준은 Figma, 동작의 기준은 옛 화면이다. 옛 화면에 있던 기능이 말없이 사라지지 않게 한다"""
     behaviors = [row for row in rows if row["부분"] == "동작" and not is_skip(row)]
-    judged = {number for row in behaviors for number in OLD_FEATURE.findall(f"{row['기준 값']} {row['근거']}")}
+    judged = {number for row in behaviors for number in old_features_of(row)}
     is_new_screen = any(is_skip(row, [NO_OLD_SCREEN]) for row in rows)
 
     if not features and not is_new_screen and not is_small:
@@ -451,6 +456,25 @@ def check_old_features(rows, features, is_small, report):
     for feature in features:
         if feature["번호"] not in judged:
             report.fail("빠진 줄", "옛 화면의 기능인데 「동작」 줄이 없다", detail=f"옛 기능 {feature['번호']} 「{feature['기능'][:40]}」")
+
+
+def find_dropped_rows(rows):
+    """옛 화면의 기능을 「그대로 둠」 으로 닫은 동작 줄. 볼 수 없는 줄을 받아들인 것은 기능을 뺀 것이 아니라서 넣지 않는다"""
+    kept = [row for row in rows if row["부분"] == "동작" and row["판정"] == "그대로 둠"]
+
+    return [row for row in kept if old_features_of(row) and not UNSEEN_REASON.search(row["근거"])]
+
+
+def is_decided_by_user(decision):
+    """괄호 안은 전한 사람이나 덧붙인 말이라 보지 않는다 (「디자이너 (사용자가 전함)」)"""
+    return "사용자" in re.sub(r"\([^)]*\)", "", decision["누가"])
+
+
+def find_undecided_drops(dropped, decisions):
+    """기능을 뺐는데 가리킨 결정 가운데 사용자가 정한 것이 없는 줄들"""
+    by_user = {decision["번호"] for decision in decisions if is_decided_by_user(decision)}
+
+    return [row for row in dropped if not by_user & set(DECISION.findall(row["근거"]))]
 
 
 def check_items(rows, must_measure, report):
@@ -1196,14 +1220,19 @@ def find_other_tools(paths):
     return [f"{os.path.basename(path)} ({measured_at or '잰 때 없음'}): {mark} (지금 판 {own_mark})" for path in paths for measured_at, mark in read_marks(path, TOOL_MARK) if mark != own_mark]
 
 
-def collect_notices(rows, frames, unsure, untold, options):
+def collect_notices(rows, frames, decisions, unsure, untold, options):
     """확실하지 않아 막지 않고 알리기만 하는 것 [(문장, 자세한 것들)]"""
     windows = find_unseen_windows(rows, frames, read_inner_windows(options.frames)) if options.frames else []
     stale = [] if options.now else find_stale_rows(rows, frames)
     captures = read_captures(options.captures) if options.captures else []
     same = [" = ".join(names) for names in captures if len(names) > 1]
     other_tools = find_other_tools(options.raw or [])
+    undecided = find_undecided_drops(find_dropped_rows(rows), decisions)
     notices = []
+
+    if undecided:
+        numbers = list_numbers([row["번호"] for row in undecided], options.all)
+        notices.append((f"「뺀 기능」 {len(undecided)}줄에 사용자가 정했다는 표시가 없다 (뺀 것이면 사용자에게 묻는다. 기능은 남고 동작만 다르면 보고에 그렇게 적는다)", [numbers]))
 
     if untold:
         details = [f"{source} · {count}줄 — {reason}" for (source, reason), count in untold.items()]
@@ -1266,6 +1295,34 @@ def print_rows(title, rows, followers):
         followed = sum(followers[member["번호"]] for member in group)
         tail = f"  (따라온 줄 {followed})" if followed else ""
         print(f"  {', '.join(member['번호'] for member in group)}  {place(row, others)}: {row['기준 값'] or '—'} → {row['화면 값'] or '—'}{tail}")
+
+
+def print_dropped(dropped, decisions, features):
+    """뺀 기능을 결정마다 묶어 보인다. 결정 하나를 여러 기능에 넓혀 썼는지 드러나게 한다"""
+    if not dropped:
+        return
+
+    by_number = {decision["번호"]: decision for decision in decisions}
+    names = {feature["번호"]: feature["기능"] for feature in features}
+    groups = OrderedDict()
+
+    for row in dropped:
+        for number in dict.fromkeys(DECISION.findall(row["근거"])) or [""]:
+            groups.setdefault(number, []).append(row)
+
+    print(f"\n뺀 기능 {len(dropped)}줄 (옛 화면의 기능을 「그대로 둠」 으로 닫은 줄. 동작만 달라진 것도 든다)")
+
+    for number, group in groups.items():
+        decision = by_number.get(number)
+        count = len({feature for row in group for feature in old_features_of(row)})
+        title = f"결정 {number} · {decision['누가'] if decision else '목록에 없음'}" if number else "결정 없음"
+        hint = " (항목마다 정한 것인지 원문을 본다)" if count > 1 else ""
+        words = f" 「{decision['원문']}」" if decision else ""
+        print(f"  {title} · 옛 기능 {count}개{hint}{words}")
+
+        for row in group:
+            dropped_names = " · ".join(f"옛 기능 {feature} 「{names.get(feature) or row['기준 값']}」" for feature in old_features_of(row))
+            print(f"    {row['번호']}  {dropped_names} → {row['화면 값'] or '—'}")
 
 
 def count_followers(rows):
@@ -1383,7 +1440,7 @@ def print_notices(notices, show_all):
             print(f"  … 외 {len(details) - SHOWN}개 (--all)")
 
 
-def print_summary(rows, frames, changes, expectations, origins, told, report, notices, options):
+def print_summary(rows, frames, features, decisions, changes, expectations, origins, told, report, notices, options):
     groups = split_open_rows(rows)
     verdict = decide(groups, report)
     parts = Counter(row["부분"] for row in rows)
@@ -1425,6 +1482,7 @@ def print_summary(rows, frames, changes, expectations, origins, told, report, no
     print_rows("물을 것", [row for row in rows if row["판정"] == "물음"], followers)
     print_rows(UNSEEN, [{**row, "화면 값": UNSEEN_REASON.search(row["근거"]).group(1).strip()} for row in groups[UNSEEN]], followers)
     print_rows("못 잰 것", groups["못 잰 것"], followers)
+    print_dropped(find_dropped_rows(rows), decisions, features)
 
     if changes:
         print(f"\n시안의 값이 달라진 줄 {len(changes)} — 요청 글 없이 바뀐 것은 디자이너에게 묻는다")
@@ -1492,7 +1550,7 @@ def main():
     check_samples(rows, options.src, report)
     check_causes(rows, report)
     check_edited(frames, report)
-    notices = collect_notices(rows, frames, check_searched(rows, report), untold, options)
+    notices = collect_notices(rows, frames, decisions, check_searched(rows, report), untold, options)
 
     if options.prev:
         previous = check_previous(rows, read_table(options.prev, RESULT_COLUMNS), report)
@@ -1502,7 +1560,7 @@ def main():
         latest = check_fresh(rows, read_table(options.now, RESULT_COLUMNS), report)
         changes += [(row, f"{row['기준 값']} → {new}") for row, new in latest]
 
-    return print_summary(rows, frames, changes, expectations, origins, told, report, notices, options)
+    return print_summary(rows, frames, features, decisions, changes, expectations, origins, told, report, notices, options)
 
 
 if __name__ == "__main__":
