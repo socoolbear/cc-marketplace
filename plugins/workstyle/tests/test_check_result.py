@@ -655,33 +655,80 @@ class CheckResultTest(unittest.TestCase):
         output = self.assert_fails("고칠 줄 (원인만) 1줄")
         self.assertIn("share → arrow  (따라온 줄 1)", output)
 
-    # 남은 일이 누구 몫인지 첫머리에서 갈린다. 판정은 그대로다
+    # 남은 일이 누구 몫인지 첫머리에서 갈린다
     def test_summary_splits_open_rows(self):
         self.assertNotIn("남은 줄", self.check()[1])
 
         find(self.rows, "확인 글자", "색")[6:8] = ["#445566", "물음"]
-        output = self.assert_fails("남은 줄: 고칠 것 0줄 · 답 대기 1줄 · 못 본 것 0줄")
-        self.assertIn("결과: 답 대기", output)
+        output = self.assert_fails("남은 줄: 고칠 것 0줄 · 물음 1줄 · 볼 수 없음 0줄 · 못 잰 것 0줄")
+        self.assertIn("결과: 답 대기 (물음 1)\n", output)
 
         self.rows[0][6:8] = ["arrow", "다름"]
         self.rows[1][6:9] = ["20×20", "다름", "노드 12:40 ← 1"]
         find(self.rows, "목록 표", "넘침")[6:8] = ["", "미확인"]
-        output = self.assert_fails("남은 줄: 고칠 것 2줄 (원인 1) · 답 대기 1줄 · 못 본 것 1줄")
+        output = self.assert_fails("남은 줄: 고칠 것 2줄 (원인 1) · 물음 1줄 · 볼 수 없음 0줄 · 못 잰 것 1줄")
         self.assertIn("결과: 불통과", output)
 
     def test_follower_of_question_waits_for_answer(self):
         self.rows[0][6:8] = ["arrow", "물음"]
         self.rows[1][6:9] = ["20×20", "다름", "노드 12:40 ← 1"]
         self.rows[2][6:9] = ["#445566", "다름", "노드 12:40 ← 2"]
-        output = self.assert_fails("남은 줄: 고칠 것 0줄 · 답 대기 3줄 · 못 본 것 0줄")
-        self.assertIn("결과: 불통과", output)
+        output = self.assert_fails("남은 줄: 고칠 것 0줄 · 물음 1줄 (따라온 줄 2) · 볼 수 없음 0줄 · 못 잰 것 0줄")
+        self.assertIn("결과: 답 대기 (물음 1)\n", output)
 
         self.rows[3][6:8] = ["왼쪽 20 · 위 9", "다름"]
         self.rows[2][8] = "노드 12:40 ← 2 ← 4"
-        self.assert_fails("남은 줄: 고칠 것 2줄 (원인 1) · 답 대기 2줄 · 못 본 것 0줄")
+        self.assert_fails("남은 줄: 고칠 것 2줄 (원인 1) · 물음 1줄 (따라온 줄 1) · 볼 수 없음 0줄 · 못 잰 것 0줄")
 
         self.rows[1][8] = "노드 12:40 ← 99"
-        self.assert_fails("남은 줄: 고칠 것 3줄 (원인 1) · 답 대기 1줄 · 못 본 것 0줄")
+        self.assert_fails("남은 줄: 고칠 것 3줄 (원인 1) · 물음 1줄 · 볼 수 없음 0줄 · 못 잰 것 0줄")
+
+    # 끝내 못 보는 줄은 이유가 있으면 답 대기다. 통과는 아니다
+    def test_unseen_with_reason_is_waiting(self):
+        target = find(self.rows, "이름 칸", "고치기")
+        target[6:9] = ["", "미확인", "옛 기능 2 · 볼 수 없음"]
+        output = self.assert_fails("남은 줄: 고칠 것 0줄 · 물음 0줄 · 볼 수 없음 0줄 · 못 잰 것 1줄")
+        self.assertIn("결과: 불통과", output)
+
+        target[8] = "옛 기능 2 · 볼 수 없음 — 손님 계정이 없고 새로 만들 수도 없음"
+        output = self.assert_fails("남은 줄: 고칠 것 0줄 · 물음 0줄 · 볼 수 없음 1줄 · 못 잰 것 0줄")
+        self.assertIn("결과: 답 대기 (볼 수 없음 1)\n", output)
+        self.assertIn("잠김 → 손님 계정이 없고 새로 만들 수도 없음", output)
+
+        find(self.rows, "확인 글자", "색")[6:8] = ["#445566", "물음"]
+        self.assert_fails("결과: 답 대기 (물음 1 · 볼 수 없음 1)\n")
+
+        self.rows[0][6:8] = ["arrow", "다름"]
+        self.assert_fails("결과: 불통과")
+
+    def test_unseen_does_not_hide_other_failures(self):
+        find(self.rows, "이름 칸", "고치기")[6:9] = ["", "미확인", "옛 기능 2 · 볼 수 없음 — 손님 계정이 없음"]
+        self.rows.remove(find(self.rows, "지우기 버튼", "누르면"))
+
+        self.assertIn("결과: 불통과", self.assert_fails("옛 화면의 기능인데 「동작」 줄이 없다"))
+
+    # 사용자가 받아들이면 결정 번호가 있는 「그대로 둠」 으로 닫는다. 동작 줄은 시안과 다른 것이 아니라 디자이너에게 알린 날이 없어도 된다
+    def test_accepted_unseen_row_closes(self):
+        accepted = ["3", "01-02", "사용자", "손님 계정으로 못 본 것은 받아들인다", "", ""]
+        target = find(self.rows, "이름 칸", "고치기")
+        target[6:9] = ["", "그대로 둠", "옛 기능 2 · 볼 수 없음 — 손님 계정이 없음"]
+        self.assert_fails("결정 번호가 없다")
+
+        target[8] += " · 결정 3"
+        code, output = self.check(decisions=[*DECISIONS, accepted])
+        self.assertEqual(code, 0, output)
+
+        target[8] = "옛 기능 2 · 결정 3"
+        self.assert_fails("잰 값이 없다", decisions=[*DECISIONS, accepted])
+
+    def test_accepted_unseen_note_needs_untold_reason(self):
+        accepted = ["3", "01-02", "사용자", "흐린 모양은 못 본 채로 받아들인다", "12:40", ""]
+        find(self.rows, "주석 1-2", "주석")[6:] = ["", "그대로 둠", "노드 12:40 · 볼 수 없음 — 값이 빈 자료가 없음 · 결정 3", ""]
+        self.assert_fails("디자이너에게 알린 날짜가 없다", decisions=[*DECISIONS, accepted])
+
+        accepted[5] = "알리지 않음 — 다른 것이 아니라 보지 못한 것이다"
+        code, output = self.check(decisions=[*DECISIONS, accepted])
+        self.assertEqual(code, 0, output)
 
     # 11. 지난 표나 방금 다시 읽은 시안과 기준 값이 다르다
     def test_changed_design_needs_remeasure(self):
