@@ -498,9 +498,10 @@ class CheckResultTest(unittest.TestCase):
     def test_unmentioned_expectations_are_notice(self):
         code, output = self.check()
         self.assertEqual(code, 0, output)
-        self.assertIn("동작 줄에 나오지 않은 기대 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14 — ", output)
+        self.assertIn("동작 줄에 나오지 않은 기대 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 — ", output)
 
         self.rows += [
+            row("동작", "색 목록 · 키보드", "색 목록", "—", "Enter", "고르고 닫힘 (기대 15)", "고르고 닫힘", "정상", "`[role=listbox]` 실제 데이터"),
             row("동작", "올리기 · 늦은 응답", "지우기 버튼", "—", "누른 뒤", "지운 채로 남음 (기대 13)", "지운 채로 남음", "정상", "`button` 바꿔 띄운 응답"),
             row("동작", "틀린 값을 고친 뒤", "이름 칸", "—", "오류 글", "없음 (기대 14)", "없음", "정상", "`input` 실제 데이터"),
         ]
