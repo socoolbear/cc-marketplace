@@ -6,6 +6,7 @@
 
 import glob
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -99,6 +100,15 @@ class CheckResultTest(unittest.TestCase):
 
         with open(path, "a", encoding="utf-8") as target:
             target.write(f"# 빌드: {', '.join(files)}\n" if files else "")
+
+        return path
+
+    def write_tool(self, mark):
+        """measure.js 출력 하나. mark 는 맨 끝의 「# 도구」 줄에 적힌 표시다"""
+        path = self.write_build("garden/assets/main-Kp7RtWz4.js")
+
+        with open(path, "a", encoding="utf-8") as target:
+            target.write(f"# 도구: measure.js {mark}\n")
 
         return path
 
@@ -423,6 +433,44 @@ class CheckResultTest(unittest.TestCase):
                 code, output = self.check("--raw", self.write_good_raw(), *outputs)
                 self.assertEqual(code, 0, output)
                 self.assertNotIn("빌드가 바뀌었다", output)
+
+    # 다른 앱만 새로 배포된 것은 재는 앱을 고르면 나오지 않는다
+    def test_app_narrows_build_check(self):
+        others = [self.write_build("garden/assets/main-Kp7RtWz4.js", "desk/assets/index-Tq8VbJs2.js"), self.write_build("garden/assets/main-Kp7RtWz4.js", "desk/assets/index-Zk81mPqe.js", at=LATER)]
+        raw = ["--raw", self.write_good_raw(), *others]
+
+        self.assertIn("부터 desk/assets/index: Tq8VbJs2 → Zk81mPqe", self.check(*raw)[1])
+        self.assertIn("부터 desk/assets/index: Tq8VbJs2 → Zk81mPqe", self.check(*raw, "--app", "desk")[1])
+
+        code, output = self.check(*raw, "--app", "garden")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("빌드가 바뀌었다", output)
+        self.assertNotIn("--app", output)
+
+    def test_app_not_found_is_notice(self):
+        found = self.write_build("garden/assets/main-Kp7RtWz4.js")
+        missing = self.write_build("desk/assets/index-Tq8VbJs2.js")
+        raw = ["--raw", self.write_good_raw(), found, missing]
+
+        code, output = self.check(*raw, "--app", "attic")
+        self.assertEqual(code, 0, output)
+        self.assertRegex(output, r"--app 「attic」 이 든 스크립트가 「# 빌드」 줄에 하나도 없어 .*\n  desk/assets/index\n  garden/assets/main\n")
+
+        code, output = self.check(*raw, "--app", "garden")
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"--app 「garden」 이 든 스크립트가 없는 출력 1개는 빌드를 견주지 않았다\n  {os.path.basename(missing)}\n", output)
+
+        self.assertIn("하나도 없어", self.check("--raw", self.write_good_raw(), "--app", "garden")[1])
+
+    def test_measured_with_other_tool_is_notice(self):
+        other = self.write_tool("00000000")
+        code, output = self.check("--raw", self.write_good_raw(), other)
+
+        self.assertEqual(code, 0, output)
+        self.assertIn("지금 판이 아닌 measure.js 로 잰 출력 1개", output)
+
+        own_mark = re.search(rf"{os.path.basename(other)} \({READ_AT}\): 00000000 \(지금 판 ([0-9a-f]{{8}})\)", output).group(1)
+        self.assertNotIn("지금 판", self.check("--raw", self.write_good_raw(), self.write_tool(own_mark), self.write_build())[1])
 
     def test_full_size_capture_is_not_evidence_for_icon(self):
         target = find(self.rows, "전체 보기", "색")

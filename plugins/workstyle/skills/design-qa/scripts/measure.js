@@ -12,7 +12,9 @@
 //
 // 들어갈 수 없는 자리 (닫힌 shadow DOM · 다른 문서의 iframe) 는 `# 못 읽음` 줄로 알린다.
 // 끝의 `# 빌드` 줄은 불러온 스크립트의 이름이다. 빌드마다 이름이 바뀌는 앱에서만 나오고, check-result --raw 가 출력끼리 견준다.
-(() => {
+// 같은 페이지의 다른 앱도 함께 나온다 — 재는 앱은 check-result --app 으로 고른다.
+// 맨 끝의 `# 도구` 줄은 실행된 이 파일의 글에서 셈한 표시다. 스킬 판을 바꾼 뒤에도 옛 글을 쓰고 있으면 check-result --raw 가 알린다.
+(function measureScreen() {
   const COLUMNS = ['번호', '부분', '프레임 · 조건', '요소', '종류', '항목', '기준 값', '화면 값', '판정', '근거', '읽은 때'];
   const ICON_MAX = 48;
   const LINE_MAX = 2;
@@ -821,13 +823,24 @@
   const BUILD_FILE = /^([a-z][a-z.~_-]*)[-.](\w{8,32}|[\w-]{8})(?:\.(?:min|chunk|bundle))?\.m?js$/i;
   const ENTRY_NAME = /(?:^|[^a-z])(?:main|index|app|entry|bundle|client|runtime|webpack|remoteentry)(?:[^a-z]|$)/i;
 
+  // 대문자가 없으면 16진수거나 여덟 글자일 때만 빌드마다 바뀌는 글자로 본다. 낱말과 번호 (gallery12) · 판 번호와 낱말 (3-stable) 은 늘 같은 이름이다
+  function isBuildMark(mark) {
+    if (/[A-Z]/.test(mark)) {
+      return true;
+    }
+
+    const isRandom = /^[\da-f]+$/.test(mark) || (mark.length === 8 && !/^\d+-[a-z]+$/.test(mark));
+
+    return isRandom && /\d/.test(mark);
+  }
+
   // 서버 이름과 물음표 뒤는 버리고, 글자로만 된 폴더 둘과 파일 이름만 남긴다 (주소에 든 토큰 · 번호를 적지 않는다)
   function buildName(address) {
     const segments = new URL(address, location.href).pathname.split('/');
     const file = segments.pop();
     const [, name, mark] = file.match(BUILD_FILE) || [];
 
-    if (!name || !/[A-Z\d]/.test(mark)) {
+    if (!name || !isBuildMark(mark)) {
       return null;
     }
 
@@ -843,11 +856,18 @@
     return `# 빌드: ${paths.join(', ') || '알 수 없음 — 스크립트 이름에 빌드마다 바뀌는 글자가 없다. 빌드를 따로 확인해 적는다'}`;
   }
 
+  // 이 파일을 고치면 저절로 바뀌는 표시. check-result 의 mark_of_measure 와 같은 셈이다
+  function toolNote() {
+    const mark = [...String(measureScreen)].reduce((sum, letter) => Math.imul(sum ^ letter.codePointAt(0), 0x01000193), 0x811c9dc5) >>> 0;
+
+    return `# 도구: measure.js ${mark.toString(16).padStart(8, '0')}`;
+  }
+
   function toTable(rows, options, notes = []) {
     const numbered = rows.map((row, index) => ({ ...row, 번호: (options.start || 1) + index, '읽은 때': options.at || timestamp() }));
     const lines = numbered.map((row) => COLUMNS.map((column) => oneLine(row[column])).join('\t'));
 
-    return [COLUMNS.join('\t'), ...lines, ...notes, buildNote()].join('\n');
+    return [COLUMNS.join('\t'), ...lines, ...notes, buildNote(), toolNote()].join('\n');
   }
 
   // 들어갈 수 없는 자리

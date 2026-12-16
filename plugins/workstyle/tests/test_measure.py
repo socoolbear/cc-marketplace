@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -264,9 +265,10 @@ PAGE = """<!doctype html><meta charset="utf-8"><body style="margin:0">
       return output;
     }),
     builds: attempt(() => {
-      const readBuild = () => elements({ root: '[role=tooltip]' }).split('\\n').at(-1);
+      const readBuild = () => elements({ root: '[role=tooltip]' }).split('\\n').find((line) => line.startsWith('# 빌드'));
       const unknown = readBuild();
-      const written = ['https://cdn.example/garden/assets/main-Hn5YcLe-.js?token=hush#hush', 'https://cdn.example/hush99/app.5e1d7c9a.chunk.js', 'https://cdn.example/lib/vendor-bootstrap.js', 'https://cdn.example/lib/main.js'];
+      const written = ['https://cdn.example/garden/assets/main-Hn5YcLe-.js?token=hush#hush', 'https://cdn.example/hush99/app.5e1d7c9a.chunk.js', 'https://cdn.example/lib/vendor-bootstrap.js', 'https://cdn.example/lib/main.js',
+        'https://cdn.example/lib/photo.gallery12.js', 'https://cdn.example/lib/calendar.weekly2_grid.js', 'https://cdn.example/lib/counter-3-stable.min.js', 'https://cdn.example/cafe/app-0123456789abcdef.js', 'https://cdn.example/cafe/index-k3v9x2mq.js'];
       document.head.append(...written.map((src) => Object.assign(document.createElement('script'), { type: 'text/plain', src })));
       const original = performance.getEntriesByType;
       performance.getEntriesByType = () => ['https://cdn.example/desk/assets/index-Tq8VbJs2.js?key=hush', 'https://cdn.example/desk/assets/Modal-B3xK9aQz.js', 'https://cdn.example/desk/assets/index-Tq8VbJs2.css'].map((name) => ({ name }));
@@ -417,7 +419,23 @@ class MeasureTest(unittest.TestCase):
         unknown, known = self.output["builds"]
 
         self.assertTrue(unknown.startswith("# 빌드: 알 수 없음"), unknown)
-        self.assertEqual(known, "# 빌드: */app.5e1d7c9a.chunk.js, desk/assets/index-Tq8VbJs2.js, garden/assets/main-Hn5YcLe-.js")
+        self.assertEqual(known, "# 빌드: */app.5e1d7c9a.chunk.js, cafe/app-0123456789abcdef.js, cafe/index-k3v9x2mq.js, desk/assets/index-Tq8VbJs2.js, garden/assets/main-Hn5YcLe-.js")
+
+    # 브라우저에서 실행된 글의 표시가 check-result 가 파일에서 셈한 표시와 같다
+    def test_tool_mark_matches_check_result(self):
+        mark = re.fullmatch(r"# 도구: measure\.js ([0-9a-f]{8})", self.output["card"].split("\n")[-1]).group(1)
+        self.assertTrue(self.output["behavior"].endswith(mark))
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "raw.tsv")
+
+            with open(path, "w", encoding="utf-8") as target:
+                target.write(self.output["card"].replace(mark, "00000000"))
+
+            command = [sys.executable, os.path.join(SKILL_DIR, "scripts", "check-result"), path, "--small", "--raw", path]
+            output = subprocess.run(command, capture_output=True, text=True).stdout
+
+        self.assertIn(f"00000000 (지금 판 {mark})", output)
 
     def test_closed_shadow_is_reported(self):
         self.assertIn("# 못 읽음: closed-card 50×50", self.output["page"])

@@ -2,10 +2,13 @@
 """결과표 (TSV) 를 검사하고 사람이 읽을 요약을 낸다 (python3 표준 라이브러리만).
 
   check-result <결과표.tsv> --frames <프레임 색인.tsv> [--old-features <옛 화면의 기능 목록.tsv>] [--decisions <결정 목록.tsv>]
-               [--raw <measure.js 출력.tsv> …] [--captures <캡처 폴더>] [--prev <지난 결과표.tsv>] [--now <다시 읽은 시안 줄.tsv>] [--src <코드 폴더>] [--small] [--all]
+               [--raw <measure.js 출력.tsv> …] [--app <경로의 일부>] [--captures <캡처 폴더>] [--prev <지난 결과표.tsv>] [--now <다시 읽은 시안 줄.tsv>]
+               [--src <코드 폴더>] [--small] [--all]
 
   --raw        measure.js 가 낸 줄을 고치지 않고 남긴 파일들. 화면 값이 근거에 적힌 선택자의 원본 값과 같은지 본다 (완료 전 검사에는 꼭 준다).
-               「# 빌드」 줄이 있으면 도중에 빌드가 바뀌었는지도 알린다
+               「# 빌드」 줄이 있으면 도중에 빌드가 바뀌었는지, 「# 도구」 줄이 있으면 옆의 measure.js 와 다른 판으로 쟀는지도 알린다
+  --app        「# 빌드」 줄에서 재는 앱만 본다. 스크립트 경로의 일부를 준다 (garden/assets/main-Kp7RtWz4.js 면 garden).
+               없으면 같은 페이지의 다른 앱까지 모두 본다
   --captures   증거 캡처를 둔 폴더. 이름만 다르고 내용이 같은 파일을 알린다 (무엇이 찍혔는지는 사람이 열어 본다)
   --old-features  이미 있던 화면의 기능 · 동작 목록. 항목마다 「동작」 줄이 있어야 한다.
                옛 화면이 없으면 파일 대신 결과표에 `동작 | 옛 화면 없음 | 이유` 줄을 적는다 (작은 수정은 둘 다 없어도 된다)
@@ -35,6 +38,7 @@ FRAME_COLUMNS = ["구분", "프레임", "주소", "상태", "여는 방법", "�
 OLD_FEATURE_COLUMNS = ["번호", "갈래", "기능", "대상", "본 곳"]
 DECISION_COLUMNS = ["번호", "날짜", "누가", "원문", "노드", "갱신 요청한 날"]
 MUST_MEASURE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "references", "must-measure.md")
+MEASURE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "measure.js")
 
 PARTS = ("대조", "결정", "동작")
 PASSING = {"맞음", "정상", "그대로 둠"}
@@ -80,6 +84,7 @@ CAPTURE_FILE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
 # measure.js 의 BUILD_FILE 과 같다. 앞은 폴더와 이름, 뒤는 빌드마다 바뀌는 글자다
 BUILD_MARK = re.compile(r"^# 빌드: (.+)$")
 BUILD_FILE = re.compile(r"^(.*?[a-z][a-z.~_-]*)[-.](\w{8,32}|[\w-]{8})(?:\.(?:min|chunk|bundle))?\.m?js$", re.IGNORECASE | re.ASCII)
+TOOL_MARK = re.compile(r"^# 도구: measure\.js ([0-9a-f]{8})$")
 # 디자이너에게 알렸는지 적은 글. 날짜가 있어도 「아직 안 보냄 (01-02 초안)」 은 알린 것이 아니다
 DAY = re.compile(r"(?<![\d:=.-])(?:\d{4}-)?(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\d|3[01])(?![\d:-])")
 UNTOLD = re.compile(r"(?<!\S)(?:안|못)\s*(?:알|보|요청|전|함|했)|않|못[함했]|미(?:요청|발송|전달|정)|예정|보류|초안|날짜 없|^(?:디자이너\S*\s+)?아직")
@@ -953,36 +958,44 @@ def find_stale_rows(rows, frames):
     return stale
 
 
-def read_builds(path):
-    """measure.js 출력의 「# 빌드」 줄마다 (잰 때, {스크립트 이름: 빌드마다 바뀌는 글자들}). 표시가 없는 옛 출력은 건너뛴다"""
-    builds = []
+def read_marks(path, pattern):
+    """measure.js 출력 끝의 표시 줄 (# 빌드 · # 도구) 마다 (잰 때, 적힌 글). 표시가 없는 옛 출력은 빈 목록이다"""
+    marks = []
     measured_at = ""
 
     with open(path, encoding="utf-8-sig") as source:
         for line in source.read().splitlines():
-            mark = BUILD_MARK.match(line)
+            mark = pattern.match(line)
             last_cell = line.split("\t")[-1]
 
             if read_time(last_cell):
                 measured_at = last_cell
 
-            if not mark:
-                continue
+            if mark:
+                marks.append((measured_at, mark.group(1)))
 
+    return marks
+
+
+def read_builds(paths, app):
+    """「# 빌드」 줄마다 (잰 때, 출력 이름, {스크립트 이름: 빌드마다 바뀌는 글자들}). app 을 주면 경로에 그 글이 든 스크립트만 담는다"""
+    builds = []
+
+    for path in paths:
+        for measured_at, note in read_marks(path, BUILD_MARK):
             names = defaultdict(set)
 
-            for file in filter(None, map(BUILD_FILE.match, mark.group(1).split(", "))):
-                names[file.group(1)].add(file.group(2))
+            for file in filter(None, map(BUILD_FILE.match, note.split(", "))):
+                if app in file.group(0):
+                    names[file.group(1)].add(file.group(2))
 
-            if names:
-                builds.append((measured_at, names))
+            builds.append((measured_at, os.path.basename(path), names))
 
     return builds
 
 
-def find_build_changes(paths):
+def find_build_changes(outputs):
     """앞서 잰 출력과 빌드가 달라진 출력들. 같은 이름의 스크립트가 여럿일 수 있어 겹치는 것이 하나도 없을 때만 다르다고 본다"""
-    outputs = [(measured_at, os.path.basename(path), names) for path in paths for measured_at, names in read_builds(path)]
     latest = {}
     changes = []
 
@@ -998,21 +1011,63 @@ def find_build_changes(paths):
     return changes
 
 
+def notice_builds(paths, app):
+    """빌드에 대한 알림 [(문장, 자세한 것들)]"""
+    outputs = read_builds(paths, app)
+    changes = find_build_changes(outputs)
+    without_app = [file for _, file, names in outputs if not names]
+    notices = []
+
+    if changes:
+        hint = "" if app else ". 재는 앱만 보려면 --app <경로의 일부>"
+        notices.append((f"재는 도중에 빌드가 바뀌었다 (앞 빌드에서 잰 줄은 새 빌드에서 다시 잰다{hint})", changes))
+
+    if app and len(without_app) == len(outputs):
+        others = sorted({name for _, _, names in read_builds(paths, "") for name in names})
+        notices.append((f"--app 「{app}」 이 든 스크립트가 「# 빌드」 줄에 하나도 없어 빌드가 바뀌었는지 보지 못했다 (아래 이름에서 고른다. 이름이 없으면 빌드를 따로 확인해 적는다)", others))
+    elif app and without_app:
+        notices.append((f"--app 「{app}」 이 든 스크립트가 없는 출력 {len(without_app)}개는 빌드를 견주지 않았다", without_app))
+
+    return notices
+
+
+def mark_of_measure():
+    """옆에 있는 measure.js 의 표시. measure.js 의 toolNote 와 같은 셈이다 (첫머리의 설명은 세지 않는다)"""
+    with open(MEASURE, encoding="utf-8", newline="") as source:
+        text = source.read()
+
+    mark = 0x811C9DC5
+
+    for letter in text[text.index("\n(function ") + 2:text.rindex("})();") + 1]:
+        mark = (mark ^ ord(letter)) * 0x01000193 & 0xFFFFFFFF
+
+    return f"{mark:08x}"
+
+
+def find_other_tools(paths):
+    """옆에 있는 measure.js 와 다른 판으로 잰 출력들"""
+    own_mark = mark_of_measure()
+
+    return [f"{os.path.basename(path)} ({measured_at or '잰 때 없음'}): {mark} (지금 판 {own_mark})" for path in paths for measured_at, mark in read_marks(path, TOOL_MARK) if mark != own_mark]
+
+
 def collect_notices(rows, frames, unsure, untold, options):
     """확실하지 않아 막지 않고 알리기만 하는 것 [(문장, 자세한 것들)]"""
     windows = find_unseen_windows(rows, frames, read_inner_windows(options.frames)) if options.frames else []
     stale = [] if options.now else find_stale_rows(rows, frames)
     captures = read_captures(options.captures) if options.captures else []
     same = [" = ".join(names) for names in captures if len(names) > 1]
-    changed_builds = find_build_changes(options.raw or [])
+    other_tools = find_other_tools(options.raw or [])
     notices = []
 
     if untold:
         details = [f"{source} · {count}줄 — {reason}" for (source, reason), count in untold.items()]
         notices.append((f"시안과 다른 채로 두고 디자이너에게 알리지 않은 이유 {len(untold)}가지 (보고에 옮긴다)", details))
 
-    if changed_builds:
-        notices.append(("재는 도중에 빌드가 바뀌었다 (앞 빌드에서 잰 줄은 새 빌드에서 다시 잰다)", changed_builds))
+    notices += notice_builds(options.raw or [], options.app)
+
+    if other_tools:
+        notices.append((f"지금 판이 아닌 measure.js 로 잰 출력 {len(other_tools)}개 (판을 바꾼 뒤에 잰 것이면 옛 글을 계속 쓴 것이니 새로 읽혀 다시 잰다. 바꾸기 전에 잰 것이면 보고에 적는다)", other_tools))
 
     if windows:
         notices.append((f"큰 프레임 안에 든 창 {len(windows)}개가 색인에도 대조 줄에도 없다 (figma-read --list <노드> 로 색인에 더한다. 이 화면의 것이 아니면 보고에 적는다)", windows))
@@ -1244,6 +1299,7 @@ def parse_arguments():
     parser.add_argument("--old-features")
     parser.add_argument("--decisions")
     parser.add_argument("--raw", nargs="+")
+    parser.add_argument("--app", default="")
     parser.add_argument("--captures")
     parser.add_argument("--prev")
     parser.add_argument("--now")
