@@ -992,6 +992,26 @@ class CheckResultTest(unittest.TestCase):
         self.rows[0][6:8] = ["arrow", "다름"]
         self.assert_fails("결과: 불통과")
 
+    # 받아들인 줄을 「미확인」 으로 두면 아직 볼 줄과 섞인다. 근거의 글로는 가르지 않고 닫는 법만 알린다
+    def test_unseen_tells_how_to_close_accepted_rows(self):
+        hint = "사용자가 받아들인 줄이면 결정 목록에 올리고 「그대로 둠」 으로 닫는다"
+        self.assertNotIn(hint, self.check()[1])
+
+        target = find(self.rows, "이름 칸", "고치기")
+        target[6:9] = ["", "미확인", "옛 기능 2 · 볼 수 없음"]
+        self.assertNotIn(hint, self.assert_fails("볼 수 없음 0줄 · 못 잰 것 1줄"))
+
+        for reason in ("손님 계정이 없음", "손님 계정이 없음 · 사용자가 받아들임"):
+            with self.subTest(reason=reason):
+                target[8] = f"옛 기능 2 · 볼 수 없음 — {reason}"
+                output = self.assert_fails("결과: 답 대기 (볼 수 없음 1)\n")
+                self.assertEqual(output.count(hint), 1, output)
+
+        target[7:9] = ["그대로 둠", "옛 기능 2 · 볼 수 없음 — 손님 계정이 없음 · 결정 3"]
+        code, output = self.check(decisions=[*DECISIONS, ["3", "01-02", "사용자", "손님 계정으로 못 본 것은 받아들인다", "", ""]])
+        self.assertEqual(code, 0, output)
+        self.assertNotIn(hint, output)
+
     def test_unseen_does_not_hide_other_failures(self):
         find(self.rows, "이름 칸", "고치기")[6:9] = ["", "미확인", "옛 기능 2 · 볼 수 없음 — 손님 계정이 없음"]
         self.rows.remove(find(self.rows, "지우기 버튼", "누르면"))

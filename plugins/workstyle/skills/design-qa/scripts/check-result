@@ -1483,6 +1483,9 @@ def print_summary(rows, frames, features, decisions, changes, expectations, orig
     if any(groups.values()):
         print(f"남은 줄: {describe_open_rows(groups)}")
 
+    if groups[UNSEEN]:
+        print(f"{UNSEEN}: 사용자가 받아들인 줄이면 결정 목록에 올리고 「그대로 둠」 으로 닫는다 (tables.md 「볼 수 없는 줄」)")
+
     print(f"줄 {len(rows)} ({' · '.join(f'{part} {parts[part]}' for part in PARTS)}) · 프레임 {sum(frame['구분'] == '프레임' for frame in frames)} · 요소 {len(elements)}")
     print("판정: " + " · ".join(f"{name} {count}" for name, count in verdicts.most_common()))
     print(f"시안을 읽은 때: {time_range(frames or compared)}")
