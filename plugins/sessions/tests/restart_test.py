@@ -22,6 +22,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 
 # 사용자 tmux 안에서 돌려도 그 tmux 를 가리키지 않게 — tmux 안인 경우는 아래에서 가짜 값으로 따로 본다
@@ -647,8 +649,6 @@ with tempfile.TemporaryDirectory() as workDir:
     realStartWorker = restart.startWorker
     restart.startWorker = lambda planPath, logPath: startedPlans.append(planPath)
     tmuxCalls.clear()
-    # 실행 폴더 이름은 초 단위 (restart-<시각>) — 앞 --reopen 시험의 폴더와 겹치지 않게 다음 초로
-    time.sleep(1.1)
     code, output = captureOutput(restart.restartOwnBundle, ownArgs(dryRun=False))
     restart.startWorker = realStartWorker
     check("부른 세션 자리: 바로 열지 않고 일꾼에 맡김 (부른 세션이 턴을 끝내야 닫힘)",
@@ -706,6 +706,38 @@ with tempfile.TemporaryDirectory() as workDir:
     check("이름 없는 --reopen: 이미 다 떠 있는 묶음은 빼고 남은 하나를 엶",
           [code, "닫아 둔 묶음 task-P 을 다시 엽니다" in output, [line.strip().split(" · ")[0] for line in output.splitlines() if line.strip()[:1].isdigit()]],
           [0, True, ["1. task-P", "2. task-P-x"]])
+
+    # 같은 초에 부른 실행 — 시계를 고정해 실행 폴더 이름 (restart-<시각>) 이 늘 겹치게 한다
+    class FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 8, 11, 0, 0)
+
+    realClock = restart.datetime
+    restart.datetime = FrozenClock
+    parkBundle("same-1", ["same-1"])
+    parkBundle("same-2", ["same-2"])
+    codes = [captureOutput(restart.reopenBundle, name, False)[0] for name in ("same-1", "same-2")]
+    runDirs = [restart.STATE_ROOT / name for name in ("restart-20261208-110000", "restart-20261208-110000-2")]
+    check("같은 초에 다른 묶음을 다시 열어도 실행 폴더가 따로 — 묶음 기록이 저마다 옮겨짐",
+          [codes, [json.loads((runDir / "parked" / "bundle.json").read_text())["name"] for runDir in runDirs],
+           [(restart.PARKED_ROOT / name).exists() for name in ("same-1", "same-2")]],
+          [[0, 0], ["same-1", "same-2"], [False, False]])
+
+    startedPlans = []
+    restart.startWorker = lambda planPath, logPath: startedPlans.append(planPath)
+    for name in ("task-B", "task-AB"):
+        sameArgs = argparse.Namespace(only=[name], prefix=[], all=False, outdated=False, model=None, dry_run=False, timeout=10)
+        captureOutput(restart.restartPicked, sameArgs, None)
+    restart.startWorker = realStartWorker
+    check("같은 초에 재시작을 두 번 불러도 plan.json 을 덮어쓰지 않음",
+          [[target["name"] for target in json.loads(planPath.read_text())["targets"]] for planPath in startedPlans],
+          [["task-B"], ["task-AB"]])
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        madeDirs = list(pool.map(lambda _: restart.makeRunDir(), range(40)))
+    check("한꺼번에 만들어도 실행 폴더가 겹치지 않음", [len(set(madeDirs)), all(madeDir.is_dir() for madeDir in madeDirs)], [40, True])
+    restart.datetime = realClock
 
     restart.readInstalledVersion = realReadInstalledVersion
     restart.findOwnClaudePid = realFindOwnClaudePid

@@ -47,6 +47,7 @@ usage: restart.py [--model ALIAS] [--dry-run] [--timeout SEC]
 import argparse
 import ctypes
 import ctypes.util
+import itertools
 import json
 import os
 import re
@@ -305,6 +306,23 @@ def findPauseRecord(recordName):
     record = pauseRecordPath(recordName)
 
     return str(record) if record.is_file() else None
+
+
+def makeRunDir():
+    """이번 실행 폴더 (restart-<시각>) 를 새로 만든다. 같은 초에 부른 다른 실행이 먼저 만들었으면 -2 · -3 … 을 붙인다 —
+    함께 쓰면 plan.json 을 덮어쓰고, 묶음 기록을 옮기지 못한다. 있는지 미리 보지 않고 만들기가 실패하는지로 가려 사이에 틈이 없다."""
+    STATE_ROOT.mkdir(parents=True, exist_ok=True)
+    baseName = f"restart-{datetime.now():%Y%m%d-%H%M%S}"
+
+    for number in itertools.count(1):
+        runDir = STATE_ROOT / (baseName if number == 1 else f"{baseName}-{number}")
+
+        try:
+            runDir.mkdir()
+        except FileExistsError:
+            continue
+
+        return runDir
 
 
 def movePauseRecord(recordName, stateDir):
@@ -1411,8 +1429,7 @@ def reopenBundle(name, dryRun, model=None, ownPid=None, timeout=3600):
 
         return 0
 
-    stateDir = STATE_ROOT / f"restart-{datetime.now():%Y%m%d-%H%M%S}"
-    stateDir.mkdir(parents=True, exist_ok=True)
+    stateDir = makeRunDir()
     plan = {"mode": "reopen", "name": name, "bundleDir": str(bundleDir), "stateDir": str(stateDir), "note": list(note),
             "tmuxSession": tmuxValue(os.environ["TMUX_PANE"], "#{session_name}"), "timeout": timeout, "targets": targets}
     caller = next((target for target in targets if target.get("caller")), None)
@@ -1609,8 +1626,7 @@ def restartPicked(args, ownPid):
     if args.dry_run:
         return 0
 
-    stateDir = STATE_ROOT / f"restart-{datetime.now():%Y%m%d-%H%M%S}"
-    stateDir.mkdir(parents=True, exist_ok=True)
+    stateDir = makeRunDir()
     planPath = stateDir / "plan.json"
     logPath = stateDir / "log"
     savePlan(planPath, {"installedVersion": installedVersion, "timeout": args.timeout, "targets": targets})
