@@ -655,6 +655,32 @@ class FigmaReadTest(unittest.TestCase):
         self.assertEqual((code, found), (1, [("빠진 창", "노드 8:80")]), errors)
         self.assertEqual(self.find_missing(nodes, [*listed, "8:80"])[:2], (0, []))
 
+    # 다른 화면 위에 알림만 뜬 시안. 뒤에 깔린 화면을 빼도 알림은 남는다
+    def test_window_of_left_out_frame_stays(self):
+        shadows = {"effects": [shadow("000000", y=2, blur=4.0, alpha=0.1)]}
+        nodes = [*make_screen_nodes(), *card("8:80", "8:1", "b", "Toast", "지웠어요", (30, 30), **shadows), *card("8:85", "8:40", "c", "Toast", "지웠어요", (500, 500), **shadows)]
+        line = "# 대조하지 않음 — 뒤에 깔린 화면은 다른 일이다: 노드 8:1 · 주석 8:20"
+        code, found, states, _ = self.find_missing(nodes, ["8:50", line])
+
+        self.assertEqual((code, found), (1, [("빠진 카드", "노드 8:85"), ("대조하지 않음", "노드 8:1 · 주석 8:20")]))
+        self.assertIn("같은 것 1곳 더", states["노드 8:85"])
+        self.assertEqual(self.find_missing(nodes, ["8:40", line])[1], [("빠진 창", "노드 8:80"), ("대조하지 않음", "노드 8:1 · 주석 8:20")])
+        self.assertEqual(self.find_missing(nodes, ["8:50", line, "# 대조하지 않음 — 알림은 공용이다: 8:80"])[0], 0)
+
+    def test_note_of_left_out_frame_stays(self):
+        listed = ["8:40", "# 대조하지 않음 — 뒤에 깔린 화면은 다른 일이다: 노드 8:1"]
+
+        self.assertEqual(self.find_missing(make_screen_nodes(), listed)[:2], (1, [("빠진 주석", "노드 8:20"), ("대조하지 않음", "노드 8:1")]))
+        self.assertIn("주석 <노드>", self.find_missing(make_screen_nodes(), listed)[3])
+
+    def test_left_out_repeats_are_counted(self):
+        more = card("8:70", "8:40", "c", "요약 카드", "할 일 3건", (400, 400))
+        states = self.find_missing([*make_screen_nodes(), *more], ["8:20", "8:50", "# 대조하지 않음 — 다른 일이다: 8:10"])[2]
+        self.assertEqual(states["8:10"], "다른 일이다 · 다른 프레임에서 똑같아 함께 빠진 것: 요약 카드 2곳 (지난 화면 외 1)")
+
+        states = self.find_missing(make_screen_nodes(), ["8:40", "# 대조하지 않음 — 다른 일이다: 8:20"])[2]
+        self.assertEqual(states["8:20"], "다른 일이다")
+
     # 주소는 큰 프레임인데 일부만 쟀으면 통째로 본 것으로 세지 않는다
     def test_partly_measured_frame(self):
         nodes = [*make_screen_nodes(), *[entry for number in range(6) for entry in card(f"8:{100 + number * 2}", "8:2", "e", f"줄 카드 {number}", f"줄 {number}", (20, 420 + number))]]

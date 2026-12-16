@@ -736,10 +736,10 @@ class CheckResultTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertNotIn("시안 전체와 견주지 않았다", output)
 
-        code, output = self.check("--copy", copy, frames=[*FRAMES, ["# 대조하지 않음 — 다음 배포에 넣는다: 노드 12:80 · 13:1"]])
+        code, output = self.check("--copy", copy, frames=[*FRAMES, ["# 대조하지 않음 — 다음 배포에 넣는다: 노드 12:80 · 13:1 · 주석 13:2"]])
         self.assertEqual(code, 0, output)
         self.assertIn("대조하지 않기로 한 시안", output)
-        self.assertIn("다음 배포에 넣는다: 노드 12:80 · 13:1", output)
+        self.assertIn("다음 배포에 넣는다: 노드 12:80 · 13:1 · 주석 13:2", output)
 
     @unittest.skipUnless(NODE, "node 없음")
     def test_partly_measured_frame_in_other_index(self):
