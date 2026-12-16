@@ -3,7 +3,10 @@
 //
 //   figma-read <복사본> --list [<노드> …] [--at <때>]
 //       복사한 섹션의 프레임과 주석 항목을 프레임 색인 줄로 낸다 (노드 주소 · 레이어 수 · 주석 원문).
-//       노드를 주면 큰 프레임 안의 그 카드만 색인 한 줄로 내고 레이어 수도 그 아래로 센다
+//       노드를 주면 큰 프레임 안의 그 카드만 색인 한 줄로 내고 레이어 수도 그 아래로 센다.
+//       큰 프레임 안에 겹쳐 그린 모달 · 메뉴 · 툴팁은 끝에 「# 안에 든 창」 줄로 알린다 (그림자와 글이 있는 것만 찾는다)
+//   figma-read <복사본> --since <지난 복사본> [<노드> …]
+//       두 복사본에서 바뀐 프레임 · 요소 · 값 · 주석만 낸다. 프레임은 그대로이고 공용 부품만 바뀐 것도 나온다
 //   figma-read <복사본> <노드> [--frame <이름>] [--start <번호>] [--at <때>] [--every-row <목록 노드,…>] [--parts <부품 짝.tsv>]
 //       프레임이나 카드 하나의 요소를 꼭 잴 항목마다 한 줄로, 주석을 항목마다 한 줄로 낸다. 화면 값 · 판정은 빈칸이다.
 //       되풀이되는 목록은 첫 줄 · 가장 긴 줄과 건수만 낸다. 줄마다 봐야 하는 목록이면 --every-row 로 준다 (--list 에도 같이)
@@ -651,6 +654,7 @@ const BOX_TYPES = new Set(['FRAME', 'INSTANCE', 'SYMBOL', 'RECTANGLE', 'ROUNDED_
 const PRESSABLE_NAME = /button|btn|\btabs?\b|segment\w*\.?item|checkbox|radio|switch|toggle|\bselect\b|dropdown|menu ?item|\blink\b|\bchip\b|버튼|탭|링크|메뉴 항목|체크/i;
 const HOLDER_NAME = /(group|list|slot|content|contents|wrapper|container|bar|panel|row|묶음|목록)$/i;
 const TOOLTIP_NAME = /tool ?tip|툴팁/i;
+const WINDOW_NAME = /modal|dialog|popover|popup|\bmenu\b|dropdown|option ?list|tool ?tip|toast|snackbar|drawer|sheet|모달|메뉴|팝업|툴팁|알림|창$/i;
 const WEIGHTS = [
   [/thin|hairline/i, 100], [/extra ?light|ultra ?light/i, 200], [/light/i, 300], [/medium/i, 500],
   [/semi ?bold|demi ?bold/i, 600], [/extra ?bold|ultra ?bold/i, 800], [/black|heavy/i, 900], [/bold/i, 700],
@@ -1399,8 +1403,10 @@ function reportOutsideNotes(copy, ids, rows) {
   }
 }
 
+const framesOf = (copy, ids) => (ids.length ? ids.map((id) => ({ id, section: '' })) : copy.frames());
+
 function frameRows(copy, ids, options, at, problems) {
-  const frames = ids.length ? ids.map((id) => ({ id, section: '' })) : copy.frames();
+  const frames = framesOf(copy, ids);
   const read = frames.map(({ id, type, section }) => {
     const layers = copy.expand(id);
     return { id, section, layers, isOriginal: type === 'SYMBOL', notes: notesFor(copy, id, layers) };
@@ -1421,6 +1427,183 @@ function frameRows(copy, ids, options, at, problems) {
         .map((note) => ({ 구분: '주석', 프레임: `${frame} · ${note.label}`, 주소: `노드 ${note.id}`, 상태: note.text, '읽은 때': at })),
     ];
   });
+}
+
+// ---------- 큰 프레임 안에 든 창 ----------
+
+const isOverlapping = (first, second) => first.x + 1 < second.x + second.width && second.x + 1 < first.x + first.width
+  && first.y + 1 < second.y + second.height && second.y + 1 < first.y + first.height;
+
+// 그림자가 있고 글을 담은 상자 가운데, 이름이 창이거나 먼저 그린 글을 덮는 것. 프레임의 절반을 넘으면 그 프레임이 곧 창이다
+function isInnerWindow(layer, root, before) {
+  const hasShadow = visibleEffects(layer.node).some((effect) => /DROP_SHADOW/.test(effect.type));
+  const isSmall = layer.width * layer.height < (root.width * root.height) / 2;
+
+  if (!hasShadow || !isSmall || !textsIn(layer).length) {
+    return false;
+  }
+
+  return WINDOW_NAME.test(layer.component || layer.name) || before.some((other) => other.type === 'TEXT' && isOverlapping(other, layer));
+}
+
+// 창 안의 창은 바깥 창을 열면 보이므로 뺀다
+function innerWindows(layers) {
+  const windows = [];
+
+  layers.slice(1).forEach((layer, index) => {
+    const isInWindow = outerIds(layer).some((id) => windows.some((found) => found.id === id));
+
+    if (!isInWindow && isInnerWindow(layer, layers[0], layers.slice(0, index + 1))) {
+      windows.push(layer);
+    }
+  });
+
+  return windows;
+}
+
+// 부품 안쪽의 번호로는 복사본에서 찾을 수 없어 바깥 부품의 번호를 낸다. 여러 프레임에 되풀이된 같은 부품의 같은 창은 한 번만 낸다
+function windowNotices(copy, ids) {
+  const notices = new Map();
+
+  for (const { id } of framesOf(copy, ids).filter(({ type }) => type !== 'SYMBOL')) {
+    for (const layer of innerWindows(copy.expand(id))) {
+      const [outer, ...inner] = layer.id.replace(/^I/, '').split(';');
+      const title = textsIn(layer)[0].slice(0, 30);
+      const key = inner.length ? `${inner[inner.length - 1]}\n${title}` : outer;
+
+      if (!notices.has(key)) {
+        notices.set(key, `# 안에 든 창: 노드 ${outer} 「${title}」 ${sizeOf(layer)} — 프레임 「${copy.frameName(id)}」`);
+      }
+    }
+  }
+
+  return [...notices.values()];
+}
+
+// ---------- 지난 복사본과 견주기 ----------
+
+const CHANGE_COLUMNS = ['프레임', '노드', '요소', '종류', '항목', '지난 값', '새 값'];
+
+// 프레임의 요소와 주석. 목록을 줄이면 고른 줄이 달라질 수 있어 모든 줄을 낸다
+function readFrame(copy, id, options, problems) {
+  const layers = copy.expand(id);
+  const elements = listElements(copy, layers, { ...options, everyRowOf: layers.map((layer) => layer.id) });
+  const byNode = new Map();
+
+  for (const row of elementRows(elements, readMustMeasure(), copy.frameName(id), '', problems)) {
+    const element = byNode.get(row.node) || { node: row.node, name: row['요소'], kinds: new Set(), rows: new Map() };
+    byNode.set(row.node, element);
+    element.kinds.add(row['종류']);
+    element.rows.set(`${row['종류']}\n${row['항목']}`, row);
+  }
+
+  return { elements: [...byNode.values()], notes: new Map(notesFor(copy, id, layers).map((note) => [note.text, note])) };
+}
+
+// 공용 부품이 새 판으로 바뀌면 안쪽 노드의 번호가 모두 바뀐다. 번호 → 이름 → 같은 바깥 부품 안의 순서로 짝을 찾는다
+function matchElements(before, after) {
+  const pairs = new Map();
+  const taken = new Set();
+  const outerNode = (element) => element.node.replace(/^I/, '').split(';')[0];
+  const look = (element) => [...element.kinds].join();
+  const isFree = (element) => !pairs.has(element) && !taken.has(element);
+  const pair = (element, other) => {
+    pairs.set(element, other);
+    taken.add(other);
+  };
+
+  for (const keyOf of [(element) => element.node, (element) => `${element.name}\n${look(element)}`]) {
+    const waiting = new Map(after.filter(isFree).map((element) => [keyOf(element), element]));
+    before.filter(isFree).filter((element) => waiting.has(keyOf(element))).forEach((element) => pair(element, waiting.get(keyOf(element))));
+  }
+
+  const isBeside = (element) => (other) => outerNode(other) === outerNode(element) && look(other) === look(element);
+  const [oldLeft, newLeft] = [before, after].map((side) => side.filter(isFree));
+
+  for (const element of oldLeft) {
+    const [olds, others] = [oldLeft, newLeft].map((side) => side.filter(isBeside(element)));
+
+    if (olds.length === others.length) {
+      pair(element, others[olds.indexOf(element)]);
+    }
+  }
+
+  return pairs;
+}
+
+// 괄호 안의 토큰 · 글꼴 이름만 바뀐 것은 모양이 같다. 글꼴의 자간은 견준다
+function plainValue(row) {
+  const value = row['기준 값'];
+
+  if (['문구', '꼴', '갈래', '이름'].includes(row['항목'])) {
+    return value;
+  }
+
+  return `${value.replace(/ \([^()]*\)/g, '')}${value.match(/자간 -?[\d.]+/)?.[0] ?? ''}`;
+}
+
+// 한쪽에만 있는 요소는 항목마다가 아니라 한 줄로 낸다
+function changesBetween(before, after) {
+  const pairs = matchElements(before.elements, after.elements);
+  const paired = new Set(pairs.values());
+  const isUnread = (row) => row?.['근거'].includes(' · 못 풂');
+  const whole = (element, old, latest) => ({ node: element.node, 요소: element.name, 종류: [...element.kinds][0], 항목: '있고 없음', '지난 값': old, '새 값': latest });
+  const note = ({ id, label, text }, old, latest) => ({ node: id, 요소: label, 종류: '주석', 항목: '주석', '지난 값': old ? text : '없음', '새 값': latest ? text : '없음' });
+  const changes = [];
+
+  for (const [old, latest] of pairs) {
+    for (const key of new Set([...old.rows.keys(), ...latest.rows.keys()])) {
+      const rows = [old.rows.get(key), latest.rows.get(key)];
+      const [oldValue, newValue] = rows.map((row) => (row ? plainValue(row) : '없음'));
+
+      if (oldValue !== newValue && !rows.some(isUnread)) {
+        const [kind, item] = key.split('\n');
+        changes.push({ node: latest.node, 요소: latest.name, 종류: kind, 항목: item, '지난 값': rows[0]?.['기준 값'] ?? '없음', '새 값': rows[1]?.['기준 값'] ?? '없음' });
+      }
+    }
+  }
+
+  return [
+    ...changes,
+    ...before.elements.filter((element) => !pairs.has(element)).map((element) => whole(element, '있음', '없음')),
+    ...after.elements.filter((element) => !paired.has(element)).map((element) => whole(element, '없음', '있음')),
+    ...[...before.notes.values()].filter(({ text }) => !after.notes.has(text)).map((item) => note(item, true, false)),
+    ...[...after.notes.values()].filter(({ text }) => !before.notes.has(text)).map((item) => note(item, false, true)),
+  ];
+}
+
+// 공용 부품 하나가 바뀌면 그것을 쓰는 프레임마다 같은 줄이 되풀이되므로 프레임 이름을 이어 한 줄로 낸다. 노드는 첫 프레임의 것이다
+function changeRows(copy, previous, ids, options, problems) {
+  const groups = new Map();
+  const unknown = ids.find((id) => !previous.byId.has(id) && !copy.byId.has(id));
+
+  if (unknown) {
+    throw new InputError(`두 복사본 모두에 노드 ${unknown} 이 없다`);
+  }
+
+  const [oldIds, newIds] = [previous, copy].map((side) => framesOf(side, ids).map(({ id }) => id).filter((id) => side.byId.has(id)));
+
+  const add = (frame, change) => {
+    const key = [change['요소'], change['종류'], change['항목'], change['지난 값'], change['새 값']].join('\n');
+    const group = groups.get(key) || { ...change, 노드: `노드 ${change.node}`, frames: new Set() };
+    groups.set(key, group);
+    group.frames.add(frame);
+  };
+
+  for (const id of new Set([...newIds, ...oldIds])) {
+    const [isOld, isNew] = [oldIds.includes(id), newIds.includes(id)];
+    const name = (isNew ? copy : previous).frameName(id);
+
+    if (!isOld || !isNew) {
+      add(name, { node: id, 요소: name, 종류: '프레임', 항목: '있고 없음', '지난 값': isOld ? '있음' : '없음', '새 값': isNew ? '있음' : '없음' });
+      continue;
+    }
+
+    const sides = [previous, copy].map((side) => readFrame(side, id, options, problems));
+    changesBetween(...sides).forEach((change) => add(name, change));
+  }
+
+  return [...groups.values()].map((group) => ({ ...group, 프레임: [...group.frames].join(' / ') }));
 }
 
 // ---------- 화면 줄과 짝짓기 ----------
@@ -1801,7 +1984,7 @@ function dropSameSpacing(rows) {
 
 function parseArguments(argv) {
   const options = { positional: [] };
-  const named = { '--frame': 'frame', '--start': 'start', '--at': 'at', '--screen': 'screen', '--pairs': 'pairs', '--every-row': 'everyRow', '--parts': 'parts' };
+  const named = { '--frame': 'frame', '--start': 'start', '--at': 'at', '--screen': 'screen', '--pairs': 'pairs', '--every-row': 'everyRow', '--parts': 'parts', '--since': 'since' };
   const flags = { '--list': 'list', '--draft-pairs': 'draftPairs' };
 
   for (let i = 0; i < argv.length; i++) {
@@ -1817,11 +2000,11 @@ function parseArguments(argv) {
   }
 
   const [file, ...nodes] = options.positional.map((value, index) => (index ? value.replace('-', ':') : value));
-  const hasTarget = file && (options.list || nodes.length === 1);
+  const hasTarget = file && (options.list || options.since || nodes.length === 1);
   const hasHalfPair = !options.screen !== !(options.pairs || options.draftPairs);
 
   if (!hasTarget || hasHalfPair) {
-    throw new InputError('쓰는 법: figma-read <복사본> --list [노드 …] | <노드> [--frame 이름] [--start 번호] [--at 때] [--every-row 노드] [--parts 부품 짝.tsv] [--screen 화면.tsv (--draft-pairs | --pairs 짝.tsv)]');
+    throw new InputError('쓰는 법: figma-read <복사본> --list [노드 …] | --since <지난 복사본> [노드 …] | <노드> [--frame 이름] [--start 번호] [--at 때] [--every-row 노드] [--parts 부품 짝.tsv] [--screen 화면.tsv (--draft-pairs | --pairs 짝.tsv)]');
   }
 
   return { ...options, file, nodes };
@@ -1857,8 +2040,15 @@ function run(argv) {
       throw new InputError('복사본에 프레임이 없다 — 섹션이나 프레임을 골라 복사한다');
     }
 
-    console.log(toTable(FRAME_COLUMNS, rows));
+    console.log([toTable(FRAME_COLUMNS, rows), ...windowNotices(copy, options.nodes)].join('\n'));
     reportOutsideNotes(copy, options.nodes, rows);
+  } else if (options.since) {
+    const previous = new FigmaCopy(decode(fs.readFileSync(options.since, 'utf8')));
+    const rows = changeRows(copy, previous, options.nodes, elementOptions, problems);
+    const frames = new Set(rows.flatMap((row) => [...row.frames]));
+
+    console.log(toTable(CHANGE_COLUMNS, rows));
+    console.error(rows.length ? `바뀐 프레임 ${frames.size}개, 바뀐 값 ${rows.length}개: ${[...frames].join(' / ')}` : '두 복사본에서 바뀐 것이 없다');
   } else {
     const [node] = options.nodes;
     const layers = copy.expand(node);

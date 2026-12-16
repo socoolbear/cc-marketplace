@@ -371,6 +371,68 @@ class FigmaReadTest(unittest.TestCase):
         self.assertIn(f"요소 {rows[0]['레이어 수']}개", errors)
         self.assertEqual({row["프레임 · 조건"] for row in card}, {"큰 화면 · 할 일 카드"})
 
+    def inner_windows(self, nodes, *ids):
+        return [line for line in self.run_script(pack_copy(nodes), "--list", *ids)[1].splitlines() if line.startswith("#")]
+
+    # 큰 프레임 안에 겹쳐 그린 창은 프레임 목록에 나오지 않는다
+    def test_window_inside_large_frame(self):
+        shadow = [{"type": "DROP_SHADOW", "color": color("000000", 0.1), "offset": {"x": 0, "y": 2}, "radius": 4.0, "spread": 0.0}]
+        nodes = [
+            *make_list_nodes(),
+            stack("7:60", "7:1", "c", "Modal", (300, 120), (150, 150), effects=shadow),
+            text("7:61", "7:60", "a", "지울까요?", "000000"),
+            stack("7:62", "7:1", "d", "옆 카드", (200, 120), (650, 400), effects=shadow),
+            text("7:63", "7:62", "a", "겹치지 않은 카드", "000000"),
+            stack("7:64", "7:1", "e", "이름 없는 판", (200, 120), (110, 110), effects=shadow),
+            text("7:65", "7:64", "a", "글을 덮은 판", "000000"),
+        ]
+        expected = ["# 안에 든 창: 노드 7:60 「지울까요?」 300×120 — 프레임 「큰 화면」", "# 안에 든 창: 노드 7:64 「글을 덮은 판」 200×120 — 프레임 「큰 화면」"]
+
+        self.assertEqual(self.inner_windows(nodes), expected)
+        self.assertEqual(self.inner_windows(nodes, "7:1"), expected)
+        self.assertEqual(self.inner_windows(nodes, "7:60"), [])
+        self.assertEqual(self.inner_windows(make_nodes()), [])
+
+    def read_changes(self, before, after, *ids):
+        code, rows, errors = self.read_rows(after, "--since", self.write("before.html", pack_copy(before)), *ids)
+        self.assertEqual(code, 0, errors)
+
+        return [tuple(row[column] for column in ("프레임", "요소", "종류", "항목", "지난 값", "새 값")) for row in rows], errors
+
+    # 프레임은 그대로이고 공용 부품만 바뀌어도 그 부품을 쓰는 프레임이 나온다
+    def test_changed_component_between_copies(self):
+        before = [*make_nodes(), node("1:9", "1:1", "b", "FRAME", "빈 목록", (400, 200)), node("1:10", "1:9", "a", "INSTANCE", "저장 버튼", (80, 32), symbolData={"symbolID": guid("3:1")})]
+        after = [{**entry, "cornerRadius": 4.0} if entry["guid"] == guid("3:1") else entry for entry in before]
+        changes, errors = self.read_changes(before, after)
+
+        self.assertEqual(changes, [("목록 표 / 빈 목록", "저장 버튼", "상자", "모서리", "둥글게", "4")])
+        self.assertIn("바뀐 프레임 2개", errors)
+        self.assertEqual([change[0] for change in self.read_changes(before, after, "1:9")[0]], ["빈 목록"])
+        self.assertIn("바뀐 것이 없다", self.read_changes(before, before)[1])
+
+    # 부품이 새 판으로 바뀌면 안쪽 노드의 번호가 모두 바뀐다. 번호만 다른 것은 바뀐 것이 아니다
+    def test_renumbered_component_between_copies(self):
+        numbers = {"3:2": "8:2", "3:3": "8:3"}
+        before = make_nodes()
+        override = before[[entry["name"] for entry in before].index("저장 버튼")]["symbolData"]["symbolOverrides"][0]
+        after = [{**entry, "guid": guid(numbers.get(f"{entry['guid']['sessionID']}:{entry['guid']['localID']}", f"{entry['guid']['sessionID']}:{entry['guid']['localID']}"))} for entry in before]
+        button = next(entry for entry in after if entry["name"] == "저장 버튼")
+        button["symbolData"] = {**button["symbolData"], "symbolOverrides": [{**override, "guidPath": {"guids": [guid("8:3")]}}]}
+        self.assertEqual(self.read_changes(before, after)[0], [])
+
+        button["symbolData"] = {**button["symbolData"], "symbolOverrides": [{**override, "guidPath": {"guids": [guid("8:3")]}, "fillPaints": [paint("00ff00")]}]}
+        changes = self.read_changes(before, after)[0]
+        self.assertIn(("목록 표", "저장", "글자", "색", "#0000ff", "#00ff00"), changes)
+        self.assertNotIn("있고 없음", {change[3] for change in changes})
+
+    def test_changed_note_and_frame_between_copies(self):
+        after = [{**entry, "annotations": [{"label": "<p>누르면 저장한다</p>"}]} if entry["name"] == "저장 버튼" else entry for entry in make_nodes()]
+        after.append(node("1:9", "1:1", "b", "FRAME", "빈 목록", (400, 200)))
+        changes, _ = self.read_changes(make_nodes(), after)
+
+        self.assertEqual(changes, [("목록 표", "주석 1-2", "주석", "주석", NOTE_ITEMS[1], "없음"), ("빈 목록", "빈 목록", "프레임", "있고 없음", "없음", "있음")])
+        self.assertEqual(self.run_script(pack_copy(after), "--since", self.write("before.html", pack_copy(after)), "9:9")[0], 2)
+
     def test_color_mixed_with_opacity(self):
         base = {"value": {"alias": {"guid": guid("5:1")}}}
 
