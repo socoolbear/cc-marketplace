@@ -292,6 +292,32 @@ class CheckResultTest(unittest.TestCase):
                 code, output = self.check()
                 self.assertEqual((code, "두 값이 다른데 「맞음」 이다" in output), (0, False) if is_same else (1, True), output)
 
+    # 시안의 칸막이 도형을 화면이 한 변의 테두리로 그렸으면 자리까지 견준 때만 「맞음」 이다
+    def test_shape_drawn_as_edge(self):
+        side = find(self.rows, "머리 줄", "어느 변")
+        place = row("대조", "목록 표", "머리 줄", "선", "자리", "왼쪽 0 · 위 40", "왼쪽 0 · 위 40", "맞음", "노드 12:34 「머리 줄」 / `td`")
+        side[5:7] = ["가로", "아래"]
+        self.assert_fails("꼭 잴 항목이 빠졌다")
+
+        self.rows.append(place)
+        code, output = self.check()
+        self.assertEqual(code, 0, output)
+
+        for values in (["가로", "왼쪽"], ["아래", "가로"], ["가로", "네 변"]):
+            with self.subTest(values=values):
+                side[5:7] = values
+                self.assert_fails("두 값이 다른데 「맞음」")
+
+    # 시안의 글꼴 값에 덧붙인 % 줄 높이는 토큰 이름이 아니다
+    def test_percent_line_height_is_not_token(self):
+        font = find(self.rows, "확인 글자", "글꼴")
+        font[5:7] = ["14/22 500 (가나체)"] * 2
+        raw = self.write_good_raw()
+        font[5] = "14/22 500 (가나체, 줄 높이 157%)"
+        code, output = self.check("--raw", raw)
+
+        self.assertEqual(code, 0, output)
+
     def test_letter_spacing_differs_from_raw(self):
         font = find(self.rows, "확인 글자", "글꼴")
         font[5:7] = ["14/22 500 (가나체)"] * 2

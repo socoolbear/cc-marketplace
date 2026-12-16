@@ -115,6 +115,9 @@ RING = figma.shadow("aabbcc", spread=1.0)
 SOFT = figma.shadow("000000", y=4, blur=8.0, alpha=0.1)
 WHITE = {"fillPaints": [figma.paint("ffffff")]}
 STROKE = {"strokePaints": [figma.paint("112233")], "strokeWeight": 1.0}
+UNDER = {**STROKE, "borderStrokeWeightsIndependent": True, "borderBottomWeight": 1.0}
+PICTURE = {"fillPaints": [{"type": "IMAGE", "imageScaleMode": "FILL"}]}
+PICTURE_STYLE = "background-image: url(data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=); background-size: cover"
 LOOKS = {
     "그림자와 그림자": ("box-shadow: 0 0 0 1px #aabbcc", {"effects": [RING]}, {}),
     "선과 그림자": ("box-shadow: 0 0 0 1px #112233", STROKE, {}),
@@ -133,15 +136,59 @@ LOOKS = {
     "흐림만": ("backdrop-filter: blur(5px)", {"effects": [figma.backdrop_blur(10.0)]}, {}),
     "흐림이 0": ("background: #fff; backdrop-filter: blur(0px)", {"effects": [figma.backdrop_blur(10.0, visible=False)], **WHITE}, {}),
     "흐림이 다름": ("backdrop-filter: blur(10px)", {"effects": [figma.backdrop_blur(10.0)]}, {"배경 흐림": ("5", "10")}),
-    "다른 필터가 섞임": ("backdrop-filter: saturate(1.5) blur(5px)", {"effects": [figma.backdrop_blur(10.0)]}, {"배경 흐림": ("5", "saturate(1.5) + 5")}),
+    "다른 필터가 섞임": ("backdrop-filter: saturate(1.5) blur(5px)", {"effects": [figma.backdrop_blur(10.0)]}, {"배경 흐림": ("5", "saturate 1.5 + 5")}),
     "시안에만 흐림": ("background: #fff", {"effects": [figma.backdrop_blur(10.0)], **WHITE}, {"배경 흐림": ("5", "없음")}),
     "화면에만 흐림": ("background: #fff; backdrop-filter: blur(5px)", WHITE, {"배경 흐림": ("없음", "5")}),
+    "레이어 흐림": ("background: #fff; filter: blur(5px)", {"effects": [figma.layer_blur(10.0)], **WHITE}, {}),
+    "레이어 흐림이 다름": ("background: #fff; filter: blur(10px)", {"effects": [figma.layer_blur(10.0)], **WHITE}, {"레이어 흐림": ("5", "10")}),
+    "화면에만 레이어 흐림": ("background: #fff; filter: blur(5px)", WHITE, {"레이어 흐림": ("없음", "5")}),
+    "두 흐림을 바꿈": ("background: #fff; filter: blur(5px)", {"effects": [figma.backdrop_blur(10.0)], **WHITE}, {"배경 흐림": ("5", "없음"), "레이어 흐림": ("없음", "5")}),
+    "filter 의 그림자": ("background: #fff; filter: drop-shadow(0 4px 4px #0000001a)", {"effects": [SOFT], **WHITE}, {}),
+    "filter 의 그림자가 다름": ("background: #fff; filter: drop-shadow(0 4px 8px #0000001a)", {"effects": [SOFT], **WHITE}, {"그림자": ("0 4 8 0 #000000@0.1", "0 4 16 0 #000000@0.1")}),
+    "filter 의 그림자와 흐림": ("background: #fff; filter: blur(5px) drop-shadow(0 4px 4px #0000001a)", {"effects": [SOFT, figma.layer_blur(10.0)], **WHITE}, {}),
+    "다 비치는 칠": ("box-shadow: 0 4px 8px #0000001a", {"effects": [SOFT], "fillPaints": [figma.paint("445566", opacity=0.0)]}, {}),
+    "비치는 칠": ("background: #44556680", {"fillPaints": [figma.paint("445566", opacity=0.25)]}, {"배경": ("#445566@0.25", "#445566@0.5")}),
+    "다 비치는 선": ("background: #fff; border: 1px solid transparent", {**STROKE, **WHITE, "strokePaints": [figma.paint("112233", opacity=0.0)]}, {}),
+    "비치는 선": ("background: #fff", {**STROKE, **WHITE, "strokePaints": [figma.paint("112233", opacity=0.5)]}, {"선 있고 없음": ("있음", ""), "선 어느 변": ("네 변", ""), "선 굵기": ("1", ""), "선 길이": ("둘레", ""), "선 색": ("#112233@0.5", "")}),
+    "투명도": ("background: #fff; opacity: .4", {"opacity": 0.4, **WHITE}, {}),
+    "투명도가 다름": ("background: #fff; opacity: .44", {"opacity": 0.4, **WHITE}, {"투명도": ("40%", "44%")}),
+    "시안에만 투명도": ("background: #fff", {"opacity": 0.4, **WHITE}, {"투명도": ("40%", "없음")}),
+    "화면에만 투명도": ("background: #fff; opacity: .4", WHITE, {"투명도": ("없음", "40%")}),
+    "모양 없는 것의 투명도": ("opacity: .4", {"opacity": 0.4}, {}),
+    "파선": ("border: 1px dashed #112233", {"dashPattern": [4.0, 4.0], **STROKE}, {}),
+    "점선": ("border: 1px dotted #112233", {"dashPattern": [1.0, 4.0], **STROKE}, {}),
+    "파선과 점선": ("border: 1px dotted #112233", {"dashPattern": [4.0, 4.0], **STROKE}, {"선 모양": ("파선", "점선")}),
+    "시안에만 파선": ("border: 1px solid #112233", {"dashPattern": [4.0, 4.0], **STROKE}, {"선 모양": ("파선", "실선")}),
+    "화면에만 파선": ("border: 1px dashed #112233", STROKE, {"선 모양": ("실선", "파선")}),
+    "이미지의 그림자": (f"{PICTURE_STYLE}; box-shadow: 0 4px 8px #0000001a", {"effects": [SOFT], **PICTURE}, {}),
+    "시안에만 이미지의 그림자": (PICTURE_STYLE, {"effects": [SOFT], **PICTURE}, {"그림자": ("0 4 8 0 #000000@0.1", "없음")}),
+    "화면에만 이미지의 그림자": (f"{PICTURE_STYLE}; box-shadow: 0 4px 8px #0000001a", PICTURE, {"그림자": ("없음", "0 4 8 0 #000000@0.1")}),
+    "크기를 안 정한 배경 이미지": (PICTURE_STYLE.replace("cover", "auto"), PICTURE, {"채우는 방식": ("채움", "원래 크기")}),
+    "가상 요소의 선": ("background: #fff; position: relative", {**UNDER, **WHITE}, {}),
+    "가상 요소의 선이 다른 변": ("background: #fff; position: relative", {**UNDER, **WHITE}, {"선 어느 변": ("아래", "위")}),
+    "가상 요소의 짧은 선": ("background: #fff; position: relative", {**UNDER, **WHITE}, {"선 어느 변": ("아래", "가로"), "선 길이": ("100", "80")}),
+    "가상 요소의 비치는 선": ("background: #fff; position: relative", {**UNDER, **WHITE, "strokePaints": [figma.paint("112233", opacity=0.5)]}, {}),
+    "가상 요소의 두른 그림자": ("background: #fff; position: relative", {**STROKE, **WHITE}, {}),
+    "화면에만 가상 요소의 선": ("background: #fff; position: relative", WHITE, {"선 있고 없음": ("없음", "있음")}),
+    "안 보이는 가상 요소": ("background: #fff; position: relative", WHITE, {}),
+}
+# 위에서 가상 요소로 그린 것
+PSEUDO_LINE = "position: absolute; left: 0; right: 0; height: 1px; background: #112233"
+PSEUDO_STYLES = {
+    "가상 요소의 선": f"{PSEUDO_LINE}; bottom: 0",
+    "가상 요소의 선이 다른 변": f"{PSEUDO_LINE}; top: 0",
+    "가상 요소의 짧은 선": f"{PSEUDO_LINE}; bottom: 0; left: 20px",
+    "가상 요소의 비치는 선": f"{PSEUDO_LINE}; bottom: 0; opacity: .5",
+    "가상 요소의 두른 그림자": "position: absolute; inset: 0; box-shadow: 0 0 0 1px #112233",
+    "화면에만 가상 요소의 선": f"{PSEUDO_LINE}; bottom: 0",
+    "안 보이는 가상 요소": f"{PSEUDO_LINE}; bottom: 0; opacity: 0",
 }
 LOOK_BOXES = "".join(f'<div aria-label="{name}" style="{style}"></div>' for name, (style, _, _) in LOOKS.items())
 LOOKS_PAGE = f"""
 <style>
   #looks {{ position: absolute; left: 0; top: 1500px; width: 200px; background: #fff }}
-  #looks div {{ width: 100px; height: 40px; margin-bottom: 20px }}
+  #looks div {{ box-sizing: border-box; width: 100px; height: 40px; margin-bottom: 20px }}
+  {"".join(f'#looks [aria-label="{name}"]::after {{ content: ""; {style} }}' for name, style in PSEUDO_STYLES.items())}
 </style>
 <div id="looks">{LOOK_BOXES}</div>
 """
@@ -153,12 +200,42 @@ def make_look_nodes():
     return [*figma.make_nodes()[:3], figma.node("1:2", "0:1", "a", "FRAME", "모양 모음", (200, len(LOOKS) * 60), **WHITE), *boxes]
 
 
+# 시안과 화면이 다른 갈래의 레이어 · 요소로 그린 것. 이름 → (화면, 시안의 종류 · 크기 · 자리 (60px 짜리 칸 안) · 모양, 짝의 꼬리, 두 값이 다른 항목)
+LINE_FILL = {"fillPaints": [figma.paint("aabbcc")]}
+HALF_TEXT = {"textData": {"characters": "흐린 글"}, "fontSize": 16.0, "fontName": {"family": "Arial", "style": "Regular"}, "lineHeight": {"value": 1.5, "units": "RAW"}, "textAlignHorizontal": "LEFT", "fillPaints": [figma.paint("112233")]}
+PIECES = {
+    "칸막이와 아래 선": ('<div aria-label="{name}" style="height: 40px; border-bottom: 1px solid #aabbcc"></div>', ("RECTANGLE", (200, 1), (0, 39), LINE_FILL), "", {"어느 변": ("가로", "아래")}),
+    "칸막이와 오른쪽 선": ('<div aria-label="{name}" style="width: 50px; height: 40px; border-right: 1px solid #aabbcc"></div>', ("RECTANGLE", (1, 40), (49, 0), LINE_FILL), "", {"어느 변": ("세로", "오른쪽")}),
+    "자리가 다른 칸막이": ('<div aria-label="{name}" style="height: 40px; border-bottom: 1px solid #aabbcc"></div>', ("RECTANGLE", (200, 1), (0, 36), LINE_FILL), "", {"어느 변": ("가로", "아래"), "자리": (36, 39)}),
+    "칸막이와 가상 요소": ('<div aria-label="{name}" class="inset-line"></div>', ("RECTANGLE", (180, 1), (10, 34), LINE_FILL), " ::after", {}),
+    "흐린 글": ('<p style="margin: 0; font: 16px/1.5 Arial; color: #112233; opacity: .5">{name}</p>', ("TEXT", (200, 24), (0, 0), {"opacity": 0.5, **HALF_TEXT}), "", {}),
+    "또렷한 글": ('<p style="margin: 0; font: 16px/1.5 Arial; color: #112233; opacity: .5">{name}</p>', ("TEXT", (200, 24), (0, 0), {**HALF_TEXT, "textData": {"characters": "또렷한 글"}}), "", {"투명도": ("없음", "50%")}),
+    "줄 높이가 다른 글": ('<p style="margin: 0; font: 16px/22px Arial; color: #112233">{name}</p>', ("TEXT", (200, 22), (0, 0), {**HALF_TEXT, "textData": {"characters": "줄 높이가 다른 글"}}), "", {"글꼴": ("16/24 400", "16/22 400")}),
+}
+PIECES_PAGE = """
+<style>
+  #pieces {{ position: absolute; left: 300px; top: 1500px; width: 200px; background: #fff }}
+  #pieces section {{ box-sizing: border-box; height: 60px }}
+  #pieces section * {{ box-sizing: border-box }}
+  .inset-line {{ position: relative; height: 40px }}
+  .inset-line::after {{ content: ""; position: absolute; left: 10px; right: 10px; top: 34px; height: 1px; background: #aabbcc }}
+</style>
+<div id="pieces">{pieces}</div>
+""".format(pieces="".join(f"<section>{markup.format(name=name)}</section>" for name, (markup, *_) in PIECES.items()))
+
+
+def make_piece_nodes():
+    pieces = [figma.node(f"1:{10 + index}", "1:2", f"{index:03}", kind, name, size, (left, top + index * 60), **look) for index, (name, (_, (kind, size, (left, top), look), _, _)) in enumerate(PIECES.items())]
+
+    return [*figma.make_nodes()[:3], figma.node("1:2", "0:1", "a", "FRAME", "조각 모음", (200, len(PIECES) * 60), **WHITE), *pieces]
+
+
 PAGE = """<!doctype html><meta charset="utf-8"><body style="margin:0">
 <order-card><em slot="extra" style="font-size: 13px; line-height: 20px; color: #445566; font-style: normal">꽂아 넣은 글</em></order-card>
 <closed-card style="display: block; width: 50px; height: 50px"></closed-card>
 <div role="tooltip" style="position: absolute; left: 10px; top: 700px; width: 120px; padding: 4px 8px; font: 12px/18px Arial; color: #fff; background: #1a2b3c; text-align: center">도움말 글</div>
 <img alt="사진" style="display: block; width: 60px; height: 60px; border-radius: 4px; object-fit: cover" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=">
-%(drawn)s%(clipped)s%(words)s%(looks)s<pre id="out"></pre>
+%(drawn)s%(clipped)s%(words)s%(looks)s%(pieces)s<pre id="out"></pre>
 <script>
   document.querySelector('order-card').attachShadow({ mode: 'open' }).innerHTML = %(card)s;
   document.querySelector('closed-card').attachShadow({ mode: 'closed' }).innerHTML = '<p>안 보임</p>';
@@ -177,6 +254,7 @@ PAGE = """<!doctype html><meta charset="utf-8"><body style="margin:0">
     drawn: attempt(() => elements({ root: '#drawn' })),
     words: attempt(() => behavior({ root: '#words' })),
     looks: attempt(() => elements({ root: '#looks', frame: '모양 모음' })),
+    pieces: attempt(() => elements({ root: '#pieces', frame: '조각 모음' })),
     prefixed: attempt(() => {
       const original = globalThis.getComputedStyle;
       const rename = (style) => new Proxy(style, { get: (target, name) => (name === 'backdropFilter' ? undefined : target[name === 'webkitBackdropFilter' ? 'backdropFilter' : name]) });
@@ -218,7 +296,7 @@ class MeasureTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with open(os.path.join(SKILL_DIR, "scripts", "measure.js"), encoding="utf-8") as source:
-            page = PAGE % {"card": json.dumps(CARD), "drawn": DRAWN, "clipped": CLIPPED, "words": WORDS, "looks": LOOKS_PAGE, "script": source.read()}
+            page = PAGE % {"card": json.dumps(CARD), "drawn": DRAWN, "clipped": CLIPPED, "words": WORDS, "looks": LOOKS_PAGE, "pieces": PIECES_PAGE, "script": source.read()}
 
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "page.html")
@@ -353,11 +431,10 @@ class MeasureTest(unittest.TestCase):
 
         self.assert_values(rows, {("두른 그림자", "상자", "그림자"): "0 2 4 0 #000000@0.1", ("안쪽 그림자", "상자", "그림자"): "없음"})
 
-    # 시안을 읽은 줄과 화면을 잰 줄을 이어, 같은 모양은 같은 값으로 나오고 다른 것만 남는지 본다
-    @unittest.skipUnless(figma.NODE, "node 없음")
-    def test_same_look_from_design_and_screen(self):
+    def join(self, nodes, screen, pairs):
+        """시안을 읽은 줄에 화면을 잰 줄을 이은 표"""
         with tempfile.TemporaryDirectory() as folder:
-            contents = {"copy.html": figma.pack_copy(make_look_nodes()), "screen.tsv": self.output["looks"], "pairs.tsv": "".join(f"1:{index}\t{name}\n" for index, name in enumerate(LOOKS, 10))}
+            contents = {"copy.html": figma.pack_copy(nodes), "screen.tsv": screen, "pairs.tsv": "".join(f"{node}\t{name}\n" for node, name in pairs)}
             paths = {name: os.path.join(folder, name) for name in contents}
 
             for name, content in contents.items():
@@ -367,23 +444,51 @@ class MeasureTest(unittest.TestCase):
             result = subprocess.run([figma.NODE, figma.SCRIPT, paths["copy.html"], "1:2", "--screen", paths["screen.tsv"], "--pairs", paths["pairs.tsv"]], capture_output=True, text=True)
 
         self.assertEqual(result.returncode, 0, result.stderr)
+
+        return parse_table(result.stdout.rstrip("\n"))
+
+    # 시안을 읽은 줄과 화면을 잰 줄을 이어, 같은 모양은 같은 값으로 나오고 다른 것만 남는지 본다
+    @unittest.skipUnless(figma.NODE, "node 없음")
+    def test_same_look_from_design_and_screen(self):
         looks = {name: {} for name in LOOKS}
 
-        for row in parse_table(result.stdout.rstrip("\n")):
+        for row in self.join(make_look_nodes(), self.output["looks"], [(f"1:{index}", name) for index, name in enumerate(LOOKS, 10)]):
             item = f"선 {row['항목']}" if row["종류"] == "선" else row["항목"]
 
-            if row["요소"] in looks and (item in ("그림자", "배경 흐림") or row["종류"] == "선"):
-                looks[row["요소"]][item] = (re.sub(r" \(Figma 는 .*?\)", "", row["기준 값"]), row["화면 값"])
+            if row["요소"] in looks and (item in ("그림자", "배경", "배경 흐림", "레이어 흐림", "투명도", "채우는 방식") or row["종류"] == "선"):
+                self.assertNotIn(item, looks[row["요소"]], row["요소"])
+                looks[row["요소"]][item] = (re.sub(r" \(.*?\)", "", row["기준 값"]), row["화면 값"])
 
         for name, (_, _, expected) in LOOKS.items():
             with self.subTest(name=name):
-                self.assertIn("그림자", looks[name])
+                self.assertTrue({"그림자", "채우는 방식"} & looks[name].keys())
                 self.assertEqual({item: values for item, values in looks[name].items() if values[0] != values[1]}, expected)
 
         self.assertEqual(looks["겹친 것"], {
-            "그림자": ("0 4 8 0 #000000@0.1",) * 2, "배경 흐림": ("5", "5"),
+            "그림자": ("0 4 8 0 #000000@0.1",) * 2, "배경": ("없음", "없음"), "배경 흐림": ("5", "5"),
             "선 있고 없음": ("있음", "있음"), "선 어느 변": ("네 변", "네 변"), "선 굵기": ("1", "1"), "선 길이": ("둘레", "둘레"), "선 색": ("#aabbcc", "#aabbcc")})
-        self.assertEqual((looks["흐림만"], looks["흐림이 0"]), ({"그림자": ("없음", "없음"), "배경 흐림": ("5", "5")}, {"그림자": ("없음", "없음")}))
+        self.assertEqual((looks["흐림만"], looks["흐림이 0"]), (
+            {"그림자": ("없음", "없음"), "배경": ("없음", "없음"), "배경 흐림": ("5", "5")}, {"그림자": ("없음", "없음"), "배경": ("#ffffff", "#ffffff")}))
+        self.assertEqual((looks["투명도"]["투명도"], looks["파선"]["선 모양"], looks["레이어 흐림"]["레이어 흐림"]), (("40%", "40%"), ("파선", "파선"), ("5", "5")))
+
+    # 시안의 칸막이 도형을 화면이 테두리나 가상 요소로 그린 것, 투명도와 % 줄 높이를 준 글자
+    @unittest.skipUnless(figma.NODE, "node 없음")
+    def test_same_piece_from_other_kind(self):
+        pairs = [(f"1:{10 + index}", name + tail) for index, (name, (_, _, tail, _)) in enumerate(PIECES.items())]
+        differences = {name: {} for name in PIECES}
+
+        for row in self.join(make_piece_nodes(), self.output["pieces"], pairs):
+            values = [re.sub(r" \(.*?\)", "", row[column]) for column in ("기준 값", "화면 값")]
+            # 글자의 높이는 브라우저가 반 픽셀씩 맞춰 그린다
+            is_text_place = (row["종류"], row["항목"]) == ("글자", "자리")
+
+            if row["요소"] in differences and values[0] != values[1] and not is_text_place:
+                differences[row["요소"]][row["항목"]] = tuple(values)
+
+        for index, (name, (_, _, _, expected)) in enumerate(PIECES.items()):
+            with self.subTest(name=name):
+                places = {item: tuple(f"왼쪽 0 · 위 {top + index * 60}" for top in values) for item, values in expected.items() if item == "자리"}
+                self.assertEqual(differences[name], {**expected, **places})
 
     # 옛 Safari 는 -webkit- 이 붙은 이름으로만 낸다
     def test_prefixed_backdrop_filter(self):

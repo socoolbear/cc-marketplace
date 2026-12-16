@@ -62,7 +62,7 @@ SCHEMA = {
         "parameterConsumptionMap": "ModeValues", "componentPropDefs": "PropertyDefinition[]", "componentPropAssignments": "PropertyAssignment[]",
         "componentPropRefs": "PropertyReference[]", "overriddenSymbolID": "GUID", "derivedTextData": "DerivedText", "textAutoResize": "string",
         "stackPrimarySizing": "string", "stackCounterSizing": "string", "stackChildPrimaryGrow": "float", "stackChildAlignSelf": "string",
-        "stackPositioning": "string",
+        "stackPositioning": "string", "opacity": "float", "dashPattern": "float[]",
     }),
     "Message": (MESSAGE, {"nodeChanges": "NodeChange[]"}),
 }
@@ -196,6 +196,10 @@ def shadow(digits, x=0, y=0, blur=0.0, spread=0.0, alpha=1.0, **fields):
 
 def backdrop_blur(radius, **fields):
     return {"type": "BACKGROUND_BLUR", "radius": radius, **fields}
+
+
+def layer_blur(radius, **fields):
+    return {"type": "FOREGROUND_BLUR", "radius": radius, **fields}
 
 
 def text(identifier, parent, position, characters, digits, **fields):
@@ -355,7 +359,7 @@ class FigmaReadTest(unittest.TestCase):
         code, rows, errors = self.read_rows(nodes, "1:2")
         items = {f"선 {row['항목']}" if row["종류"] == "선" else row["항목"]: row["기준 값"] for row in rows}
 
-        return code, {name: value for name, value in items.items() if name in ("그림자", "배경 흐림") or name.startswith("선 ")}, errors
+        return code, {name: value for name, value in items.items() if name in ("그림자", "배경 흐림", "레이어 흐림", "투명도") or name.startswith("선 ")}, errors
 
     def line(self, side, width, length, digits):
         return {"선 있고 없음": "있음", "선 어느 변": side, "선 굵기": width, "선 길이": length, "선 색": digits}
@@ -376,7 +380,7 @@ class FigmaReadTest(unittest.TestCase):
             "둘을 두른 것": ({"effects": [ring, shadow("445566", spread=2.0)]}, {"그림자": "0 0 0 2 #445566", **ring_line}),
             "선이 있는 것": ({"effects": [ring], **stroke}, {"그림자": "0 0 0 1 #aabbcc", **self.line("네 변", "1", "둘레", "#112233")}),
             "숨긴 것": ({"effects": [{**ring, "visible": False}], "fillPaints": [paint("ffffff")]}, {"그림자": "없음"}),
-            "다 비치는 것": ({"effects": [shadow("aabbcc", spread=1.0, alpha=0.0)]}, {"그림자": "없음"}),
+            "다 비치는 것": ({"effects": [shadow("aabbcc", spread=1.0, alpha=0.0)], "fillPaints": [paint("ffffff")]}, {"그림자": "없음"}),
         }
 
         for name, (look, expected) in cases.items():
@@ -391,25 +395,78 @@ class FigmaReadTest(unittest.TestCase):
         self.assertEqual((code, items["선 색"], items["그림자"]), (1, "", "없음"))
         self.assertIn("선 색 — 변수나 스타일을 풀지 못했다", errors)
 
-    def test_backdrop_blur(self):
+    def test_blur(self):
         for name, effects, expected in (
             ("절반", [backdrop_blur(10.0)], {"그림자": "없음", "배경 흐림": "5 (Figma 는 10)"}),
             ("변수가 앞섬", [backdrop_blur(10.0, radiusVar=alias("5:3"))], {"그림자": "없음", "배경 흐림": "6 (Figma 는 12)"}),
             ("숨김", [backdrop_blur(10.0, visible=False), shadow("000000", y=2, blur=4.0)], {"그림자": "0 2 4 0 #000000"}),
             ("0", [backdrop_blur(0.0)], {"그림자": "없음"}),
-            ("레이어 흐림", [{"type": "FOREGROUND_BLUR", "radius": 4.0}], {"그림자": "FOREGROUND_BLUR"}),
+            ("레이어 흐림", [layer_blur(10.0)], {"그림자": "없음", "레이어 흐림": "5 (Figma 는 10)"}),
         ):
             with self.subTest(name=name):
                 code, items, errors = self.read_looks(effects=effects)
                 self.assertEqual((code, items), (0, expected), errors)
 
     # 자리마다 세기가 다른 흐림과 못 푼 변수는 같다고도 다르다고도 하지 않는다
-    def test_unknown_backdrop_blur_is_unresolved(self):
-        for fields in ({"blurOpType": "PROGRESSIVE"}, {"radiusVar": alias("9:9")}):
-            with self.subTest(fields=fields):
-                code, items, errors = self.read_looks(effects=[backdrop_blur(10.0, **fields)])
-                self.assertEqual((code, items), (1, {"그림자": "없음", "배경 흐림": ""}))
-                self.assertIn("배경 흐림 — 변수나 스타일을 풀지 못했다", errors)
+    def test_unknown_blur_is_unresolved(self):
+        for item, blur in (("배경 흐림", backdrop_blur), ("레이어 흐림", layer_blur)):
+            for fields in ({"blurOpType": "PROGRESSIVE"}, {"radiusVar": alias("9:9")}):
+                with self.subTest(item=item, fields=fields):
+                    code, items, errors = self.read_looks(effects=[blur(10.0, **fields)])
+                    self.assertEqual((code, items), (1, {"그림자": "없음", item: ""}))
+                    self.assertIn(f"{item} — 변수나 스타일을 풀지 못했다", errors)
+
+    # 다 비치는 칠 · 선은 없는 것이다. 변수로 푼 색이면 변수의 투명도를 본다
+    def test_clear_paint_is_absent(self):
+        clear = variable("5:4", "비침", {"colorValue": color("445566", 0.0)})
+        stroke = {"strokePaints": [paint("112233", "5:4")], "strokeWeight": 1.0}
+
+        for name, look, expected in (
+            ("칠", {"fillPaints": [paint("112233", opacity=0.0)]}, []),
+            ("칠의 변수", {"fillPaints": [paint("112233", "5:4")]}, []),
+            ("선의 변수", {"fillPaints": [paint("ffffff")], **stroke}, ["상자"]),
+            ("비치는 칠", {"fillPaints": [paint("112233", opacity=0.5)]}, ["상자"]),
+            ("못 푼 변수", {"fillPaints": [paint("112233", "9:9", opacity=0.0)]}, ["상자"]),
+        ):
+            with self.subTest(name=name):
+                _, rows, _ = self.read_rows([*make_nodes()[:6], clear, node("1:2", "0:1", "a", "FRAME", "판", (100, 40), **look)], "1:2")
+                self.assertEqual(sorted({row["종류"] for row in rows if row["종류"]}), expected)
+
+    # 투명도는 준 요소에서만, 종류가 여럿이어도 한 줄로 낸다. 다 비치는 레이어는 안에 든 것까지 없다
+    def test_opacity_row_once(self):
+        def read(**fields):
+            nodes = [{**entry, **fields} if entry["guid"] == guid("1:6") else entry for entry in make_nodes()]
+            code, rows, errors = self.read_rows(nodes, "1:2")
+            return code, [(row["요소"], row["종류"], row["기준 값"]) for row in rows if row["항목"] == "투명도"], {row["요소"] for row in rows}, errors
+
+        self.assertEqual(read()[:2], (0, []))
+        self.assertEqual(read(opacity=0.3)[:2], (0, [("저장 버튼", "누르는 것", "30%")]))
+        self.assertFalse({"저장 버튼", "아이콘 자리", "저장"} & read(opacity=0.0)[2])
+
+        code, rows, _, errors = read(opacity=0.3, parameterConsumptionMap={"entries": [{"variableField": "OPACITY", "variableData": alias("5:3")}]})
+        self.assertEqual((code, rows), (1, [("저장 버튼", "누르는 것", "")]))
+        self.assertIn("투명도 — 변수나 스타일을 풀지 못했다", errors)
+
+    # 안쪽 도형의 투명도는 아이콘의 색에 들어간다 (화면도 도형의 opacity 를 색에 먹인다)
+    def test_icon_shape_opacity(self):
+        nodes = [{**entry, "opacity": 0.5} if entry["guid"] == guid("3:5") else entry for entry in make_nodes()]
+
+        self.assertEqual(self.value(self.read_rows(nodes, "1:2")[1], "아이콘 자리", "아이콘", "색"), "#445566@0.5")
+
+    # 글자 크기의 % 는 곱해서, 글꼴이 정한 높이의 % 는 Figma 가 그린 줄에서 px 를 얻는다
+    def test_percent_line_height(self):
+        drawn = {"derivedTextData": {"baselines": [{"width": 50.0, "lineY": 0.0, "lineHeight": 20.4}]}}
+
+        for name, fields, expected in (
+            ("글자 크기의 %", {"lineHeight": {"value": 1.5, "units": "RAW"}}, "14/21 500 (Sample Sans, 줄 높이 150%)"),
+            ("자동", {"lineHeight": {"value": 100.0, "units": "PERCENT"}, **drawn}, "14/자동 500 (Sample Sans)"),
+            ("글꼴 높이의 %", {"lineHeight": {"value": 120.0, "units": "PERCENT"}, **drawn}, "14/20.4 500 (Sample Sans, 줄 높이 120%)"),
+            ("그린 줄을 모름", {"lineHeight": {"value": 120.0, "units": "PERCENT"}}, ""),
+        ):
+            with self.subTest(name=name):
+                nodes = [{**entry, **fields} if entry["guid"] == guid("1:3") else entry for entry in make_nodes()]
+                code, rows, _ = self.read_rows(nodes, "1:2")
+                self.assertEqual((code, self.value(rows, "할 일 목록", "글자", "글꼴")), (0 if expected else 1, expected))
 
     def test_note_rows_keep_original_words(self):
         _, rows, errors = self.read_rows(make_nodes(), "1:2")
@@ -735,12 +792,26 @@ class FigmaReadTest(unittest.TestCase):
             box("두른 판", "em", 80),
             ("두른 판", "선", "em", {"있고 없음": "있음", "색": "#dddddd"}),
             box("감싸개", "div", 120),
+            box("흐린 감싸개", "q", 300, 투명도="50%"),
         ])
         _, rows, errors = self.read_rows(make_nodes(), "1:2", "--screen", screen, "--pairs", self.write("pairs.tsv", "1:6\t짝\n"))
 
         self.assertEqual([(row["요소"], row["종류"], row["항목"], row["화면 값"]) for row in rows if row["기준 값"] == "없음" and row["항목"] == "있고 없음"],
-                         [(name, "상자", "있고 없음", "있음") for name in ("빈 사진", "그림자 판", "두른 판")])
+                         [(name, "상자", "있고 없음", "있음") for name in ("빈 사진", "그림자 판", "두른 판", "흐린 감싸개")])
         self.assertIn("상자 1개: 「짝의 바탕」", errors)
+
+    # 가상 요소의 선은 그 요소의 선이고, 요소에 선이 따로 있으면 잇지 않고 알린다
+    def test_pseudo_line_belongs_to_element(self):
+        def join(*lines):
+            screen = self.write_screen([("머리", "상자", "div", {"그림자": "없음", "자리": "왼쪽 16 · 가운데 200 · 오른쪽 384 · 위 50"}),
+                                        *[(name, "선", path, {"있고 없음": "있음", "어느 변": "아래", "굵기": width}) for name, path, width in lines]])
+            _, rows, errors = self.read_rows(make_nodes(), "1:2", "--screen", screen, "--pairs", self.write("pairs.tsv", "1:5\t머리\n"))
+            row = next(row for row in rows if (row["요소"], row["항목"]) == ("머리 줄", "굵기"))
+            return row["화면 값"], "`div::after`" in row["근거"], "잇지 않은 가상 요소의 선" in errors
+
+        own, after = ("머리", "div", "1"), ("머리 ::after", "div::after", "2")
+        self.assertEqual(join(after), ("2", True, False))
+        self.assertEqual(join(own, after), ("1", False, True))
 
     # 여백을 다른 상자에 주었어도 안의 자리가 같으면 같은 모양이고, 자리가 다르면 그 줄이 남는다
     def test_spacing_on_other_box(self):

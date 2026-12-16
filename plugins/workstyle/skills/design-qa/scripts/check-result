@@ -77,6 +77,7 @@ SAMPLE = re.compile(r"\(예 (.+)\)\s*$")
 HEX = re.compile(r"#([0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3})(?![0-9a-f])(?:@([\d.]+)|\s+([\d.]+)%)?", re.IGNORECASE)
 NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 TIME = re.compile(r"(?:(\d{4})-)?(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})")
+EDGES_OF_SHAPE = {"가로": ("위", "아래"), "세로": ("왼쪽", "오른쪽")}
 SKIPPED_DIRS = {".git", "node_modules", "dist", "build", "coverage", "__tests__", "__mocks__", ".next", "target"}
 SKIPPED_FILE = re.compile(r"\.(?:test|spec|stories|mock)\.|\.(?:png|jpe?g|gif|webp|ico|woff2?|ttf|zip|pdf|lock|map)$", re.IGNORECASE)
 MIN_SAMPLE_LENGTH = 3
@@ -420,6 +421,7 @@ def check_old_features(rows, features, is_small, report):
 def check_items(rows, must_measure, report):
     measured = defaultdict(set)
     absent = set()
+    on_edge = set()
 
     for row in rows:
         if row["부분"] not in ("대조", "결정"):
@@ -431,6 +433,9 @@ def check_items(rows, must_measure, report):
         if row["항목"] == "있고 없음" and "없음" in (row["기준 값"], row["화면 값"]):
             absent.add(element)
 
+        if is_shape_on_edge(row):
+            on_edge.add(element)
+
     compared = {(row["프레임 · 조건"], row["요소"], row["종류"]) for row in rows if row["부분"] == "대조"}
 
     for frame, name, kind in sorted(compared):
@@ -441,7 +446,8 @@ def check_items(rows, must_measure, report):
         if (frame, name, kind) in absent:
             continue
 
-        missing = [" 또는 ".join(names) for names in must_measure[kind] if not measured[(frame, name, kind)] & set(names)]
+        needed = must_measure[kind] + ([["자리"]] if (frame, name, kind) in on_edge else [])
+        missing = [" 또는 ".join(names) for names in needed if not measured[(frame, name, kind)] & set(names)]
 
         if missing:
             report.fail("안 잰 항목", "그 종류의 꼭 잴 항목이 빠졌다", detail=f"{frame} · 「{name}」 {kind}: {' · '.join(missing)}")
@@ -478,6 +484,11 @@ def is_capture_only(row):
     return row["부분"] == "대조" and is_drawn and re.search(r"캡처|스크린샷", row["근거"]) and "확대" not in row["근거"]
 
 
+def is_shape_on_edge(row):
+    """시안의 칸막이 도형을 화면이 한 변의 테두리로 그렸는가. 같은 자리인지는 자리 줄이 따로 견준다"""
+    return row["항목"] == "어느 변" and row["화면 값"] in EDGES_OF_SHAPE.get(row["기준 값"], ())
+
+
 def check_match(row, report):
     # 주석은 원문과 화면에서 본 것을 적으므로 글이 같을 수 없다
     if row["종류"] == "주석":
@@ -489,13 +500,13 @@ def check_match(row, report):
 
         return
 
-    if not is_same(row["항목"], row["기준 값"], row["화면 값"]):
+    if not is_same(row["항목"], row["기준 값"], row["화면 값"]) and not is_shape_on_edge(row):
         report.fail("값과 근거", f"두 값이 다른데 「{row['판정']}」 이다", row, f"{row['기준 값']} → {row['화면 값']}")
 
 
 def names_in(value):
-    """괄호 안의 이름들. 글꼴은 (스타일 이름, 글꼴 이름, 자간)"""
-    return [name.strip() for group in re.findall(r"\(([^()]*)\)", value) for name in group.split(",") if not name.strip().startswith("자간")]
+    """괄호 안의 이름들. 글꼴은 (스타일 이름, 글꼴 이름, 줄 높이, 자간)"""
+    return [name.strip() for group in re.findall(r"\(([^()]*)\)", value) for name in group.split(",") if not name.strip().startswith(("자간", "줄 높이"))]
 
 
 def has_design_name(row):

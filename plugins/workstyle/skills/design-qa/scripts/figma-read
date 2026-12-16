@@ -395,7 +395,12 @@ class FigmaCopy {
     return base?.color && opacity?.number != null ? { ...base.color, a: opacity.number / 100 } : null;
   }
 
-  // 글자 스타일과 숫자 변수를 푼다. 못 푼 항목 이름은 unresolved 에 모은다 (복사본에 저장된 값은 낡았을 수 있어 쓰지 않는다)
+  // 다 비쳐 안 보이는 칠 · 선 · 그림자. 못 푼 색은 보이는 것으로 둔다
+  isClear(paint) {
+    return (paint.opacity === 0 && !paint.colorVar) || /^#\w+@0(?: |$)/.test(this.color(paint));
+  }
+
+  // 안 보이는 칠을 빼고 글자 스타일과 숫자 변수를 푼다. 못 푼 항목 이름은 unresolved 에 모은다 (복사본에 저장된 값은 낡았을 수 있어 쓰지 않는다)
   settle(node) {
     const result = { ...node, unresolved: [] };
     const reference = node.styleIdForText;
@@ -411,9 +416,17 @@ class FigmaCopy {
       result.unresolved.push('글꼴');
     }
 
+    for (const key of ['fillPaints', 'strokePaints', 'effects']) {
+      result[key] = result[key]?.filter((paint) => !this.isClear(paint));
+    }
+
     for (const entry of node.parameterConsumptionMap?.entries || []) {
       const field = NUMBER_FIELDS[entry.variableField];
       const alias = entry.variableData?.value?.alias;
+
+      if (entry.variableField === 'OPACITY' && alias) {
+        result.unresolved.push('투명도');
+      }
 
       if (!field || !alias) {
         continue;
@@ -615,7 +628,7 @@ class FigmaCopy {
 
   // ---------- 값 읽기 ----------
 
-  color(paint) {
+  color(paint, opacity = 1) {
     const resolved = paint.colorVar?.value?.alias && this.resolveVariable(paint.colorVar.value.alias);
 
     if (paint.colorVar && !resolved?.color) {
@@ -629,15 +642,15 @@ class FigmaCopy {
     }
 
     const hex = [color.r, color.g, color.b].map((channel) => Math.round(channel * 255).toString(16).padStart(2, '0')).join('');
-    const alpha = (color.a ?? 1) * (resolved ? 1 : paint.opacity ?? 1);
+    const alpha = (color.a ?? 1) * (resolved ? 1 : paint.opacity ?? 1) * opacity;
     const name = resolved?.name ? ` (${resolved.name.replace(/[()]/g, '')})` : '';
 
     return `#${hex}${alpha < 1 ? `@${Number(alpha.toFixed(2))}` : ''}${name}`;
   }
 
   // 못 푼 색이 하나라도 있으면 null
-  paints(paints) {
-    const colors = visiblePaints(paints).filter((paint) => paint.type !== 'IMAGE').map((paint) => this.color(paint));
+  paints(paints, opacity) {
+    const colors = visiblePaints(paints).filter((paint) => paint.type !== 'IMAGE').map((paint) => this.color(paint, opacity));
 
     return colors.includes(null) ? null : colors.join(' + ');
   }
@@ -704,12 +717,35 @@ function isDrawing(layer, descendants) {
 }
 
 function isLine(layer, descendants) {
-  return layer.type === 'LINE'
-    || (BOX_TYPES.has(layer.type) && !descendants.length && hasLook(layer.node) && Math.min(layer.width, layer.height) <= LINE_MAX);
+  const isThin = BOX_TYPES.has(layer.type) && !descendants.length && Math.min(layer.width, layer.height) <= LINE_MAX;
+
+  return hasLook(layer.node) && (layer.type === 'LINE' || isThin);
 }
 
 function fontWeight(style = '') {
   return WEIGHTS.find(([pattern]) => pattern.test(style))?.[1] ?? 400;
+}
+
+// 줄 높이의 px 와, % 로 적은 것이면 그 %. RAW 는 글자 크기의 배수다. PERCENT 는 글꼴이 정한 줄 높이의 % 라 100 이 자동이고,
+// 나머지는 글자 크기로 셈할 수 없어 Figma 가 그린 줄의 높이를 읽는다 (REST API 의 FONT_SIZE_% 와 INTRINSIC_%)
+function lineHeightOf(node) {
+  const { value, units } = node.lineHeight || {};
+
+  if (units === 'PIXELS') {
+    return { value: round(value) };
+  }
+
+  if (units === 'RAW') {
+    return { value: round(value * node.fontSize), percent: value * 100 };
+  }
+
+  if (units !== 'PERCENT' || value === 100) {
+    return { value: '자동' };
+  }
+
+  const drawn = node.derivedTextData?.baselines?.[0]?.lineHeight;
+
+  return { value: drawn ? round(drawn) : null, percent: value };
 }
 
 function fontValue(node) {
@@ -718,19 +754,14 @@ function fontValue(node) {
   }
 
   const size = round(node.fontSize);
-  const { value, units } = node.lineHeight || {};
-  let lineHeight = '자동';
+  const { value: lineHeight, percent } = lineHeightOf(node);
 
-  if (units === 'PIXELS') {
-    lineHeight = round(value);
-  } else if (units === 'RAW') {
-    lineHeight = round(value * node.fontSize);
-  } else if (units === 'PERCENT' && value !== 100) {
-    lineHeight = `${round(value)}%`;
+  if (lineHeight === null) {
+    return null;
   }
 
   const spacing = node.letterSpacing?.units === 'PERCENT' ? (node.letterSpacing.value * node.fontSize) / 100 : node.letterSpacing?.value || 0;
-  const notes = [node.textStyleName, node.fontName?.family, spacing && `자간 ${Number(spacing.toFixed(2))}`].filter(Boolean).map((note) => String(note).replace(/[()]/g, ''));
+  const notes = [node.textStyleName, node.fontName?.family, percent && `줄 높이 ${round(percent)}%`, spacing && `자간 ${Number(spacing.toFixed(2))}`].filter(Boolean).map((note) => String(note).replace(/[()]/g, ''));
 
   return `${size}/${lineHeight} ${fontWeight(node.fontName?.style)}${notes.length ? ` (${notes.join(', ')})` : ''}`;
 }
@@ -754,7 +785,7 @@ function radiusValue(layer) {
   return new Set(corners).size === 1 ? String(corners[0]) : corners.join('/');
 }
 
-// 다 비치는 그림자는 뺀다. 못 푼 색은 null
+// 못 푼 색은 null
 function shadowsOf(copy, node) {
   return visibleEffects(node).filter((effect) => /SHADOW/.test(effect.type)).map((effect) => ({
     x: effect.offset?.x || 0,
@@ -763,7 +794,7 @@ function shadowsOf(copy, node) {
     spread: effect.spread || 0,
     color: copy.color({ color: effect.color, colorVar: effect.colorVar }),
     isInset: effect.type === 'INNER_SHADOW',
-  })).filter(({ color }) => !/^#\w+@0(?: |$)/.test(color));
+  }));
 }
 
 // 흐림 없이 테두리만 그리는 그림자 — 네 변을 두른 것과 안쪽의 한 변. measure.js 의 isLineShadow 와 같은 규칙이다
@@ -793,22 +824,23 @@ function edgesOf(copy, node) {
 
 const isDrawnEdge = ({ width }) => width > 0;
 
-// 선으로 낸 그림자와 배경 흐림은 뺀다. 그림자가 아닌 효과는 종류 이름만 낸다
+// 선으로 낸 그림자와 흐림은 뺀다. 그림자가 아닌 효과는 종류 이름만 낸다
 function shadowValue(copy, node) {
   const shadows = shadowsOf(copy, node);
   const lines = lineShadowsOf(node, shadows);
   const values = shadows
     .filter((shadow) => !lines.includes(shadow))
     .map(({ x, y, blur, spread, color, isInset }) => color && `${isInset ? '안쪽 ' : ''}${[x, y, blur, spread].map(round).join(' ')} ${color}`);
-  const others = visibleEffects(node).map(({ type }) => type).filter((type) => !/SHADOW|BACKGROUND_BLUR/.test(type));
+  const others = visibleEffects(node).map(({ type }) => type).filter((type) => !/SHADOW|_BLUR/.test(type));
 
   return values.includes(null) ? null : [...values, ...others].sort().join(' | ') || '없음';
 }
 
-// CSS 의 blur() 로 바꾼 값. Figma 의 흐림은 CSS 의 두 배다 (Figma 지원의 답: 30 이 CSS 15px — forum.figma.com 「Background blur is different in Dev Mode」).
+// CSS 의 blur() 로 바꾼 값. Figma 의 흐림은 CSS 의 두 배다. 배경 흐림은 Dev Mode 가 변수 값을 2 로 나눈 CSS 를 내고
+// (Figma 지원의 답도 30 이 CSS 15px — forum.figma.com 「Background blur is different in Dev Mode」), 레이어 흐림은 그린 결과의 세기가 배경 흐림과 같다.
 // 자리마다 세기가 다른 흐림 (PROGRESSIVE) 은 값 하나로 적을 수 없어 못 푼 값으로 낸다
-function backdropBlurValue(copy, node) {
-  const radii = visibleEffects(node).filter(({ type }) => type === 'BACKGROUND_BLUR').map((effect) => {
+function blurValue(copy, node, blurType) {
+  const radii = visibleEffects(node).filter(({ type }) => type === blurType).map((effect) => {
     const alias = effect.radiusVar?.value?.alias;
     const radius = alias ? copy.resolveVariable(alias)?.number : effect.radius || 0;
 
@@ -820,6 +852,25 @@ function backdropBlurValue(copy, node) {
   }
 
   return radii.map((radius) => `${round(radius / 2)} (Figma 는 ${round(radius)})`).join(' + ') || undefined;
+}
+
+// 레이어에 준 투명도. 없으면 undefined
+function opacityValue(node) {
+  if (node.unresolved.includes('투명도')) {
+    return null;
+  }
+
+  const percent = round((node.opacity ?? 1) * 100);
+
+  return percent === 100 ? undefined : `${percent}%`;
+}
+
+// 투명도와 레이어 흐림은 안에 든 것에도 먹지만 준 레이어에서만, 그 요소의 첫 종류에 한 줄로 낸다
+function addWholeEffects(copy, layer, kinds) {
+  const effects = { 투명도: opacityValue(layer.node), '레이어 흐림': blurValue(copy, layer.node, 'FOREGROUND_BLUR') };
+  const none = { 투명도: undefined, '레이어 흐림': undefined };
+
+  return kinds.map(([kind, values], index) => [kind, { ...values, ...(index ? none : effects) }]);
 }
 
 // 보이는 자식이 하나뿐이면 벌어진 자리가 없다. 속성 패널은 이때도 설정값을 보이므로 「없음」 이라 적지 않고 줄을 내지 않는다
@@ -864,8 +915,8 @@ function boxValues(copy, layer, childCount) {
     크기: exactSize(layer),
     모서리: radiusValue(layer),
     그림자: shadowValue(copy, node),
-    '배경 흐림': backdropBlurValue(copy, node),
-    배경: backgroundValue(copy, node),
+    '배경 흐림': blurValue(copy, node, 'BACKGROUND_BLUR'),
+    배경: fillValue(copy, node),
     '안쪽 여백': paddingValue(node),
     '사이 간격': gapValue(node, childCount),
     정렬: alignmentValue(node, childCount),
@@ -873,10 +924,23 @@ function boxValues(copy, layer, childCount) {
   };
 }
 
-function backgroundValue(copy, node) {
-  const background = copy.paints(node.fillPaints);
+function fillValue(copy, node) {
+  const fill = copy.paints(node.fillPaints);
 
-  return background === '' ? '없음' : background;
+  return fill === '' ? '없음' : fill;
+}
+
+// 실선이면 undefined. 이은 조각이 선의 굵기보다 길지 않으면 점으로 보인다
+function dashValue(node) {
+  const dashes = hasStroke(node) ? node.dashPattern || [] : [];
+
+  if (!dashes.some((length) => length > 0)) {
+    return undefined;
+  }
+
+  const shape = dashes[0] <= Math.max(...strokeWeights(node)) ? '점선' : '파선';
+
+  return `${shape} (${dashes.map(round).join(', ')})`;
 }
 
 function strokeValues(copy, layer) {
@@ -891,6 +955,7 @@ function strokeValues(copy, layer) {
       굵기: String(round(Math.min(layer.width, layer.height) || node.strokeWeight)),
       길이: isWide ? withStored(layer.exactWidth, layer.width) : String(round(layer.height)),
       색: copy.paints(visiblePaints(node.fillPaints).length ? node.fillPaints : node.strokePaints),
+      모양: dashValue(node),
       자리: placeValue(layer),
     };
   }
@@ -907,6 +972,7 @@ function strokeValues(copy, layer) {
     굵기: used.length === 1 ? String(round(used[0])) : weights.map(round).join('/'),
     길이: sides.length === 4 ? '둘레' : String(round(/위|아래/.test(sides[0]) ? layer.width : layer.height)),
     색: colors.includes(null) ? null : colors.join(' + '),
+    모양: dashValue(node),
     자리: undefined,
   };
 }
@@ -928,7 +994,13 @@ function iconValues(copy, layer, descendants) {
     }
   }
 
-  const colors = shapes.flatMap(({ node }) => [copy.paints(node.fillPaints), hasStroke(node) ? copy.paints(node.strokePaints) : '']);
+  const colors = shapes.flatMap((shape) => {
+    const { node } = shape;
+    // 아이콘 자신의 투명도는 따로 한 줄로 낸다
+    const opacity = shape === layer ? 1 : node.opacity;
+
+    return [copy.paints(node.fillPaints, opacity), hasStroke(node) ? copy.paints(node.strokePaints, opacity) : ''];
+  });
 
   return {
     이름: oneLine((layer.component || layer.name).replace(EMOJI, '')),
@@ -945,7 +1017,7 @@ function textValues(copy, layer) {
     갈래: textOf(layer),
     문구: textOf(layer),
     글꼴: fontValue(layer.node),
-    색: copy.paints(layer.node.fillPaints),
+    색: fillValue(copy, layer.node),
     자리: placeValue(layer),
     정렬: isFitted(layer) ? undefined : TEXT_ALIGNMENTS[layer.node.textAlignHorizontal] || '왼쪽',
     '줄 수': lineCount > 1 ? String(lineCount) : undefined,
@@ -956,12 +1028,22 @@ function pressableValues(copy, layer, firstText, partNames) {
   const part = oneLine(layer.component || layer.name);
 
   return {
-    배경: backgroundValue(copy, layer.node),
-    글자색: firstText ? copy.paints(firstText.node.fillPaints) : '글자 없음',
+    배경: fillValue(copy, layer.node),
+    글자색: firstText ? fillValue(copy, firstText.node) : '글자 없음',
     자리: placeValue(layer),
-    크기: hasLook(layer.node) ? undefined : exactSize(layer),
+    크기: isBox(layer.node) ? undefined : exactSize(layer),
     부품: partNames.has(part) ? `${partNames.get(part)} (${part})` : undefined,
   };
+}
+
+// 배경 · 선 · 그림자 · 흐림이 있거나 안에 든 것을 통째로 비치게 하는 것
+const isBox = (node) => hasLook(node) || opacityValue(node) !== undefined;
+
+function imageValues(copy, layer, fit) {
+  const { node } = layer;
+  const shadow = shadowValue(copy, node);
+
+  return { '있고 없음': '있음', 크기: sizeOf(layer), 모서리: fit ? radiusValue(layer) : '0', 자리: placeValue(layer), '채우는 방식': fit, 그림자: shadow === '없음' ? undefined : shadow };
 }
 
 // 누르는 부품을 담은 묶음 (버튼 묶음 · 탭 전체) 은 누르는 것이 아니다
@@ -986,7 +1068,7 @@ function isColumn(layer) {
 }
 
 // 요소 하나가 여러 종류일 수 있다 (버튼은 누르는 것 · 상자 · 선). [종류, 항목 값] 목록을 낸다.
-// 배경 · 선 · 그림자 · 배경 흐림이 없는 감싸개는 내지 않는다 — 안에 그려지는 것의 자리로 본다
+// 모양이 없는 감싸개는 내지 않는다 — 안에 그려지는 것의 자리로 본다
 function describe(copy, layer, descendants, partNames) {
   const { node } = layer;
 
@@ -1001,7 +1083,7 @@ function describe(copy, layer, descendants, partNames) {
   if (isDrawing(layer, descendants)) {
     return Math.max(layer.width, layer.height) <= ICON_MAX
       ? [['아이콘', iconValues(copy, layer, descendants)]]
-      : [['이미지', { '있고 없음': '있음', 크기: sizeOf(layer), 모서리: '0', 자리: placeValue(layer), '채우는 방식': undefined }]];
+      : [['이미지', imageValues(copy, layer)]];
   }
 
   const firstText = descendants.find((inner) => inner.type === 'TEXT');
@@ -1016,8 +1098,8 @@ function describe(copy, layer, descendants, partNames) {
   }
 
   if (image) {
-    kinds.push(['이미지', { '있고 없음': '있음', 크기: sizeOf(layer), 모서리: radiusValue(layer), 자리: placeValue(layer), '채우는 방식': IMAGE_MODES[image.imageScaleMode] || '채움' }]);
-  } else if (BOX_TYPES.has(layer.type) && hasLook(node)) {
+    kinds.push(['이미지', imageValues(copy, layer, IMAGE_MODES[image.imageScaleMode] || '채움')]);
+  } else if (BOX_TYPES.has(layer.type) && isBox(node)) {
     const values = boxValues(copy, layer, flowChildren(layer).length);
     kinds.push(['상자', kinds.length ? { ...values, 자리: undefined } : values]);
   }
@@ -1303,6 +1385,11 @@ function listElements(copy, allLayers, { everyRowOf = [], partNames = new Map() 
       return;
     }
 
+    if (opacityValue(layer.node) === '0%') {
+      skipDepth = layer.depth;
+      return;
+    }
+
     let end = index + 1;
 
     while (end < layers.length && layers[end].depth > layer.depth) {
@@ -1310,7 +1397,7 @@ function listElements(copy, allLayers, { everyRowOf = [], partNames = new Map() 
     }
 
     const descendants = layers.slice(index + 1, end);
-    const kinds = layer.missingSymbol ? [['상자', boxValues(copy, layer, 0)]] : describe(copy, layer, descendants, partNames);
+    const kinds = addWholeEffects(copy, layer, layer.missingSymbol ? [['상자', boxValues(copy, layer, 0)]] : describe(copy, layer, descendants, partNames));
 
     if (layer.list) {
       kinds.push(['목록', { 건수: String(layer.list.count) }]);
@@ -1900,8 +1987,9 @@ function isOmittedRow(screen, lists) {
   return [...lists.values()].some((list) => isInside(path, list.path) && !list.keptRows.has(rowStep(path, list.path)) && (place['위'] ?? place['첫 줄']) >= list.first);
 }
 
-function joinScreen(rows, screenRows, pairsFile, frame, frameId) {
-  const pairs = readPairs(pairsFile, new Set(rows.map((row) => row.node)), new Set(screenRows.map((row) => row['요소'])));
+function joinScreen(rows, measuredRows, pairsFile, frame, frameId) {
+  const pairs = readPairs(pairsFile, new Set(rows.map((row) => row.node)), new Set(measuredRows.map((row) => row['요소'])));
+  const screenRows = attachPseudoLines(measuredRows, pairs);
   const offset = rootOffset(rows, screenRows, pairs);
   const lists = findScreenLists(rows, screenRows, pairs);
   const joined = [];
@@ -1991,21 +2079,60 @@ function joinScreen(rows, screenRows, pairsFile, frame, frameId) {
   return dropSameSpacing(joined);
 }
 
-// 짝이 있는 상자에 화면에만 있는 선과 배경 흐림. 시안의 줄에는 그 항목이 없어 따로 찾는다
+// 화면이 ::before · ::after 로 그린 선은 그 요소의 선이다. 요소에 다른 선이 있거나 짝 파일이 따로 이은 것은 그대로 둔다
+function attachPseudoLines(screenRows, pairs) {
+  const names = new Set([...pairs.values()].flat());
+  const lined = new Set(screenRows.filter((screen) => screen['종류'] === '선').map((screen) => screen['요소']));
+  const hostOf = (screen) => screen['요소'].replace(/ ::(before|after)$/, '');
+  const isPseudoLine = (screen) => screen['종류'] === '선' && hostOf(screen) !== screen['요소'] && !names.has(screen['요소']);
+  const isSpare = (screen) => lined.has(hostOf(screen)) || (screen['요소'].endsWith('::after') && lined.has(`${hostOf(screen)} ::before`));
+  const spare = new Set(screenRows.filter((screen) => isPseudoLine(screen) && isSpare(screen)).map((screen) => screen['요소']));
+  const untold = [...spare].filter((name) => names.has(name.replace(/ ::(before|after)$/, '')));
+
+  if (untold.length) {
+    console.error(`요소의 선이 따로 있어 잇지 않은 가상 요소의 선 ${untold.length}개: ${untold.map((name) => `「${name}」`).join(', ')} — 시안에 있는 선이면 짝 파일에 적는다`);
+  }
+
+  return screenRows.map((screen) => (isPseudoLine(screen) && !spare.has(screen['요소']) ? { ...screen, 요소: hostOf(screen) } : screen));
+}
+
+// 한쪽에만 있으면 줄이 나오지 않는 모양과, 없을 때의 값
+const OPTIONAL_LOOKS = { '있고 없음': '없음', 모양: '실선', 그림자: '없음', '배경 흐림': '없음', 투명도: '없음', '레이어 흐림': '없음' };
+
+// 화면에만 있는 모양을 어느 시안 줄에 붙여 낼지. 투명도 · 레이어 흐림은 글자 · 아이콘에도 있고, 선의 모양은 시안에도 선이 있을 때만 견준다
+function rowBesideLook(item, ownRows) {
+  if (item === '모양') {
+    return ownRows.find((row) => row['종류'] === '선');
+  }
+
+  const box = ownRows.find((row) => ['상자', '누르는 것', '이미지'].includes(row['종류']));
+
+  return box || (['투명도', '레이어 흐림'].includes(item) ? ownRows[0] : undefined);
+}
+
+// 짝이 있는 요소에 화면에만 있는 선 · 그림자 · 흐림 · 투명도. 시안의 줄에는 그 항목이 없어 따로 찾는다
 function looksOnlyOnScreen(rows, screenRows, pairs) {
   const found = new Map();
+  const isDrawnLook = (screen) => {
+    const isLine = screen['종류'] === '선';
+
+    return (screen['항목'] !== '있고 없음' || isLine) && screen['항목'] in OPTIONAL_LOOKS && !['', OPTIONAL_LOOKS[screen['항목']]].includes(screen['화면 값']);
+  };
+  const looks = screenRows.filter(isDrawnLook);
 
   for (const [node, names] of pairs) {
-    const box = rows.find((row) => row.node === node && ['상자', '누르는 것', '이미지'].includes(row['종류']));
+    const ownRows = rows.filter((row) => row.node === node && row['종류'] !== '목록');
 
-    for (const screen of box ? screenRows.filter((candidate) => names.includes(candidate['요소'])) : []) {
-      const isLook = (row) => row['종류'] === screen['종류'] && row['항목'] === screen['항목'];
-      const isExtra = ['선 있고 없음', '상자 배경 흐림'].includes(`${screen['종류']} ${screen['항목']}`) && screen['화면 값'] !== '없음';
+    for (const screen of looks.filter((candidate) => names.includes(candidate['요소']))) {
+      const item = screen['항목'];
+      const beside = rowBesideLook(item, ownRows);
+      const isLook = (row) => row['항목'] === item && (item !== '있고 없음' || row['종류'] === '선');
       const isInDesign = rows.some((row) => isLook(row) && pairs.get(row.node)?.includes(screen['요소']));
       const isFound = [...found].some(([other, row]) => isLook(row) && (row.node === node || other['요소'] === screen['요소']));
 
-      if (isExtra && !isInDesign && !isFound) {
-        found.set(screen, { ...box, 종류: screen['종류'], 항목: screen['항목'], '기준 값': '없음', '화면 값': screen['화면 값'], 근거: `${box['근거'].replace(' · 못 풂', '')} / ${screen['근거']}`, '읽은 때': screen['읽은 때'] });
+      if (beside && !isInDesign && !isFound) {
+        const kind = item === '있고 없음' ? '선' : beside['종류'];
+        found.set(screen, { ...beside, 종류: kind, 항목: item, '기준 값': OPTIONAL_LOOKS[item], '화면 값': screen['화면 값'], 근거: `${beside['근거'].replace(' · 못 풂', '')} / ${screen['근거']}`, '읽은 때': screen['읽은 때'] });
       }
     }
   }
@@ -2013,15 +2140,21 @@ function looksOnlyOnScreen(rows, screenRows, pairs) {
   return [...found.values()];
 }
 
-// 배경 · 선 · 그림자 · 배경 흐림이 있는 화면 요소
+// 배경 · 선 · 그림자 · 흐림 · 투명도가 있는 화면 요소
 function isDrawn(screen, screenRows) {
-  const isLook = (row) => ['배경', '그림자', '배경 흐림'].includes(row['항목']) && row['화면 값'] !== '없음';
+  const isLook = (row) => ['배경', '그림자', '배경 흐림', '투명도', '레이어 흐림'].includes(row['항목']) && row['화면 값'] !== '없음';
 
   return screenRows.some((row) => row['요소'] === screen['요소'] && (row['종류'] === '선' || isLook(row)));
 }
 
-// 한 요소를 겹친 상자 여럿으로 그린 것의 나머지 상자
+// 한 요소를 겹친 상자 여럿으로 그린 것의 나머지 상자. 안에 든 것을 비치거나 흐리게 하는 상자는 겹쳐도 모양이 달라지므로 뺀다
 function isCovered(screen, screenRows, names) {
+  const isWholeEffect = (row) => row['요소'] === screen['요소'] && ['투명도', '레이어 흐림'].includes(row['항목']) && row['화면 값'] !== '없음';
+
+  if (screenRows.some(isWholeEffect)) {
+    return false;
+  }
+
   const valueOf = (name, item) => screenRows.find((row) => row['요소'] === name && row['종류'] !== '글자' && row['항목'] === item)?.['화면 값'];
 
   return [...names].some((name) => ['자리', '크기'].every((item) => valueOf(name, item) === valueOf(screen['요소'], item)));

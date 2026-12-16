@@ -22,7 +22,8 @@
   const SKIPPED = ['STYLE', 'SCRIPT', 'TEMPLATE', 'NOSCRIPT', 'HEAD', 'META', 'LINK'];
   const ALIGNMENTS = { 'flex-start': '시작', start: '시작', 'flow-start': '시작', 'self-start': '시작', left: '시작', normal: '시작', stretch: '시작', center: '가운데', 'flex-end': '끝', end: '끝', 'flow-end': '끝', 'self-end': '끝', right: '끝', 'space-between': '양 끝', 'space-around': '양 끝', 'space-evenly': '양 끝', baseline: '글자 기준선' };
   const TEXT_ALIGNMENTS = { start: '왼쪽', left: '왼쪽', '-webkit-left': '왼쪽', center: '가운데', '-webkit-center': '가운데', end: '오른쪽', right: '오른쪽', '-webkit-right': '오른쪽', justify: '양 끝' };
-  const IMAGE_FITS = { cover: '채움', contain: '맞춤', fill: '늘림', none: '원래 크기', 'scale-down': '맞춤' };
+  const IMAGE_FITS = { cover: '채움', contain: '맞춤', fill: '늘림', none: '원래 크기', 'scale-down': '맞춤', auto: '원래 크기' };
+  const EDGE_SHAPES = { solid: '실선', dashed: '파선', dotted: '점선', double: '겹선' };
 
   const round = (value) => Math.round((parseFloat(value) || 0) * 10) / 10;
   const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
@@ -59,7 +60,7 @@
     }
 
     const [red, green, blue, ownAlpha] = channelsOf(color);
-    const alpha = ownAlpha * opacity;
+    const alpha = Number((ownAlpha * opacity).toFixed(2));
 
     if (alpha === 0) {
       return '';
@@ -67,7 +68,7 @@
 
     const hex = [red, green, blue].map((channel) => Math.round(channel).toString(16).padStart(2, '0')).join('');
 
-    return `#${hex}${alpha < 1 ? `@${Number(alpha.toFixed(2))}` : ''}`;
+    return `#${hex}${alpha < 1 ? `@${alpha}` : ''}`;
   }
 
   // ---------- 화면 나무 (shadow DOM · slot 포함) ----------
@@ -184,17 +185,23 @@
 
   const isFocused = (element) => element.getRootNode().activeElement === element;
 
+  // filter 값을 함수마다 나눈다. 괄호 안에 색의 괄호가 한 겹 더 있을 수 있다
+  const filtersOf = (value) => (value || 'none').match(/[\w-]+\((?:[^()]|\([^()]*\))*\)/g) || [];
+  const isDropShadow = (filter) => filter.startsWith('drop-shadow(');
+
+  function readShadow(shadow) {
+    const color = shadow.match(/[a-z-]+\([^)]*\)|#[0-9a-f]+/i)?.[0] || '';
+    const [x = 0, y = 0, blur = 0, spread = 0] = shadow.replace(color, '').match(/-?[\d.]+px/g).map(parseFloat);
+
+    return { x, y, blur, spread, color: hexOf(color), isInset: /inset/.test(shadow) };
+  }
+
+  // box-shadow 와 filter 의 drop-shadow(). drop-shadow 의 흐림은 표준편차이고 box-shadow 의 흐림은 그 두 배다 (filter-effects-1 · css-backgrounds-3 명세)
   function shadowsOf(style) {
-    if (style.boxShadow === 'none') {
-      return [];
-    }
+    const boxShadows = style.boxShadow === 'none' ? [] : style.boxShadow.split(/,(?![^(]*\))/).map(readShadow);
+    const dropShadows = filtersOf(style.filter).filter(isDropShadow).map((filter) => readShadow(filter.slice('drop-shadow('.length, -1)));
 
-    return style.boxShadow.split(/,(?![^(]*\))/).map((shadow) => {
-      const color = shadow.match(/[a-z-]+\([^)]*\)|#[0-9a-f]+/i)?.[0] || '';
-      const [x = 0, y = 0, blur = 0, spread = 0] = shadow.replace(color, '').match(/-?[\d.]+px/g).map(parseFloat);
-
-      return { x, y, blur, spread, color: hexOf(color), isInset: /inset/.test(shadow) };
-    }).filter(({ color }) => color);
+    return [...boxShadows, ...dropShadows.map((shadow) => ({ ...shadow, blur: shadow.blur * 2 }))].filter(({ color }) => color);
   }
 
   // 흐림 없이 테두리만 그리는 그림자 — 네 변을 두른 것과 안쪽의 한 변
@@ -211,7 +218,7 @@
 
   // 테두리로 그린 outline. 초점이 있을 때의 것은 초점 테두리라 선이 아니다
   function outlineOf(element, style) {
-    const outline = { width: parseFloat(style.outlineWidth) || 0, color: hexOf(style.outlineColor) };
+    const outline = { width: parseFloat(style.outlineWidth) || 0, color: hexOf(style.outlineColor), shape: shapeOf(style.outlineStyle) };
     const isFocusRing = style.outlineStyle === 'auto' || isFocused(element);
     const isOutlined = style.outlineStyle !== 'none' && outline.width > 0 && outline.color;
 
@@ -230,7 +237,7 @@
   // 네 변의 선. border 가 없으면 outline, 그것도 없으면 그림자로 그린 것을 본다
   function edgesOf(element, style) {
     if (hasBorder(style)) {
-      return SIDES.map((side) => ({ width: borderWidth(style, side), color: hexOf(style[`border${side}Color`]) }));
+      return SIDES.map((side) => ({ width: borderWidth(style, side), color: hexOf(style[`border${side}Color`]), shape: shapeOf(style[`border${side}Style`]) }));
     }
 
     const outline = outlineOf(element, style);
@@ -238,10 +245,11 @@
 
     return SIDES.map((side, index) => {
       const shadow = shadows[index];
-      return outline || (shadow ? { width: shadowWidth(shadow, side), color: shadow.color } : { width: 0, color: '' });
+      return outline || (shadow ? { width: shadowWidth(shadow, side), color: shadow.color, shape: EDGE_SHAPES.solid } : { width: 0, color: '' });
     });
   }
 
+  const shapeOf = (lineStyle) => EDGE_SHAPES[lineStyle] || lineStyle;
   const hasBorder = (style) => SIDES.some((side) => borderWidth(style, side) > 0);
   const isDrawnEdge = ({ width }) => width > 0;
 
@@ -350,7 +358,7 @@
   function describeImage(element, style, rect, place, fit) {
     const corner = imageRadius(element, style, rect);
 
-    return ['', '이미지', { '있고 없음': '있음', 크기: sizeOf(rect), 모서리: corner.value, 자리: place, '채우는 방식': fit }, { 모서리: corner.note }];
+    return ['', '이미지', { '있고 없음': '있음', 크기: sizeOf(rect), 모서리: corner.value, 자리: place, '채우는 방식': fit, 그림자: shadowOf(element, style) }, { 모서리: corner.note }];
   }
 
   // 「x y 흐림 번짐 색」. 선으로 낸 그림자는 뺀다
@@ -364,12 +372,37 @@
     return values.sort().join(' | ') || '없음';
   }
 
-  // blur() 의 px. 흐림 말고 다른 필터가 섞였으면 그대로 덧붙인다
-  function backdropBlurOf(style) {
-    const filters = (style.backdropFilter || style.webkitBackdropFilter || 'none').match(/[\w-]+\((?:[^()]|\([^()]*\))*\)/g) || [];
-    const values = filters.map((filter) => (filter.startsWith('blur(') ? String(round(filter.slice(5))) : filter));
+  // blur() 는 px 만 적는다. 다른 필터가 섞였으면 괄호 없이 덧붙인다 (결과표에서 괄호 안은 시안의 이름이다)
+  function blurOf(filters) {
+    const values = filters.map((filter) => (filter.startsWith('blur(') ? String(round(filter.slice(5))) : oneLine(filter.replace(/[()]/g, ' '))));
 
     return values.filter((value) => value !== '0').join(' + ') || '없음';
+  }
+
+  const backdropBlurOf = (style) => blurOf(filtersOf(style.backdropFilter || style.webkitBackdropFilter));
+  const layerBlurOf = (style) => blurOf(filtersOf(style.filter).filter((filter) => !isDropShadow(filter)));
+
+  function opacityOf(style) {
+    const percent = round(parseFloat(style.opacity) * 100);
+
+    return percent === 100 ? '없음' : `${percent}%`;
+  }
+
+  // 안에 든 것까지 통째로 먹는 모양
+  const hasWholeEffect = (style) => opacityOf(style) !== '없음' || layerBlurOf(style) !== '없음';
+
+  // 투명도와 레이어 흐림은 안에 든 것에도 먹지만 준 요소에서만 낸다.
+  // 시안에서는 상자와 글자가 다른 레이어라, 한 요소가 둘 다이면 어느 쪽과도 견줄 수 있게 한 번씩 적는다
+  function addWholeEffects(kinds, style, suffix = '') {
+    const effects = { 투명도: opacityOf(style), '레이어 흐림': layerBlurOf(style) };
+    const own = kinds.filter(([tail, kind]) => tail === suffix && kind !== '목록');
+    const holders = [own.find(([, kind]) => kind !== '글자'), own.find(([, kind]) => kind === '글자')];
+
+    return kinds.map((entry) => {
+      const [tail, kind, values, remarks] = entry;
+
+      return holders.includes(entry) ? [tail, kind, { ...values, ...effects }, remarks] : entry;
+    });
   }
 
   function backgroundOf(style) {
@@ -444,7 +477,24 @@
     };
   }
 
-  function edgeValues(edges, rect) {
+  // 한 변만 그은 선이 놓인 곳. 시안이 같은 선을 칸막이 도형으로 그렸을 때 자리로 견준다
+  function edgePlace(edges, rect, origin) {
+    const [side, ...others] = SIDES.filter((_, index) => isDrawnEdge(edges[index]));
+
+    if (others.length) {
+      return undefined;
+    }
+
+    const { width } = edges[SIDES.indexOf(side)];
+    const left = side === 'Right' ? rect.right - width : rect.left;
+    const right = side === 'Left' ? rect.left + width : rect.right;
+    const top = side === 'Bottom' ? rect.bottom - width : rect.top;
+
+    return boxPlace({ left, right, top }, origin);
+  }
+
+  // rect 의 자리를 모르면 (가상 요소) origin 을 주지 않는다
+  function edgeValues(edges, rect, origin) {
     const widths = edges.map(({ width }) => width);
     const used = SIDES.filter((_, index) => widths[index] > 0);
     const thickness = new Set(widths.filter((width) => width > 0));
@@ -455,6 +505,8 @@
       굵기: thickness.size === 1 ? String(round([...thickness][0])) : widths.map(round).join('/'),
       길이: used.length === 4 ? '둘레' : String(round(/Top|Bottom/.test(used[0]) ? rect.width : rect.height)),
       색: [...new Set(edges.filter(isDrawnEdge).map(({ color }) => color))].join(' + '),
+      모양: [...new Set(edges.filter(isDrawnEdge).map(({ shape }) => shape))].join(' + '),
+      자리: origin && edgePlace(edges, rect, origin),
     };
   }
 
@@ -465,6 +517,7 @@
       굵기: String(round(Math.min(width, height))),
       길이: String(round(Math.max(width, height))),
       색: color,
+      모양: EDGE_SHAPES.solid,
     };
   }
 
@@ -536,7 +589,7 @@
     return {
       부품: [role, ...variant].join(' · '),
       배경: backgroundOf(style),
-      글자색: textStyle ? hexOf(textStyle.color) : '글자 없음',
+      글자색: textStyle ? hexOf(textStyle.color) || '없음' : '글자 없음',
       자리: boxPlace(rect, origin),
       크기: sizeOf(rect),
       누르면: pressedResult(element),
@@ -562,10 +615,55 @@
     return found;
   }
 
-  const isDrawnPseudo = (style) => !['none', 'normal'].includes(style.content) && style.display !== 'none';
+  const isDrawnPseudo = (style) => !['none', 'normal'].includes(style.content) && style.display !== 'none' && style.opacity !== '0';
+
+  const isPlacedFromHost = (style, hostStyle) => style.position === 'absolute' && hostStyle.position !== 'static' && style.transform === 'none';
+
+  // 가상 요소는 자리를 바로 잴 수 없다. 요소를 기준으로 띄운 것만 스타일로 셈한다
+  function pseudoRect(style, hostStyle, host) {
+    if (!isPlacedFromHost(style, hostStyle)) {
+      return null;
+    }
+
+    const pixels = (value) => parseFloat(value) || 0;
+    const offsetOf = (side) => pixels(hostStyle[`border${side}Width`]) + pixels(style[side.toLowerCase()]) + pixels(style[`margin${side}`]);
+    const [left, top] = [host.left + offsetOf('Left'), host.top + offsetOf('Top')];
+
+    return { left, top, right: left + pixels(style.width), bottom: top + pixels(style.height) };
+  }
+
+  // 요소의 한 변에 붙여 끝까지 그은 선이면 그 변
+  function attachedSide(line, host) {
+    const opposites = { Top: 'Bottom', Right: 'Left', Bottom: 'Top', Left: 'Right' };
+    const isAligned = (side) => Math.abs(line[side.toLowerCase()] - host[side.toLowerCase()]) < 0.5;
+
+    return SIDES.find((side) => SIDES.filter((other) => other !== opposites[side]).every(isAligned));
+  }
+
+  // 요소의 변에 붙은 선은 그 변의 테두리와 같은 값으로, 나머지는 칸막이로 낸다
+  function pseudoLine(style, hostStyle, host, origin, color) {
+    const line = pseudoRect(style, hostStyle, host);
+    const side = line && attachedSide(line, host);
+    const [width, height] = [parseFloat(style.width), parseFloat(style.height)];
+
+    if (!side) {
+      return { ...thinValues(width, height, color), 자리: line ? boxPlace(line, origin) : undefined };
+    }
+
+    const edges = SIDES.map((other) => (other === side ? { width: Math.min(width, height), color, shape: EDGE_SHAPES.solid } : { width: 0, color: '' }));
+
+    return edgeValues(edges, host, origin);
+  }
+
+  // 가상 요소의 투명도는 줄을 따로 내지 않고 선의 색에 먹인다
+  function fadeColor(color, style) {
+    const [digits, alpha = 1] = color.split('@');
+
+    return color && style.opacity !== '1' ? `${digits}@${Number((alpha * style.opacity).toFixed(2))}` : color;
+  }
 
   // ::before · ::after 로 그린 선과 글자
-  function pseudoKinds(element) {
+  function pseudoKinds(element, hostStyle, host, origin) {
     return ['::before', '::after'].flatMap((name) => {
       const style = getComputedStyle(element, name);
 
@@ -575,18 +673,20 @@
 
       const width = parseFloat(style.width) || 0;
       const height = parseFloat(style.height) || 0;
-      const background = hexOf(style.backgroundColor);
+      const background = fadeColor(hexOf(style.backgroundColor), style);
       const text = oneLine(style.content.replace(/^"|"$/g, ''));
+      const edges = edgesOf(element, style).map((edge) => ({ ...edge, color: fadeColor(edge.color, style) }));
+      const isThin = width && height && Math.min(width, height) <= LINE_MAX;
 
-      if (hasBorder(style)) {
-        return [[name, '선', edgeValues(edgesOf(element, style), { width, height })]];
+      if (edges.some(isDrawnEdge)) {
+        return [[name, '선', edgeValues(edges, { width, height })]];
       }
 
-      if (background && width && height && Math.min(width, height) <= LINE_MAX) {
-        return [[name, '선', thinValues(width, height, background)]];
+      if (background && isThin) {
+        return [[name, '선', pseudoLine(style, hostStyle, host, origin, background)]];
       }
 
-      return text ? [[name, '글자', textValues(element, style, text)]] : [];
+      return text ? addWholeEffects([[name, '글자', textValues(element, style, text)]], style, name) : [];
     });
   }
 
@@ -616,6 +716,8 @@
     const hasImage = ['img', 'video', 'canvas'].includes(tag) || /url\(/.test(style.backgroundImage);
     const edges = edgesOf(element, style);
     const isEdged = edges.some(isDrawnEdge);
+    // 모양 없는 감싸개도 안에 든 것을 통째로 비치거나 흐리게 하면 상자로 낸다
+    const isFadedHolder = hasWholeEffect(style) && !textOf(element);
     const isThin = !isEdged && Math.min(rect.width, rect.height) <= LINE_MAX && hexOf(style.backgroundColor) && !deepText(element);
 
     if (isThin) {
@@ -635,12 +737,12 @@
     if (hasImage) {
       const fit = tag === 'div' || /url\(/.test(style.backgroundImage) ? style.backgroundSize : style.objectFit;
       kinds.push(describeImage(element, style, rect, place, IMAGE_FITS[fit] || fit));
-    } else if (kinds.length || isEdged || hasLook(style)) {
+    } else if (kinds.length || isEdged || hasLook(style) || isFadedHolder) {
       kinds.push(['', '상자', boxValues(element, style, rect, origin)]);
     }
 
     if (isEdged) {
-      kinds.push(['', '선', edgeValues(edges, rect)]);
+      kinds.push(['', '선', edgeValues(edges, rect, origin)]);
     }
 
     if (isColumn(element)) {
@@ -657,7 +759,7 @@
       kinds.push(['', '글자', { ...textValues(element, style), ...textPlace(element, style, origin) }]);
     }
 
-    return [...kinds, ...pseudoKinds(element)];
+    return [...kinds, ...pseudoKinds(element, style, rect, origin)];
   }
 
   // 배경 · 선 · 그림자 · 배경 흐림이 있는 것만 상자다. 없는 감싸개는 안에 그려지는 것의 자리로 본다
@@ -757,7 +859,7 @@
         return;
       }
 
-      const kinds = describe(element, style, rect, origin);
+      const kinds = addWholeEffects(describe(element, style, rect, origin), style);
 
       if (!kinds.length) {
         return;
