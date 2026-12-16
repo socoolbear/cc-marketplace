@@ -1,0 +1,41 @@
+name: verify-rerun
+
+# macOS 러너를 배정받지 못해 시작도 못 한 verify 만 다시 돌린다 (2026-12 에 88회 중 5회 — 15분 기다리다 실패로 끝난다).
+# 시험이 실패한 실행은 다시 돌리지 않는다 — 다시 돌려 통과시키면 가끔 깨지는 시험이 가려진다.
+# workflow_run 은 기본 브랜치에 있는 이 파일로만 돈다. 저장소 코드는 받지 않는다
+on:
+  workflow_run:
+    workflows: [verify]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    # 처음 실행까지 모두 3회. 사람이 취소한 실행은 결론이 cancelled 라 여기서 빠진다
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 러너를 배정받지 못한 실행만 다시 돌림
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+
+          # 배정받지 못한 작업은 cancelled · runner_id 0 · 단계 0개로 남는다. 시험이 실패한 작업은 failure 이고 러너와 단계가 있다
+          unassigned="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs" --jq '
+            [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")]
+            | length > 0 and all(.[]; .conclusion == "cancelled" and .runner_id == 0 and (.steps | length) == 0)
+          ')"
+
+          if [[ "${unassigned}" != "true" ]]; then
+            echo "러너가 배정된 실행의 실패다 — 다시 돌리지 않음 (실행 ${RUN_ID}, ${RUN_ATTEMPT}번째 시도)"
+            exit 0
+          fi
+
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/rerun"
+          echo "러너를 배정받지 못한 실행을 다시 돌림 (실행 ${RUN_ID}, ${RUN_ATTEMPT}번째 시도 뒤)"
