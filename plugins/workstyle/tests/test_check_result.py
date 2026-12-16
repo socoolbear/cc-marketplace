@@ -462,6 +462,87 @@ class CheckResultTest(unittest.TestCase):
 
         self.assertIn("하나도 없어", self.check("--raw", self.write_good_raw(), "--app", "garden")[1])
 
+    def write_rows_at(self, at, **exceptions):
+        """모든 줄의 읽은 때를 at 으로 둔다. exceptions 는 줄 번호 → 다른 때다 (`_3="01-01 08:00"`)"""
+        for number, cells in enumerate(self.rows, 1):
+            cells[9] = exceptions.get(f"_{number}", at)
+
+    # 앞 빌드에서 잰 줄도 「맞음」 으로 세므로 몇 줄인지 알린다. 다시 잴지는 사람이 정하므로 막지 않는다
+    def test_rows_of_earlier_build_are_notice(self):
+        builds = [self.write_build("garden/assets/main-Kp7RtWz4.js"), self.write_build("garden/assets/main-Hn5YcLe-.js", at=LATER)]
+        kept = next(number for number, cells in enumerate(self.rows, 1) if cells[7] == "그대로 둠")
+        # 해를 적은 줄과 안 적은 줄이 섞여도 이른 줄부터 나온다. 새 빌드를 처음 본 때에 잰 줄과 「그대로 둠」 은 세지 않는다
+        self.write_rows_at(LATER, _2="01-02 10:06", _5="2026-01-01 08:00", _7="01-03 08:59", **{f"_{kept}": READ_AT})
+
+        code, output = self.check("--raw", self.write_good_raw(), *builds)
+        self.assertEqual(code, 0, output)
+        self.assertRegex(output, rf"알림: 앞 빌드에서, .* 잰 「맞음」 · 「정상」 줄이 3개다 \(가장 이른 때 2026-01-01 08:00\).*\n  빌드를 적기 전 1줄: 줄 5\n  {READ_AT} 부터 본 빌드 2줄: 줄 2, 7\n")
+
+    def test_rows_of_current_build_are_silent(self):
+        changed = [self.write_build("garden/assets/main-Kp7RtWz4.js"), self.write_build("garden/assets/main-Hn5YcLe-.js", at=LATER)]
+        # 나중에야 불러온 스크립트는 바뀐 것이 아니다
+        loaded_late = [self.write_build("garden/assets/main-Kp7RtWz4.js"), self.write_build("garden/assets/main-Kp7RtWz4.js", "attic/assets/main-Bc4XnRw7.js", at=LATER)]
+
+        for name, outputs, at in (("모두 새 빌드", changed, LATER), ("늦게 불러옴", loaded_late, READ_AT)):
+            with self.subTest(name=name):
+                self.write_rows_at(at)
+                code, output = self.check("--raw", self.write_good_raw(), *outputs)
+                self.assertEqual(code, 0, output)
+                self.assertNotIn("앞 빌드에서,", output)
+
+    # 되돌린 배포 — 지금과 같은 빌드에서 잰 줄은 앞서 쟀어도 다시 잴 것이 아니다
+    def test_build_that_came_back_is_current(self):
+        builds = [self.write_build(f"garden/assets/main-{mark}.js", at=at) for mark, at in (("Kp7RtWz4", "01-02 10:00"), ("Hn5YcLe-", "01-02 11:00"), ("Kp7RtWz4", "01-02 12:00"))]
+        self.write_rows_at("01-02 10:30", _4="01-02 11:30", _6="01-02 12:30")
+
+        self.assertRegex(self.check("--raw", self.write_good_raw(), *builds)[1], r"줄이 1개다 \(가장 이른 때 01-02 11:30\).*\n  01-02 11:00 부터 본 빌드 1줄: 줄 4\n")
+
+    # 같은 분에 두 빌드가 보이면 어느 쪽에서 잰 줄인지 알 수 없어 세지 않는다
+    def test_two_builds_in_one_minute(self):
+        builds = [self.write_build(f"garden/assets/main-{mark}.js", at=at) for mark, at in (("Hn5YcLe-", READ_AT), ("Kp7RtWz4", READ_AT), ("Hn5YcLe-", LATER))]
+
+        self.assertNotIn("앞 빌드에서,", self.check("--raw", self.write_good_raw(), *builds)[1])
+
+    def test_rows_before_first_build_record(self):
+        self.write_rows_at(LATER, _3="01-01 08:00")
+
+        output = self.check("--raw", self.write_good_raw(), self.write_build("garden/assets/main-Kp7RtWz4.js"))[1]
+        self.assertRegex(output, r"또는 빌드를 적기 전에 잰 .* 줄이 1개다 .*\n  빌드를 적기 전 1줄: 줄 3\n")
+
+    # 빌드를 모르면 지어내지 않는다. 화면을 잰 때의 범위로 본다
+    def test_rows_without_known_build(self):
+        self.write_rows_at(LATER, _3="2026-01-01 08:00")
+        unknown = [self.write_build("알 수 없음 — 스크립트 이름에 빌드마다 바뀌는 글자가 없다"), self.write_build()]
+
+        for options in ([], ["--raw", self.write_good_raw()], ["--raw", self.write_good_raw(), *unknown]):
+            with self.subTest(options=len(options)):
+                code, output = self.check(*options)
+                self.assertEqual(code, 0, output)
+                self.assertNotIn("앞 빌드에서,", output)
+                self.assertIn(f"화면을 잰 때: 2026-01-01 08:00 ~ {LATER}", output)
+
+    def test_app_narrows_earlier_build_rows(self):
+        builds = [self.write_build("garden/assets/main-Kp7RtWz4.js", "desk/assets/index-Tq8VbJs2.js", at="01-02 10:00"),
+                  self.write_build("garden/assets/main-Kp7RtWz4.js", "desk/assets/index-Zk81mPqe.js", at=LATER)]
+        raw = ["--raw", self.write_good_raw(), *builds]
+        self.write_rows_at(LATER, _1=READ_AT, _2=READ_AT)
+
+        self.assertIn("줄이 2개다", self.check(*raw)[1])
+        self.assertIn("줄이 2개다", self.check(*raw, "--app", "desk")[1])
+
+        code, output = self.check(*raw, "--app", "garden")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("앞 빌드에서,", output)
+
+    def test_many_earlier_build_rows_are_shortened(self):
+        builds = [self.write_build("garden/assets/main-Kp7RtWz4.js"), self.write_build("garden/assets/main-Hn5YcLe-.js", at=LATER)]
+        self.rows += [row("동작", f"폭 {width}", "목록 표", "—", "넘침", "0 (기대 5)", "0", "정상", "`table`") for width in range(1000, 1010)]
+        raw = ["--raw", self.write_good_raw(), *builds]
+        count = sum(cells[7] in ("맞음", "정상") for cells in self.rows)
+
+        self.assertRegex(self.check(*raw)[1], rf"줄이 {count}개다 .*\n  {READ_AT} 부터 본 빌드 {count}줄: 줄 1, 2, .* … 외 {count - 20}줄 \(--all\)\n")
+        self.assertRegex(self.check(*raw, "--all")[1], rf"줄이 {count}개다 .*\n  {READ_AT} 부터 본 빌드 {count}줄: 줄 1, 2, .*, {len(self.rows)}\n")
+
     def test_measured_with_other_tool_is_notice(self):
         other = self.write_tool("00000000")
         code, output = self.check("--raw", self.write_good_raw(), other)

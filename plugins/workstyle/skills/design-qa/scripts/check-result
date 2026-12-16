@@ -6,7 +6,7 @@
                [--src <코드 폴더>] [--small] [--all]
 
   --raw        measure.js 가 낸 줄을 고치지 않고 남긴 파일들. 화면 값이 근거에 적힌 선택자의 원본 값과 같은지 본다 (완료 전 검사에는 꼭 준다).
-               「# 빌드」 줄이 있으면 도중에 빌드가 바뀌었는지, 「# 도구」 줄이 있으면 옆의 measure.js 와 다른 판으로 쟀는지도 알린다
+               「# 빌드」 줄이 있으면 도중에 빌드가 바뀌었는지와 앞 빌드에서 잰 줄이 몇인지, 「# 도구」 줄이 있으면 옆의 measure.js 와 다른 판으로 쟀는지도 알린다
   --app        「# 빌드」 줄에서 재는 앱만 본다. 스크립트 경로의 일부를 준다 (garden/assets/main-Kp7RtWz4.js 면 garden).
                없으면 같은 페이지의 다른 앱까지 모두 본다
   --captures   증거 캡처를 둔 폴더. 이름만 다르고 내용이 같은 파일을 알린다 (무엇이 찍혔는지는 사람이 열어 본다)
@@ -32,6 +32,7 @@ import os
 import re
 import sys
 from collections import Counter, OrderedDict, defaultdict
+from functools import cmp_to_key
 
 RESULT_COLUMNS = ["번호", "부분", "프레임 · 조건", "요소", "종류", "항목", "기준 값", "화면 값", "판정", "근거", "읽은 때"]
 FRAME_COLUMNS = ["구분", "프레임", "주소", "상태", "여는 방법", "레이어 수", "마지막 편집", "읽은 때"]
@@ -214,6 +215,16 @@ def is_later(time, other):
         return False
 
     return time > other if time[0] and other[0] else time[1:] > other[1:]
+
+
+def sort_by_time(rows):
+    """읽은 때가 이른 줄부터. 때가 없는 줄은 뺀다"""
+    def compare(row, other):
+        time, other_time = read_time(row["읽은 때"]), read_time(other["읽은 때"])
+
+        return is_later(time, other_time) - is_later(other_time, time)
+
+    return sorted((row for row in rows if read_time(row["읽은 때"])), key=cmp_to_key(compare))
 
 
 # ---------- 값 견주기 ----------
@@ -994,12 +1005,16 @@ def read_builds(paths, app):
     return builds
 
 
+def measured_order(output):
+    return read_time(output[0]) or ()
+
+
 def find_build_changes(outputs):
     """앞서 잰 출력과 빌드가 달라진 출력들. 같은 이름의 스크립트가 여럿일 수 있어 겹치는 것이 하나도 없을 때만 다르다고 본다"""
     latest = {}
     changes = []
 
-    for measured_at, file, names in sorted(outputs, key=lambda output: read_time(output[0]) or ()):
+    for measured_at, file, names in sorted(outputs, key=measured_order):
         for name, marks in names.items():
             before = latest.get(name, marks)
 
@@ -1011,16 +1026,69 @@ def find_build_changes(outputs):
     return changes
 
 
-def notice_builds(paths, app):
+def trace_builds(outputs):
+    """출력마다 (잰 때, 그 빌드를 처음 본 때, 지금 (마지막) 빌드인지). 겹치는 것이 하나라도 있으면 같은 빌드로 본다"""
+    outputs = sorted((output for output in outputs if output[2] and read_time(output[0])), key=measured_order)
+    current, loaded = {}, {}
+    since = outputs[0][0] if outputs else ""
+    trace = []
+
+    for _, _, names in outputs:
+        for name, marks in names.items():
+            current[name] = marks | current[name] if marks & current.get(name, set()) else marks
+
+    # 나중에야 불러온 스크립트는 처음 본 빌드가 그 전에도 떠 있던 것으로 본다
+    for _, _, names in reversed(outputs):
+        loaded.update(names)
+
+    for measured_at, _, names in outputs:
+        since = since if all(marks & loaded[name] for name, marks in names.items()) else measured_at
+        loaded.update(names)
+        trace.append((read_time(measured_at), since, all(marks & current[name] for name, marks in loaded.items())))
+
+    return trace
+
+
+def find_earlier_rows(rows, outputs):
+    """지금 빌드에서 잰 것이 아닌 맞음 · 정상 줄 {그 빌드를 처음 본 때: 줄들}. 첫 「# 빌드」 줄보다 앞서 잰 줄은 때가 빈 글이고, 빌드를 모르면 비어 있다"""
+    trace = trace_builds(outputs)
+    earlier = OrderedDict()
+
+    if not trace:
+        return earlier
+
+    for row in sort_by_time(row for row in rows if row["판정"] in ("맞음", "정상")):
+        seen = [output for output in trace if not is_later(output[0], read_time(row["읽은 때"]))]
+
+        # 같은 분에 잰 출력이 여럿이면 그 가운데 하나만 지금 빌드여도 앞 빌드라고 하지 않는다
+        if not any(is_current for measured, _, is_current in seen if measured == seen[-1][0]):
+            earlier.setdefault(seen[-1][1] if seen else "", []).append(row)
+
+    return earlier
+
+
+def notice_builds(rows, paths, app, show_all):
     """빌드에 대한 알림 [(문장, 자세한 것들)]"""
     outputs = read_builds(paths, app)
     changes = find_build_changes(outputs)
+    earlier = find_earlier_rows(rows, outputs)
     without_app = [file for _, file, names in outputs if not names]
     notices = []
 
     if changes:
         hint = "" if app else ". 재는 앱만 보려면 --app <경로의 일부>"
-        notices.append((f"재는 도중에 빌드가 바뀌었다 (앞 빌드에서 잰 줄은 새 빌드에서 다시 잰다{hint})", changes))
+        notices.append((f"재는 도중에 빌드가 바뀌었다 (바뀐 변경이 닿는 줄은 새 빌드에서 다시 잰다{hint})", changes))
+
+    if earlier:
+        count = sum(map(len, earlier.values()))
+        first = next(iter(earlier.values()))[0]["읽은 때"]
+        details = []
+
+        for since, group in earlier.items():
+            build = f"{since} 부터 본 빌드" if since else "빌드를 적기 전"
+            details.append(f"{build} {len(group)}줄: {list_numbers([row['번호'] for row in group], show_all)}")
+
+        notices.append((f"앞 빌드에서, 또는 빌드를 적기 전에 잰 「맞음」 · 「정상」 줄이 {count}개다 (가장 이른 때 {first}). 다시 재지 않은 줄 수와 이유를 보고에 적는다", details))
 
     if app and len(without_app) == len(outputs):
         others = sorted({name for _, _, names in read_builds(paths, "") for name in names})
@@ -1064,7 +1132,7 @@ def collect_notices(rows, frames, unsure, untold, options):
         details = [f"{source} · {count}줄 — {reason}" for (source, reason), count in untold.items()]
         notices.append((f"시안과 다른 채로 두고 디자이너에게 알리지 않은 이유 {len(untold)}가지 (보고에 옮긴다)", details))
 
-    notices += notice_builds(options.raw or [], options.app)
+    notices += notice_builds(rows, options.raw or [], options.app, options.all)
 
     if other_tools:
         notices.append((f"지금 판이 아닌 measure.js 로 잰 출력 {len(other_tools)}개 (판을 바꾼 뒤에 잰 것이면 옛 글을 계속 쓴 것이니 새로 읽혀 다시 잰다. 바꾸기 전에 잰 것이면 보고에 적는다)", other_tools))
@@ -1090,10 +1158,17 @@ def shorten(items, show_all):
     return items if show_all or len(items) <= SHOWN else items[:SHOWN]
 
 
-def time_range(rows):
-    times = sorted((read_time(row["읽은 때"]), row["읽은 때"]) for row in rows if read_time(row["읽은 때"]))
+def list_numbers(numbers, show_all):
+    shown = shorten(numbers, show_all)
+    more = f" … 외 {len(numbers) - SHOWN}줄 (--all)" if len(numbers) > len(shown) else ""
 
-    return f"{times[0][1]} ~ {times[-1][1]}" if times else "적힌 때가 없음"
+    return f"줄 {', '.join(shown)}{more}"
+
+
+def time_range(rows):
+    timed = sort_by_time(rows)
+
+    return f"{timed[0]['읽은 때']} ~ {timed[-1]['읽은 때']}" if timed else "적힌 때가 없음"
 
 
 # 같은 프레임에서 종류 · 항목 · 두 값이 같은 줄은 한 번에 보인다. 모두 처리할 줄이라 줄이지 않는다
@@ -1199,8 +1274,7 @@ def print_failures(report, show_all):
         print(f"  [{rule}] {message} — {len(entries)}건")
 
         if numbers:
-            more = f" … 외 {len(numbers) - SHOWN}줄 (--all)" if len(numbers) > len(shorten(numbers, show_all)) else ""
-            print(f"         줄 {', '.join(shorten(numbers, show_all))}{more}")
+            print(f"         {list_numbers(numbers, show_all)}")
 
         for number, detail in shorten(details, show_all):
             print(f"         {f'{number}: ' if number else ''}{detail}")
