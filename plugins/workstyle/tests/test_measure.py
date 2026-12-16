@@ -263,6 +263,18 @@ PAGE = """<!doctype html><meta charset="utf-8"><body style="margin:0">
       globalThis.getComputedStyle = original;
       return output;
     }),
+    builds: attempt(() => {
+      const readBuild = () => elements({ root: '[role=tooltip]' }).split('\\n').at(-1);
+      const unknown = readBuild();
+      const written = ['https://cdn.example/garden/assets/main-Hn5YcLe-.js?token=hush#hush', 'https://cdn.example/hush99/app.5e1d7c9a.chunk.js', 'https://cdn.example/lib/vendor-bootstrap.js', 'https://cdn.example/lib/main.js'];
+      document.head.append(...written.map((src) => Object.assign(document.createElement('script'), { type: 'text/plain', src })));
+      const original = performance.getEntriesByType;
+      performance.getEntriesByType = () => ['https://cdn.example/desk/assets/index-Tq8VbJs2.js?key=hush', 'https://cdn.example/desk/assets/Modal-B3xK9aQz.js', 'https://cdn.example/desk/assets/index-Tq8VbJs2.css'].map((name) => ({ name }));
+      const known = readBuild();
+      performance.getEntriesByType = original;
+      document.querySelectorAll('head script[src]').forEach((script) => script.remove());
+      return [unknown, known];
+    }),
     missing: attempt(() => elements({ root: '.nothing' })),
     ambiguous: attempt(() => elements({ root: '.icon-button' })),
     center: attempt(() => centerOf('전체 보기')),
@@ -399,6 +411,13 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(self.value(parse_table(self.output["focused"]), "이름", "선", "굵기"), "2")
         self.assertIn("# 초점이 있음: button", self.output["card"])
         self.assertNotIn("# 초점이 있음", self.output["clipped"])
+
+    # 주소의 토큰은 적지 않고, 이름이 바뀌지 않는 스크립트와 나중에 불러온 조각은 뺀다
+    def test_build_is_read_from_script_names(self):
+        unknown, known = self.output["builds"]
+
+        self.assertTrue(unknown.startswith("# 빌드: 알 수 없음"), unknown)
+        self.assertEqual(known, "# 빌드: */app.5e1d7c9a.chunk.js, desk/assets/index-Tq8VbJs2.js, garden/assets/main-Hn5YcLe-.js")
 
     def test_closed_shadow_is_reported(self):
         self.assertIn("# 못 읽음: closed-card 50×50", self.output["page"])

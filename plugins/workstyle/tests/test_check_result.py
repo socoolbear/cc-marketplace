@@ -93,6 +93,15 @@ class CheckResultTest(unittest.TestCase):
         return self.write_raw(*[("td", cells[3], "갈래" if cells[4] == "문구" else cells[4], cells[6]) for cells in self.rows if cells[0] == "대조" and "`td`" in cells[8]],
                               ("thead", "선", "색", "#d0d0d0"))
 
+    def write_build(self, *files, at=READ_AT):
+        """measure.js 출력 하나. files 는 끝의 「# 빌드」 줄에 적힌 스크립트 이름이고, 없으면 그 줄이 없는 옛 출력이다"""
+        path = self.write_result(f"raw-{len(os.listdir(self.folder.name))}.tsv", [row("대조", "다른 표", "p", "글자", "색", "", "#1a2b3c", "", "`p`", at)])
+
+        with open(path, "a", encoding="utf-8") as target:
+            target.write(f"# 빌드: {', '.join(files)}\n" if files else "")
+
+        return path
+
     def write_result(self, name, rows):
         return self.write(name, RESULT_COLUMNS, [[str(number), *cells] for number, cells in enumerate(rows, 1)])
 
@@ -393,6 +402,28 @@ class CheckResultTest(unittest.TestCase):
         count[5:7] = ["5", "3"]
         self.assert_fails("화면 값이 원본 (--raw) 과 다르다", "--raw", self.write_good_raw(), raw)
 
+    def test_build_changed_while_measuring_is_notice(self):
+        before = self.write_build("garden/assets/main-Kp7RtWz4.js")
+        after = self.write_build("garden/assets/main-Hn5YcLe-.js", at=LATER)
+
+        # 준 순서가 아니라 잰 순서로 본다
+        code, output = self.check("--raw", after, self.write_good_raw(), before)
+        self.assertEqual(code, 0, output)
+        self.assertIn("재는 도중에 빌드가 바뀌었다", output)
+        self.assertIn(f"{os.path.basename(after)} ({LATER}) 부터 garden/assets/main: Kp7RtWz4 → Hn5YcLe-", output)
+
+    def test_same_or_unknown_build_is_silent(self):
+        same = [self.write_build("garden/assets/main-Kp7RtWz4.js"), self.write_build("garden/assets/main-Kp7RtWz4.js", "desk/app.5e1d7c9a.js", at=LATER)]
+        # 같은 이름의 조각이 여럿이면 연 창마다 일부만 나온다
+        pieces = [self.write_build("desk/index-Tq8VbJs2.js", "desk/index-B3xK9aQz.js"), self.write_build("desk/index-Tq8VbJs2.js", "desk/index-Zk81mPqe.js", at=LATER)]
+        unknown = [self.write_build("알 수 없음 — 스크립트 이름에 빌드마다 바뀌는 글자가 없다"), self.write_build()]
+
+        for name, outputs in (("같은 빌드", same), ("여럿인 조각", pieces), ("모르는 빌드 · 옛 출력", unknown)):
+            with self.subTest(name=name):
+                code, output = self.check("--raw", self.write_good_raw(), *outputs)
+                self.assertEqual(code, 0, output)
+                self.assertNotIn("빌드가 바뀌었다", output)
+
     def test_full_size_capture_is_not_evidence_for_icon(self):
         target = find(self.rows, "전체 보기", "색")
         target[8] = "노드 12:40 · 양쪽 캡처로 봄"
@@ -521,6 +552,49 @@ class CheckResultTest(unittest.TestCase):
         find(self.rows, "사진", "있고 없음")[8] = "노드 12:70 · 결정 2"
 
         self.assert_fails("디자이너에게 알린 날짜가 없다")
+
+    def check_told(self, requested="", who="사용자", evidence=""):
+        find(self.rows, "사진", "있고 없음")[8] = f"노드 12:70 · 결정 2{evidence}"
+
+        return self.check(decisions=[DECISIONS[0], ["2", "01-02", who, "사진은 서버 응답이 생기면 넣는다", "12:70", requested]])
+
+    def test_told_designer(self):
+        told = [{"requested": "01-02"}, {"requested": "알림 (2026-01-02)"}, {"requested": "01-02 요청, 아직 답 없음"}, {"evidence": " · 디자이너에게 01-02 물음"}, {"who": "디자이너"}]
+
+        for options in told:
+            with self.subTest(options=options):
+                code, output = self.check_told(**options)
+                self.assertEqual(code, 0, output)
+                self.assertRegex(output, "시안과 다른 채로 둔 줄: 디자이너(에게 알림|가 정함) 1\n")
+                self.assertNotIn("알리지 않은 이유", output)
+
+    def test_not_told_with_reason_is_notice(self):
+        for options in ({"requested": "알리지 않음 — 공용 부품의 기본값 (01-02 정함)"}, {"evidence": " · 디자이너에게 알리지 않음 — 공용 부품의 기본값 (01-02 정함)"}):
+            with self.subTest(options=options):
+                code, output = self.check_told(**options)
+                self.assertEqual(code, 0, output)
+                self.assertIn("시안과 다른 채로 둔 줄: 알리지 않음 1\n", output)
+                self.assertRegex(output, r"알리지 않은 이유 1가지 .*\n  (결정 2|\d+번 줄의 근거) · 1줄 — 공용 부품의 기본값 \(01-02 정함\)\n")
+
+    def test_other_words_are_not_told(self):
+        for text in ("요청 안 함", "없음", "알리지 않음", "알리지 않음 —", "01-02 요청 안 함", "아직 안 보냄 (01-02 글만 써 둠)", "노드 12:70"):
+            with self.subTest(text=text):
+                code, output = self.check_told(text)
+                self.assertEqual(code, 1, output)
+                self.assertIn("「알리지 않음 — 이유」 를", output)
+                self.assertIn(f"결정 2 「{text}」", output)
+
+        for evidence in (" · 디자이너에게 알린 날짜 없음", " · 디자이너에게 01-02 까지 알리지 않음", " · 디자이너 시안 01-02 기준"):
+            with self.subTest(evidence=evidence):
+                self.assertEqual(self.check_told(evidence=evidence)[0], 1)
+
+    # 이유가 적힌 결정과 함께 가리켜도 빈 결정은 남는다
+    def test_every_untold_decision_needs_reason(self):
+        find(self.rows, "사진", "있고 없음")[8] = "노드 12:70 · 결정 1 · 결정 2"
+        reason = [*DECISIONS[0][:5], "알리지 않음 — 공용 부품의 기본값"]
+
+        self.assertIn("결정 2 「(빈칸)」", self.assert_fails("디자이너에게 알린 날짜가 없다", decisions=[reason, DECISIONS[1]]))
+        self.assertEqual(self.check(decisions=[reason, [*DECISIONS[1][:5], "알리지 않음 — 서버에 값이 없음"]])[0], 0)
 
     # 8. 결정 줄의 화면 값이 결정과 다르다 (그대로 둠으로 넘길 수 없다)
     def test_screen_differs_from_decision(self):
