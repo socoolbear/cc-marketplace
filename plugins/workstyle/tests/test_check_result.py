@@ -437,6 +437,20 @@ class CheckResultTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertIn("시안을 읽은 날보다 뒤에 잰 줄이 1개다", output)
 
+    # 기대가 늘어도 앞서 통과한 표는 실패하지 않고, 줄이 없는 기대만 알린다
+    def test_unmentioned_expectations_are_notice(self):
+        code, output = self.check()
+        self.assertEqual(code, 0, output)
+        self.assertIn("동작 줄에 나오지 않은 기대 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14 — ", output)
+
+        self.rows += [
+            row("동작", "올리기 · 늦은 응답", "지우기 버튼", "—", "누른 뒤", "지운 채로 남음 (기대 13)", "지운 채로 남음", "정상", "`button` 바꿔 띄운 응답"),
+            row("동작", "틀린 값을 고친 뒤", "이름 칸", "—", "오류 글", "없음 (기대 14)", "없음", "정상", "`input` 실제 데이터"),
+        ]
+        code, output = self.check()
+        self.assertEqual(code, 0, output)
+        self.assertIn("동작 줄에 나오지 않은 기대 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12 — ", output)
+
     # 6. 판정 낱말이 아니거나, 통과하지 않는 판정이 남았다
     def test_unknown_verdict(self):
         for verdict in ("경미", "범위 밖", "고침", "정상", ""):
