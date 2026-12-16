@@ -21,7 +21,8 @@
 
 요약의 「남은 줄」 은 안 닫힌 줄을 고칠 것 · 물음 · 볼 수 없음 (「미확인」 이고 근거에 「볼 수 없음 — 이유」) · 못 잰 것으로 나눈다.
 물음과 볼 수 없음만 남으면 「불통과」 가 아니라 「답 대기」 다. 통과는 아니다.
-「뺀 기능」 은 옛 화면의 기능을 「그대로 둠」 으로 닫은 동작 줄을 결정마다 묶은 것이다. 사용자가 정했다는 표시가 없거나, 사용자의 결정 하나로 기능을 둘 이상 뺐으면 알린다.
+사용자 · 디자이너가 정하지 않은 결정으로 「그대로 둠」 이나 결정 줄의 「맞음」 이 된 것은 무거운 갈래부터 결정마다 한 번 알린다. 사용자가 보고 뒤집을 수 있게 하려는 것이라 막지 않는다.
+「뺀 기능」 은 옛 화면의 기능을 「그대로 둠」 으로 닫은 동작 줄을 결정마다 묶은 것이다. 사용자가 정하지 않았으면 막고 (근거에 「동작만 달라짐 — 무엇이 어떻게」 가 있으면 알리기만 한다), 사용자의 결정 하나로 기능을 둘 이상 뺐으면 알린다.
 종료 코드: 0 통과 · 1 불통과나 답 대기 · 2 파일이나 쓰는 법이 틀렸다.
 표의 열과 판정 규칙은 references/tables.md, 꼭 잴 항목은 references/must-measure.md 에 있다.
 --raw 없이는 표에 적힌 것만 본다. 시안 쪽 값은 원본과 견주지 않으므로 표본을 다시 읽는다.
@@ -70,6 +71,9 @@ OLD_FEATURE = re.compile(r"옛 기능\s*(\d+)")
 SWAPPED_RESPONSE = "바꿔 띄"
 UNSEEN = "볼 수 없음"
 UNSEEN_REASON = re.compile(rf"{UNSEEN}\s*[—–-]\s*(\S[^·←]*)")
+CHANGED_ONLY = "동작만 달라짐"
+CHANGED_REASON = re.compile(rf"{CHANGED_ONLY}\s*[—–-]\s*(?!결정\s*\d)[^\s·]")
+EXPECTATION = re.compile(r"기대\s*(\d+)")
 HAND_READ = re.compile(r"손으로 읽음\s*[—–-]\s*\S")
 SPACING = re.compile(r"자간 (-?[\d.]+)")
 SELECTOR = re.compile(r"`([^`]*)`")
@@ -108,6 +112,14 @@ SKIPPED_DIRS = {".git", "node_modules", "dist", "build", "coverage", "__tests__"
 SKIPPED_FILE = re.compile(r"\.(?:test|spec|stories|mock)\.|\.(?:png|jpe?g|gif|webp|ico|woff2?|ttf|zip|pdf|lock|map)$", re.IGNORECASE)
 MIN_SAMPLE_LENGTH = 3
 SHOWN = 20
+SHOWN_LENGTH = 50
+IN_DESIGN = "시안의 값과 다름"
+SESSION_KINDS = {
+    "옛 화면과 다름": "기능을 빼거나 좁힌 것이면 사용자만 정한다. 남긴 것은 보고에 옮긴다",
+    "동작이 기대와 다름": "이 일에서 고칠 수 없는 것만 남기고, 나머지는 고치거나 「물음」 으로 바꾼다. 남긴 것은 보고에 옮긴다",
+    "기준으로 삼아 맞음": "옛 화면에 있던 것을 빼거나 좁힌 결정이면 「물음」 으로 바꾼다. 남긴 것은 보고에 옮긴다",
+    IN_DESIGN: "공용 부품의 값처럼 고칠 수 없는 것만 남기고 고친다. 원문과 이유는 --all 로 보고 보고에 옮긴다",
+}
 
 
 class InputError(Exception):
@@ -465,9 +477,75 @@ def find_dropped_rows(rows):
     return [row for row in kept if old_features_of(row) and not UNSEEN_REASON.search(row["근거"])]
 
 
-def is_decided_by_user(decision):
+def strip_notes(text):
+    return re.sub(r"\s*\([^)]*\)", "", text).strip()
+
+
+def decider_of(decision):
     """괄호 안은 전한 사람이나 덧붙인 말이라 보지 않는다 (「디자이너 (사용자가 전함)」)"""
-    return "사용자" in re.sub(r"\([^)]*\)", "", decision["누가"])
+    return strip_notes(decision["누가"])
+
+
+def is_decided_by_user(decision):
+    return "사용자" in decider_of(decision)
+
+
+def group_session_decisions(rows, decisions):
+    """사용자 · 디자이너가 정하지 않았는데 줄을 닫는 데 쓰인 결정을 무거운 갈래부터 나눈다 {갈래: [(결정, 줄들)]}. 결정은 앞 갈래에 한 번만 넣는다"""
+    closed = group_by_decision([row for row in rows if row["판정"] == "그대로 둠" or is_matched_decision(row)])
+    by_session = [decision for decision in decisions if not re.search("사용자|디자이너", decider_of(decision))]
+    used = [(decision, closed[decision["번호"]]) for decision in by_session if decision["번호"] in closed]
+
+    return {kind: [entry for entry in used if kind_of_use(entry[1]) == kind] for kind in SESSION_KINDS}
+
+
+def is_matched_decision(row):
+    """세션이 스스로 쓴 결정을 기준으로 삼으면 빠진 것도 「맞음」 이 된다"""
+    return row["부분"] == "결정" and row["판정"] == "맞음"
+
+
+def kind_of_use(rows):
+    """원문의 낱말로 가르면 잘못 잡으므로 표의 열로만 가른다.
+    결정마다 결정 줄이 있어야 하므로, 대조 줄도 닫은 결정은 시안의 값을 정한 것으로 본다. 그래야 공용 부품의 값이 앞 갈래를 채우지 않는다"""
+    parts = {row["부분"] for row in rows}
+    old, behavior, standard, design = SESSION_KINDS
+
+    if find_dropped_rows(rows):
+        return old
+
+    if "동작" in parts:
+        return behavior
+
+    return design if "대조" in parts and not has_absent_standard(rows) else standard
+
+
+def describe_session_kind(kind, entries, show_all):
+    if kind == IN_DESIGN and not show_all:
+        return [" · ".join(f"결정 {decision['번호']} ({sum(row['부분'] == '대조' for row in rows)}줄)" for decision, rows in entries)]
+
+    return [describe_session_decision(*entry) for entry in sorted(entries, key=lambda entry: not has_absent_standard(entry[1]))]
+
+
+def describe_session_decision(decision, rows):
+    parts = Counter(row["부분"] for row in rows)
+    features = list_old_features(find_dropped_rows(rows))
+    expectations = list(dict.fromkeys(number for row in rows if row["부분"] == "동작" for number in EXPECTATION.findall(row["기준 값"])))
+    marks = [f"옛 기능 {', '.join(features)}"] if features else []
+    marks += [f"기대 {', '.join(expectations)}"] if expectations else []
+    marks += ["기준 값 「없음」"] if has_absent_standard(rows) else []
+    marks += [f"{part} {parts[part]}줄" for part in PARTS if parts[part]]
+    untold = KEPT_UNTOLD.match(decision["갱신 요청한 날"])
+    reason = f" — {cut(untold.group(1))}" if untold else ""
+
+    return f"결정 {decision['번호']} · {decider_of(decision) or '정한 사람 없음'} · {' · '.join(marks)} 「{cut(decision['원문'])}」{reason}"
+
+
+def has_absent_standard(rows):
+    return any(is_matched_decision(row) and strip_notes(row["기준 값"]) == "없음" for row in rows)
+
+
+def cut(text):
+    return text if len(text) <= SHOWN_LENGTH else f"{text[:SHOWN_LENGTH]}…"
 
 
 def find_undecided_drops(dropped, decisions):
@@ -477,12 +555,24 @@ def find_undecided_drops(dropped, decisions):
     return [row for row in dropped if not by_user & set(DECISION.findall(row["근거"]))]
 
 
-def group_by_decision(dropped):
-    """결정 번호 → 그 결정을 가리킨 뺀 기능 줄들. 가리킨 결정이 없으면 빈 번호로 묶는다"""
+def decisions_of(row):
+    """결정 줄은 번호를 기준 값에만 적기도 한다 (「새 창 (결정 1)」)"""
+    return DECISION.findall(f"{row['근거']} {row['기준 값']}" if row["부분"] == "결정" else row["근거"])
+
+
+def check_dropped(rows, decisions, report):
+    """옛 화면의 기능을 빼는 것은 사용자만 정한다. 동작만 달라졌다고 이유를 적은 줄은 알리기만 한다"""
+    for row in find_undecided_drops(find_dropped_rows(rows), decisions):
+        if not CHANGED_REASON.search(row["근거"]):
+            report.fail("그대로 둠", f"옛 화면의 기능인데 사용자가 정하지 않았다 (사용자에게 묻고 「물음」 으로 두거나, 만든다. 기능은 남고 동작만 달라졌으면 근거에 「{CHANGED_ONLY} — 무엇이 어떻게」)", row)
+
+
+def group_by_decision(rows):
+    """결정 번호 → 그 결정을 가리킨 줄들. 가리킨 결정이 없으면 빈 번호로 묶는다"""
     groups = OrderedDict()
 
-    for row in dropped:
-        for number in dict.fromkeys(DECISION.findall(row["근거"])) or [""]:
+    for row in rows:
+        for number in dict.fromkeys(decisions_of(row)) or [""]:
             groups.setdefault(number, []).append(row)
 
     return groups
@@ -1251,13 +1341,20 @@ def collect_notices(rows, frames, decisions, unsure, untold, options):
     same = [" = ".join(names) for names in captures if len(names) > 1]
     other_tools = find_other_tools(options.raw or [])
     dropped = find_dropped_rows(rows)
-    undecided = find_undecided_drops(dropped, decisions)
+    changed = [row for row in find_undecided_drops(dropped, decisions) if CHANGED_REASON.search(row["근거"])]
     shared = find_shared_decisions(dropped, decisions, options.all)
+    by_session = group_session_decisions(rows, decisions)
+    listed = {f"결정 {decision['번호']}" for entries in by_session.values() for decision, _ in entries}
+    untold = {key: count for key, count in untold.items() if key[0] not in listed}
     notices = []
 
-    if undecided:
-        numbers = list_numbers([row["번호"] for row in undecided], options.all)
-        notices.append((f"「뺀 기능」 {len(undecided)}줄에 사용자가 정했다는 표시가 없다 (뺀 것이면 사용자에게 묻는다. 기능은 남고 동작만 다르면 보고에 그렇게 적는다)", [numbers]))
+    for kind, entries in by_session.items():
+        if entries:
+            notices.append((f"사용자 · 디자이너가 정하지 않은 결정 — {kind} {len(entries)}개 ({SESSION_KINDS[kind]})", describe_session_kind(kind, entries, options.all)))
+
+    if changed:
+        numbers = list_numbers([row["번호"] for row in changed], options.all)
+        notices.append((f"사용자가 정하지 않고 「{CHANGED_ONLY}」 으로 닫은 옛 기능 {len(changed)}줄 (기능이 빠진 것이 아닌지 보고, 보고에 그렇게 적는다)", [numbers]))
 
     if shared:
         notices.append((f"결정 하나로 옛 기능을 둘 이상 뺀 사용자의 결정이 {len(shared)}개다 (원문과 그때의 질문에 이름이 있는 기능마다 결정을 한 줄로 나누고, 이름이 없는 기능은 「물음」 으로 바꾼다)", shared))
@@ -1472,7 +1569,7 @@ def print_summary(rows, frames, features, decisions, changes, expectations, orig
     followers = count_followers(rows)
     roots = [row for row in rows if not causes_of(row)]
     skipped = [row["요소"] for row in rows if is_skip(row, [SKIPPED])]
-    mentioned = {number for row in rows for number in re.findall(r"기대\s*(\d+)", row["기준 값"])}
+    mentioned = {number for row in rows for number in EXPECTATION.findall(row["기준 값"])}
     unmentioned = [number for number in expectations if number not in mentioned]
     compared = [row for row in rows if row["부분"] == "대조"]
     passed = [row for row in rows if row["판정"] in PASSING and row["부분"] != "결정"]
@@ -1572,6 +1669,7 @@ def main():
     origins = check_raw(rows, raw_rows, report)
     check_verdicts(rows, report)
     told, untold = check_kept(rows, decisions, report)
+    check_dropped(rows, decisions, report)
     check_decisions(rows, report)
     check_samples(rows, options.src, report)
     check_causes(rows, report)

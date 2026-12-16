@@ -770,10 +770,10 @@ class CheckResultTest(unittest.TestCase):
 
         self.assert_fails("디자이너에게 알린 날짜가 없다")
 
-    def check_told(self, requested="", who="사용자", evidence=""):
+    def check_told(self, requested="", who="사용자", evidence="", options=()):
         find(self.rows, "사진", "있고 없음")[8] = f"노드 12:70 · 결정 2{evidence}"
 
-        return self.check(decisions=[DECISIONS[0], ["2", "01-02", who, "사진은 서버 응답이 생기면 넣는다", "12:70", requested]])
+        return self.check(*options, decisions=[DECISIONS[0], ["2", "01-02", who, "사진은 서버 응답이 생기면 넣는다", "12:70", requested]])
 
     def test_told_designer(self):
         told = [{"requested": "01-02"}, {"requested": "알림 (2026-01-02)"}, {"requested": "01-02 요청, 아직 답 없음"}, {"evidence": " · 디자이너에게 01-02 물음"}, {"who": "디자이너"}]
@@ -826,23 +826,35 @@ class CheckResultTest(unittest.TestCase):
         self.assertIn("\n뺀 기능 1줄", output)
         self.assertIn("결정 3 · 사용자 · 옛 기능 1개 「지우기와 이름 잠금은 만들지 않는다」", output)
         self.assertRegex(output, r"\d+  옛 기능 1 「지우기 전에 확인 창을 띄운다」 → 버튼이 없음")
-        self.assertNotIn("사용자가 정했다는 표시가 없다", output)
+        self.assertNotIn("사용자가 정하지 않았다", output)
 
     def test_kept_rows_that_drop_nothing_are_not_listed(self):
         self.assertNotIn("뺀 기능", self.check()[1])
         self.assertNotIn("뺀 기능", self.drop_features(evidence="결정 3 · 볼 수 없음 — 지울 대상이 없음")[1])
 
-    def test_dropped_feature_without_user_is_notice(self):
-        for who, is_told in (("조율 세션", True), ("디자이너 (사용자가 전함)", True), ("사용자 (01-02 에 물음)", False), ("사용자 · 디자이너", False)):
+    # 알리기만 했더니 세션의 결정 그대로 통과했다. 기능을 빼는 것은 사용자만 정한다
+    def test_dropped_feature_without_user_fails(self):
+        for who, is_failed in (("조율 세션", True), ("디자이너 (사용자가 전함)", True), ("사용자 (01-02 에 물음)", False), ("사용자 · 디자이너", False)):
             with self.subTest(who=who):
                 self.rows = good_rows()
                 code, output = self.drop_features(who)
 
-                self.assertEqual(code, 0, output)
-                self.assertEqual(is_told, "사용자가 정했다는 표시가 없다" in output, output)
+                self.assertEqual(code, int(is_failed), output)
+                self.assertEqual(is_failed, "옛 화면의 기능인데 사용자가 정하지 않았다" in output, output)
 
         self.rows = good_rows()
-        self.assertNotIn("사용자가 정했다는 표시가 없다", self.drop_features("조율 세션", "결정 3 · 결정 1")[1])
+        self.assertEqual(self.drop_features("조율 세션", "결정 3 · 결정 1")[0], 0)
+
+    def test_changed_behavior_without_user_is_notice(self):
+        for note, is_failed in (("동작만 달라짐 — 확인 창 대신 되돌리기가 나옴", False), ("동작만 달라짐", True), ("동작만 달라짐 —", True), ("동작만 달라짐 — · 01-02", True)):
+            for evidence in (f"결정 3 · {note}", f"{note} · 결정 3"):
+                with self.subTest(evidence=evidence):
+                    self.rows = good_rows()
+                    code, output = self.drop_features("조율 세션", evidence)
+
+                    self.assertEqual(code, int(is_failed), output)
+                    self.assertEqual(is_failed, "옛 화면의 기능인데 사용자가 정하지 않았다" in output, output)
+                    self.assertEqual(not is_failed, "「동작만 달라짐」 으로 닫은 옛 기능 1줄" in output, output)
 
     def test_features_dropped_by_one_decision_are_grouped(self):
         find(self.rows, "이름 칸", "고치기")[6:9] = ["고칠 수 있음", "그대로 둠", "옛 기능 2 · `input` 결정 3"]
@@ -875,7 +887,7 @@ class CheckResultTest(unittest.TestCase):
 
         output = self.drop_both("결정 3", "조율 세션")[1]
         self.assertNotIn(message, output)
-        self.assertIn("사용자가 정했다는 표시가 없다", output)
+        self.assertIn("사용자가 정하지 않았다", output)
 
     def test_one_feature_seen_in_many_rows_is_not_many_features(self):
         self.rows.append(row("동작", "지우기", "메뉴의 지우기", "—", "누르면", "확인 창 (옛 기능 1)", "항목이 없음", "그대로 둠", "`li` 결정 3"))
@@ -887,6 +899,64 @@ class CheckResultTest(unittest.TestCase):
 
         self.assertEqual(code, 1, output)
         self.assertIn("결정 없음 · 옛 기능 1개", output)
+
+    # 사용자 · 디자이너가 정하지 않은 결정은 사용자가 보고 뒤집을 수 있게 알린다
+    def test_kept_by_session_is_notice(self):
+        untold = "알리지 않음 — 공용 부품의 값"
+
+        for who, shown in (("사용자", ""), ("디자이너", ""), ("사용자 (조율 세션이 전함)", ""), ("디자이너 (사용자가 전함)", ""), ("사용자 · 조율 세션", ""),
+                           ("조율 세션", "조율 세션"), ("하위 세션 (추천대로 정함, 사용자에게 안 물음)", "하위 세션"), ("", "정한 사람 없음")):
+            with self.subTest(who=who):
+                code, output = self.check_told(untold, who)
+                self.assertEqual(code, 0, output)
+                self.assertEqual(bool(shown), "정하지 않은 결정 — 시안의 값과 다름 1개" in output, output)
+
+                if shown:
+                    self.assertNotIn("알리지 않은 이유", output)
+                    self.assertIn("\n  결정 2 (1줄)\n", output)
+                    self.assertIn(f"\n  결정 2 · {shown} · 대조 1줄 「사진은 서버 응답이 생기면 넣는다」 — 공용 부품의 값\n", self.check_told(untold, who, options=["--all"])[1])
+
+    def test_reason_written_on_row_is_still_listed(self):
+        output = self.check_told("", "조율 세션", " · 디자이너에게 알리지 않음 — 줄에 적은 이유")[1]
+
+        self.assertIn("알리지 않은 이유 1가지", output)
+        self.assertIn("줄에 적은 이유", output)
+
+    # 모두 같은 무게로 보이면 사용자에게 알릴 몇 건이 공용 부품의 기본값 사이에 묻힌다
+    def test_session_decisions_are_split_by_weight(self):
+        find(self.rows, "사진", "있고 없음")[8] = "노드 12:70 · 결정 3"
+        self.rows.append(row("결정", "목록 표", "고르는 칸", "누르는 것", "첫 글", "고르세요 (결정 4)", "고르세요", "맞음", "`select`"))
+        self.rows.append(row("결정", "목록 표", "고르는 칸", "누르는 것", "지우는 선택지", "없음", "없음", "맞음", "결정 5 · `select`"))
+        self.rows.append(row("결정", "목록 표", "사진", "누르는 것", "사진 자리", "비워 둠", "비워 둠", "맞음", "결정 3 · `img`"))
+        self.rows.append(row("동작", "고르는 칸", "고르는 칸", "—", "누르면", "바로 열림 (기대 8)", "늦게 열림", "그대로 둠", "`select` 결정 6"))
+        self.rows.append(row("동작", "고르는 칸", "고르는 칸", "—", "닫으면", "처음으로 돌아감", "안 돌아감", "그대로 둠", "`select` 결정 7 · 결정 4"))
+        self.rows.append(row("동작", "지우기", "메뉴의 지우기", "—", "누르면", "확인 창 (옛 기능 1)", "되돌리기", "그대로 둠", "`li` 결정 8 · 결정 6 · 동작만 달라짐 — 되돌리기로 바뀜"))
+        mine = [[str(number), "01-02", "하위 세션", words, "", "알리지 않음 — 시안에 없음"] for number, words in enumerate(("사진은 두지 않는다", "첫 글은 이렇다", "가" * 80, "늦어도 둔다", "돌아가지 않는다", "되돌리기로 한다"), 3)]
+        code, output = self.check(decisions=[DECISIONS[0], *mine])
+        titles = re.findall(r"알림: 사용자 · 디자이너가 정하지 않은 결정 — (.+?개)", output)
+
+        self.assertEqual(code, 0, output)
+        self.assertEqual(titles, ["옛 화면과 다름 2개", "동작이 기대와 다름 2개", "기준으로 삼아 맞음 1개", "시안의 값과 다름 1개"])
+        self.assertIn("\n  결정 6 · 하위 세션 · 옛 기능 1 · 기대 8 · 동작 2줄 「늦어도 둔다」 — 시안에 없음\n  결정 8 · 하위 세션 · 옛 기능 1 · 동작 1줄 「", output)
+        self.assertIn("\n  결정 4 · 하위 세션 · 결정 1줄 · 동작 1줄 「", output)
+        self.assertIn(f"\n  결정 5 · 하위 세션 · 기준 값 「없음」 · 결정 1줄 「{'가' * 50}…」 — 시안에 없음\n", output)
+        self.assertIn("\n  결정 3 (1줄)\n", output)
+
+        for number in range(4, 9):
+            self.assertEqual(output.split("정하지 않은 결정 — ", 1)[1].count(f"\n  결정 {number} · 하위 세션"), 1, output)
+
+    # 세션이 스스로 쓴 결정을 기준으로 삼으면 옛 기능이 빠져도 「맞음」 이 된다
+    def test_absent_standard_by_session_comes_first(self):
+        self.rows.append(row("결정", "목록 표", "고르는 칸", "누르는 것", "첫 글", "고르세요", "고르세요", "맞음", "`select` 결정 3"))
+        self.rows.append(row("결정", "목록 표", "고르는 칸", "누르는 것", "지우는 선택지", "없음", "없음", "맞음", "`select` 결정 4"))
+        mine = [["3", "01-02", "하위 세션", "첫 글은 이렇다", "", ""], ["4", "01-02", "하위 세션", "지우는 선택지는 두지 않는다", "", ""]]
+        code, output = self.check(decisions=[*DECISIONS, *mine])
+
+        self.assertEqual(code, 0, output)
+        self.assertLess(output.index("  결정 4 · 하위 세션 · 기준 값 「없음」"), output.index("  결정 3 · 하위 세션"))
+
+    def test_no_session_decision_no_notice(self):
+        self.assertNotIn("정하지 않은 결정", self.check()[1])
 
     # 8. 결정 줄의 화면 값이 결정과 다르다 (그대로 둠으로 넘길 수 없다)
     def test_screen_differs_from_decision(self):
