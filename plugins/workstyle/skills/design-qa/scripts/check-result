@@ -21,7 +21,7 @@
 
 요약의 「남은 줄」 은 안 닫힌 줄을 고칠 것 · 물음 · 볼 수 없음 (「미확인」 이고 근거에 「볼 수 없음 — 이유」) · 못 잰 것으로 나눈다.
 물음과 볼 수 없음만 남으면 「불통과」 가 아니라 「답 대기」 다. 통과는 아니다.
-「뺀 기능」 은 옛 화면의 기능을 「그대로 둠」 으로 닫은 동작 줄을 결정마다 묶은 것이다. 사용자가 정했다는 표시가 없으면 알린다.
+「뺀 기능」 은 옛 화면의 기능을 「그대로 둠」 으로 닫은 동작 줄을 결정마다 묶은 것이다. 사용자가 정했다는 표시가 없거나, 사용자의 결정 하나로 기능을 둘 이상 뺐으면 알린다.
 종료 코드: 0 통과 · 1 불통과나 답 대기 · 2 파일이나 쓰는 법이 틀렸다.
 표의 열과 판정 규칙은 references/tables.md, 꼭 잴 항목은 references/must-measure.md 에 있다.
 --raw 없이는 표에 적힌 것만 본다. 시안 쪽 값은 원본과 견주지 않으므로 표본을 다시 읽는다.
@@ -475,6 +475,29 @@ def find_undecided_drops(dropped, decisions):
     by_user = {decision["번호"] for decision in decisions if is_decided_by_user(decision)}
 
     return [row for row in dropped if not by_user & set(DECISION.findall(row["근거"]))]
+
+
+def group_by_decision(dropped):
+    """결정 번호 → 그 결정을 가리킨 뺀 기능 줄들. 가리킨 결정이 없으면 빈 번호로 묶는다"""
+    groups = OrderedDict()
+
+    for row in dropped:
+        for number in dict.fromkeys(DECISION.findall(row["근거"])) or [""]:
+            groups.setdefault(number, []).append(row)
+
+    return groups
+
+
+def list_old_features(rows):
+    return list(dict.fromkeys(feature for row in rows for feature in old_features_of(row)))
+
+
+def find_shared_decisions(dropped, decisions, show_all):
+    """사용자가 정한 결정 하나로 옛 기능을 둘 이상 뺀 것. 다른 기능을 두고 한 말을 넓혀 썼는지는 사람이 원문을 보고 가른다"""
+    by_user = {decision["번호"] for decision in decisions if is_decided_by_user(decision)}
+    shared = [(number, list_old_features(group), group) for number, group in group_by_decision(dropped).items() if number in by_user]
+
+    return [f"결정 {number} · 옛 기능 {', '.join(features)} · {list_numbers([row['번호'] for row in group], show_all)}" for number, features, group in shared if len(features) > 1]
 
 
 def check_items(rows, must_measure, report):
@@ -1227,12 +1250,17 @@ def collect_notices(rows, frames, decisions, unsure, untold, options):
     captures = read_captures(options.captures) if options.captures else []
     same = [" = ".join(names) for names in captures if len(names) > 1]
     other_tools = find_other_tools(options.raw or [])
-    undecided = find_undecided_drops(find_dropped_rows(rows), decisions)
+    dropped = find_dropped_rows(rows)
+    undecided = find_undecided_drops(dropped, decisions)
+    shared = find_shared_decisions(dropped, decisions, options.all)
     notices = []
 
     if undecided:
         numbers = list_numbers([row["번호"] for row in undecided], options.all)
         notices.append((f"「뺀 기능」 {len(undecided)}줄에 사용자가 정했다는 표시가 없다 (뺀 것이면 사용자에게 묻는다. 기능은 남고 동작만 다르면 보고에 그렇게 적는다)", [numbers]))
+
+    if shared:
+        notices.append((f"결정 하나로 옛 기능을 둘 이상 뺀 사용자의 결정이 {len(shared)}개다 (원문과 그때의 질문에 이름이 있는 기능마다 결정을 한 줄로 나누고, 이름이 없는 기능은 「물음」 으로 바꾼다)", shared))
 
     if untold:
         details = [f"{source} · {count}줄 — {reason}" for (source, reason), count in untold.items()]
@@ -1304,17 +1332,12 @@ def print_dropped(dropped, decisions, features):
 
     by_number = {decision["번호"]: decision for decision in decisions}
     names = {feature["번호"]: feature["기능"] for feature in features}
-    groups = OrderedDict()
-
-    for row in dropped:
-        for number in dict.fromkeys(DECISION.findall(row["근거"])) or [""]:
-            groups.setdefault(number, []).append(row)
 
     print(f"\n뺀 기능 {len(dropped)}줄 (옛 화면의 기능을 「그대로 둠」 으로 닫은 줄. 동작만 달라진 것도 든다)")
 
-    for number, group in groups.items():
+    for number, group in group_by_decision(dropped).items():
         decision = by_number.get(number)
-        count = len({feature for row in group for feature in old_features_of(row)})
+        count = len(list_old_features(group))
         title = f"결정 {number} · {decision['누가'] if decision else '목록에 없음'}" if number else "결정 없음"
         hint = " (항목마다 정한 것인지 원문을 본다)" if count > 1 else ""
         words = f" 「{decision['원문']}」" if decision else ""

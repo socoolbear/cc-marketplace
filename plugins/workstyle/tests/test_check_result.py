@@ -851,6 +851,37 @@ class CheckResultTest(unittest.TestCase):
         self.assertIn("\n뺀 기능 2줄", output)
         self.assertIn("결정 3 · 사용자 · 옛 기능 2개 (항목마다 정한 것인지 원문을 본다) 「지우기와 이름 잠금은 만들지 않는다」", output)
 
+    # 사용자가 다른 기능을 두고 한 말을 넓혀 쓴 것은 「누가」 만 봐서는 모른다. 기능마다 결정을 한 줄로 나누면 알림이 사라진다
+    def drop_both(self, second, who="사용자"):
+        self.rows = good_rows()
+        find(self.rows, "지우기 버튼", "누르면")[6:9] = ["버튼이 없음", "그대로 둠", "`div` 결정 3"]
+        find(self.rows, "이름 칸", "고치기")[6:9] = ["칸이 없음", "그대로 둠", f"옛 기능 2 · `input` {second}"]
+        decisions = [[number, "01-02", who, "「둘 다 없어도 돼요」 — 물은 것: 지우기, 이름 잠금", "", ""] for number in ("3", "4") if number in f"3 {second}"]
+
+        return self.check(decisions=[*DECISIONS, *decisions])
+
+    def test_user_decision_that_drops_many_features_is_notice(self):
+        message = "결정 하나로 옛 기능을 둘 이상 뺀 사용자의 결정이"
+        code, output = self.drop_both("결정 3")
+
+        self.assertEqual(code, 0, output)
+        self.assertIn(message, output)
+        self.assertRegex(output, r"\n  결정 3 · 옛 기능 1, 2 · 줄 \d+, \d+\n")
+
+        code, output = self.drop_both("결정 4")
+        self.assertEqual(code, 0, output)
+        self.assertIn("뺀 기능 2줄", output)
+        self.assertNotIn(message, output)
+
+        output = self.drop_both("결정 3", "조율 세션")[1]
+        self.assertNotIn(message, output)
+        self.assertIn("사용자가 정했다는 표시가 없다", output)
+
+    def test_one_feature_seen_in_many_rows_is_not_many_features(self):
+        self.rows.append(row("동작", "지우기", "메뉴의 지우기", "—", "누르면", "확인 창 (옛 기능 1)", "항목이 없음", "그대로 둠", "`li` 결정 3"))
+
+        self.assertNotIn("옛 기능을 둘 이상 뺀", self.drop_features()[1])
+
     def test_dropped_feature_without_decision_still_fails(self):
         code, output = self.drop_features(evidence="시안에 없음")
 
