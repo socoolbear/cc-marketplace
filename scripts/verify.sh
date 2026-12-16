@@ -11,6 +11,17 @@ fail() {
   failures=$((failures + 1))
 }
 
+# showFailedLines — 시험 출력 (stdin) 에서 실패한 줄과 바로 뒤에 이어지는 까닭 (여러 줄인 기대 값 · 실제 값, unittest 출력) 을 낸다.
+# 실패 줄부터 다음 통과 줄이나 집계 줄 앞까지다. 시험마다 꼴이 다르다 — 실패는 모두 "FAIL <이름> — <까닭>" 이고 (Python 시험이 죽으면 Traceback),
+# 통과는 taskspace 가 PASS, 나머지가 ok 다. 까닭에 섞인 unittest 의 통과 줄 ("… ... ok") 은 빼되, FAIL 줄 끝에 붙은 것은 남긴다
+showFailedLines() {
+  LC_ALL=C awk '
+    /^(PASS |ok   |건너뜀 |---$|통과 [0-9]+ · 실패 |검사 [0-9]+건 · 실패 )/ { failing = 0 }
+    /^(FAIL[: ]|ERROR: |Traceback \(most recent call last\):)/ { failing = 1 }
+    failing && (/^FAIL / || !/ \.\.\. ok$/)
+  '
+}
+
 echo "== 매니페스트 JSON 파싱"
 for manifest in .claude-plugin/marketplace.json plugins/*/.claude-plugin/plugin.json; do
   python3 -m json.tool "${manifest}" >/dev/null || fail "JSON ${manifest}"
@@ -125,7 +136,11 @@ PY
 echo "== 플러그인 시험"
 for suite in plugins/*/tests/run.sh; do
   if ! output="$(bash "${suite}" 2>&1)"; then
-    echo "${output}" | tail -40
+    echo "-- 실패한 줄 (${suite})"
+    echo "${output}" | showFailedLines
+    echo "-- 출력 끝 40줄 (${suite})"
+    # 끝부분은 들여 쓴다 — health.sh 가 줄 머리의 FAIL 을 세므로 위에 나온 실패가 두 번 잡히지 않게 한다
+    echo "${output}" | tail -40 | LC_ALL=C sed 's/^/  /'
     fail "시험 ${suite}"
   fi
 done
