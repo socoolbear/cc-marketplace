@@ -12,7 +12,7 @@ description: Figma 시안이 있는 화면을 만들거나 고칠 때 만드는 
 | [`references/build-brief.md`](references/build-brief.md) | 구현을 맡기는 글의 틀 |
 | [`references/repo-notes.md`](references/repo-notes.md) | 저장소 지침에 두는 「화면 작업」 절의 틀 |
 | `${CLAUDE_PLUGIN_ROOT}/skills/design-qa/references/must-measure.md` | 요소 종류별 꼭 잴 항목과 동작 확인의 기대 — 만들기 전에 읽는다 |
-| `${CLAUDE_PLUGIN_ROOT}/skills/design-qa/references/reading.md` | 시안 복사 · 시안 줄이 나오는 법 · 짝 파일 · 옛 화면의 기능 목록 · 응답 바꿔 띄우기 — 시작 전에 읽는다 |
+| `${CLAUDE_PLUGIN_ROOT}/skills/design-qa/references/reading.md` | 시안 복사 · 시안 줄이 나오는 법 · 짝 파일 · 옛 화면의 기능 목록 · 응답 바꿔 띄우기 · 키가 듣지 않을 때 — 시작 전에 읽는다 |
 | `${CLAUDE_PLUGIN_ROOT}/skills/design-qa/references/tables.md` | 프레임 색인 · 옛 화면의 기능 목록 · 결정 목록 · 결과표의 열과 값 적는 법 — 구현 기록을 쓰기 전에 읽는다 |
 | `${CLAUDE_PLUGIN_ROOT}/skills/design-qa/scripts/figma-read` | 시안 복사본을 값으로 푼다. 쓰는 법은 파일 첫머리에 있다 |
 | `${CLAUDE_PLUGIN_ROOT}/skills/design-qa/scripts/measure.js` | 띄운 화면의 값을 잰다. 쓰는 법은 파일 첫머리에 있다 |

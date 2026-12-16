@@ -10,7 +10,7 @@ description: 구현한 화면이 Figma 시안과 같은지 QA 하고, 다른 곳
 | 파일 | 쓰는 때 |
 |---|---|
 | [`references/must-measure.md`](references/must-measure.md) | 요소 종류별 꼭 잴 항목, 동작 확인의 기대 — 재기 전에 읽는다 |
-| [`references/reading.md`](references/reading.md) | 시안 복사 · 옛 화면의 기능 목록 · 짝 파일 · 응답 바꿔 띄우기 — 시작 전에 읽는다 |
+| [`references/reading.md`](references/reading.md) | 시안 복사 · 옛 화면의 기능 목록 · 짝 파일 · 응답 바꿔 띄우기 · 키가 듣지 않을 때 — 시작 전에 읽는다 |
 | [`references/tables.md`](references/tables.md) | 프레임 색인 · 옛 화면의 기능 목록 · 결정 목록 · 결과표의 열과 예, 판정 규칙 — 표를 쓰기 전에 읽는다 |
 | [`references/qa-brief.md`](references/qa-brief.md) | QA 담당에게 주는 글의 틀 |
 | `scripts/figma-read` · `scripts/measure.js` · `scripts/check-result` | 시안 값 풀기 · 화면 값 재기 · 결과표 검사. 쓰는 법은 파일 첫머리에 있다 |
