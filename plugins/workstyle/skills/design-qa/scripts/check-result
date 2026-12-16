@@ -2,9 +2,10 @@
 """결과표 (TSV) 를 검사하고 사람이 읽을 요약을 낸다 (python3 표준 라이브러리만).
 
   check-result <결과표.tsv> --frames <프레임 색인.tsv> [--old-features <옛 화면의 기능 목록.tsv>] [--decisions <결정 목록.tsv>]
-               [--raw <measure.js 출력.tsv> …] [--prev <지난 결과표.tsv>] [--now <다시 읽은 시안 줄.tsv>] [--src <코드 폴더>] [--small] [--all]
+               [--raw <measure.js 출력.tsv> …] [--captures <캡처 폴더>] [--prev <지난 결과표.tsv>] [--now <다시 읽은 시안 줄.tsv>] [--src <코드 폴더>] [--small] [--all]
 
   --raw        measure.js 가 낸 줄을 고치지 않고 남긴 파일들. 화면 값이 근거에 적힌 선택자의 원본 값과 같은지 본다 (완료 전 검사에는 꼭 준다)
+  --captures   증거 캡처를 둔 폴더. 이름만 다르고 내용이 같은 파일을 알린다 (무엇이 찍혔는지는 사람이 열어 본다)
   --old-features  이미 있던 화면의 기능 · 동작 목록. 항목마다 「동작」 줄이 있어야 한다.
                옛 화면이 없으면 파일 대신 결과표에 `동작 | 옛 화면 없음 | 이유` 줄을 적는다 (작은 수정은 둘 다 없어도 된다)
   --decisions  Figma 와 다르게 하기로 한 결정. 없으면 결정이 하나도 없는 것으로 본다
@@ -20,6 +21,7 @@
 """
 
 import argparse
+import hashlib
 import os
 import re
 import sys
@@ -40,6 +42,7 @@ VERDICTS = {
     "동작": {"정상", "결함", "미확인", "물음", "그대로 둠"},
 }
 NOT_IN_DESIGN = "시안에 없음"
+NO_DESIGN = "시안 없음"
 SKIPPED = "생략"
 NO_OLD_SCREEN = "옛 화면 없음"
 PRESSABLE_PLACE = "누르는 자리"
@@ -64,6 +67,11 @@ NOT_LISTED = re.compile(r"위 (\d+)줄은 목록이 아님")
 # 스크립트가 재지 않고 사람이 보거나 눌러서 적는 항목
 WRITTEN_ITEMS = {"꼴", "누르면", "올렸을 때"}
 CAUSE = re.compile(r"←\s*(\d+)(?![\d:])")
+SEARCHED = re.compile(r"찾아본 곳\s*[—–-]\s*\S")
+# 정해진 낱말 (시안 없음) 대신 말로 적은 것
+LOOSE_NO_DESIGN = re.compile(r"(?:시안(?:이|은|에|에는)?|프레임(?:이)?|Figma\s*(?:에|에는)?)\s*(?:없음|없다|없어|안 나옴)", re.IGNORECASE)
+INNER_WINDOW = re.compile(r"^# 안에 든 창: 노드 (\d+:\d+) (.+)$")
+CAPTURE_FILE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
 TOLD_DESIGNER = re.compile(r"디자이너[^·/|]*?\d{1,2}-\d{1,2}")
 SAMPLE = re.compile(r"\(예 (.+)\)\s*$")
 HEX = re.compile(r"#([0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3})(?![0-9a-f])(?:@([\d.]+)|\s+([\d.]+)%)?", re.IGNORECASE)
@@ -117,6 +125,26 @@ def read_table(path, columns):
         rows.append(dict(zip(columns, cells + [""] * (len(columns) - len(cells)))))
 
     return rows
+
+
+def read_inner_windows(path):
+    """색인에 남은 「# 안에 든 창」 줄 → [(노드, 설명)]. figma-read --list 가 큰 프레임 안에서 찾은 모달 · 메뉴 · 툴팁이다"""
+    with open(path, encoding="utf-8-sig") as source:
+        return [match.groups() for match in map(INNER_WINDOW.match, source.read().splitlines()) if match]
+
+
+def read_captures(folder):
+    """내용이 같은 캡처끼리 묶은 파일 이름들"""
+    groups = defaultdict(list)
+
+    for parent, _, names in os.walk(folder):
+        for name in filter(CAPTURE_FILE.search, names):
+            path = os.path.join(parent, name)
+
+            with open(path, "rb") as content:
+                groups[hashlib.sha256(content.read()).hexdigest()].append(os.path.relpath(path, folder))
+
+    return sorted(sorted(names) for names in groups.values())
 
 
 def read_rules(path):
@@ -348,6 +376,31 @@ def check_notes(compared, notes, report):
     for note in notes:
         if not any((node, squeeze(note["상태"])) in written for node in cited_nodes(note["주소"])):
             report.fail("빠진 줄", "색인의 주석 항목인데 줄이 없다 (기준 값은 원문 그대로 적는다)", detail=f"{note['프레임']} ({note['주소']}) 「{note['상태']}」")
+
+
+def check_searched(rows, report):
+    """「시안 없음」 은 파일 전체에서 찾아본 뒤에 적는다. 정해진 낱말로 적지 않은 줄은 확실하지 않으므로 돌려주어 알리기만 한다"""
+    unsure = []
+
+    for row in rows:
+        if SEARCHED.search(row["근거"]):
+            continue
+
+        if drop_marks(row["기준 값"]) == NO_DESIGN:
+            report.fail("값과 근거", "「시안 없음」 인데 무엇을 찾아봤는지 없다 (근거에 「찾아본 곳 — 파일의 어느 구역을 어떤 말로」)", row)
+        elif row["기준 값"] != NOT_IN_DESIGN and LOOSE_NO_DESIGN.search(f"{row['기준 값']} {row['근거']}"):
+            unsure.append(f"{row['번호']}  {place(row)}")
+
+    return unsure
+
+
+def find_unseen_windows(rows, frames, windows):
+    """큰 프레임 안에 든 창 가운데 색인에도, 대조 줄의 근거에도 없는 것"""
+    addresses = [frame["주소"] for frame in frames if frame["구분"] == "프레임"]
+    addresses += [row["근거"] for row in rows if row["부분"] == "대조" and row["종류"] != "주석"]
+    seen = {node.split(";")[0] for address in addresses for node in cited_nodes(address)}
+
+    return [f"노드 {node} {description}" for node, description in windows if node not in seen]
 
 
 def check_old_features(rows, features, is_small, report):
@@ -739,8 +792,26 @@ def is_design_value(row, latest):
     return not is_written_by_hand and has_value(latest["항목"], latest["기준 값"])
 
 
+def restore_numbers(rows, fresh):
+    """공용 부품이 새 판으로 바뀌면 부품 안쪽 노드의 번호가 모두 바뀐다. 표에 없는 안쪽 번호는 같은 프레임의 이름 · 종류가 같은 요소의 번호로 되돌린다"""
+    def name_of(row):
+        return row["프레임 · 조건"], row["종류"], squeeze(row["기준 값"]) if row["종류"] == "주석" else row["요소"]
+
+    known, latest = ({node_key(row)[0] for row in table if node_key(row)} for table in (rows, fresh))
+    gone = {name_of(row): node_key(row)[0] for row in rows if node_key(row) and node_key(row)[0] not in latest}
+    restored = []
+
+    for row in fresh:
+        node = node_key(row)[0] if node_key(row) else ""
+        old = gone.get(name_of(row)) if ";" in node and node not in known else None
+        restored.append({**row, "근거": row["근거"].replace(node, old, 1)} if old else row)
+
+    return restored
+
+
 def check_fresh(rows, fresh, report):
     """방금 다시 읽은 시안 줄과 견준다. 달라진 줄 [(줄, 새 값)] 을 돌려준다"""
+    fresh = restore_numbers([row for row in rows if row["부분"] == "대조"], fresh)
     compared = [row for row in rows if row["부분"] == "대조" and not is_only_on_screen(row) and row["종류"] != "주석"]
     elements = [row for row in fresh if row["종류"] != "주석"]
     frames = {row["프레임 · 조건"] for row in fresh}
@@ -795,6 +866,43 @@ def check_edited(frames, report):
     for frame in frames:
         if is_later(read_time(frame["마지막 편집"]), read_time(frame["읽은 때"])):
             report.fail("바뀐 시안", "색인의 읽은 때보다 나중에 편집된 프레임이다 (다시 읽는다)", detail=f"{frame['프레임']}: 편집 {frame['마지막 편집']} · 읽음 {frame['읽은 때']}")
+
+
+def find_stale_rows(rows, frames):
+    """시안을 읽은 날보다 뒤의 날에 잰 대조 줄. 프레임의 마지막 편집만 보면 공용 부품만 바뀐 것을 놓칠 수 있다"""
+    read_at = {frame["프레임"]: read_time(frame["읽은 때"]) for frame in frames if frame["구분"] == "프레임"}
+    stale = []
+
+    for row in rows:
+        day, read_day = ((time or ())[:3] for time in (read_time(row["읽은 때"]), read_at.get(matching_frame(row["프레임 · 조건"], read_at))))
+
+        if row["부분"] == "대조" and is_later(day, read_day):
+            stale.append(row["번호"])
+
+    return stale
+
+
+def collect_notices(rows, frames, unsure, options):
+    """확실하지 않아 막지 않고 알리기만 하는 것 [(문장, 자세한 것들)]"""
+    windows = find_unseen_windows(rows, frames, read_inner_windows(options.frames)) if options.frames else []
+    stale = [] if options.now else find_stale_rows(rows, frames)
+    captures = read_captures(options.captures) if options.captures else []
+    same = [" = ".join(names) for names in captures if len(names) > 1]
+    notices = []
+
+    if windows:
+        notices.append((f"큰 프레임 안에 든 창 {len(windows)}개가 색인에도 대조 줄에도 없다 (figma-read --list <노드> 로 색인에 더한다. 이 화면의 것이 아니면 보고에 적는다)", windows))
+
+    if unsure:
+        notices.append((f"시안이 없다고 적은 듯한 줄 {len(unsure)}개에 무엇을 찾아봤는지 없다 (기준 값 「{NO_DESIGN}」, 근거에 「찾아본 곳 — …」)", unsure))
+
+    if stale:
+        notices.append((f"시안을 읽은 날보다 뒤에 잰 줄이 {len(stale)}개다 (새로 복사해 figma-read --since 로 바뀐 프레임을 본다)", []))
+
+    if same:
+        notices.append((f"캡처 파일 {sum(map(len, captures))}개 가운데 서로 다른 그림은 {len(captures)}개다 (열어 보고, 달라야 할 그림이면 다시 찍는다)", same))
+
+    return notices
 
 
 # ---------- 요약 ----------
@@ -886,7 +994,18 @@ def decide(rows, report):
     return "답 대기" if is_waiting else "불통과"
 
 
-def print_summary(rows, frames, changes, expectations, origins, report, options):
+def print_notices(notices, show_all):
+    for message, details in notices:
+        print(f"\n알림: {message}")
+
+        for detail in shorten(details, show_all):
+            print(f"  {detail}")
+
+        if len(details) > len(shorten(details, show_all)):
+            print(f"  … 외 {len(details) - SHOWN}개 (--all)")
+
+
+def print_summary(rows, frames, changes, expectations, origins, report, notices, options):
     verdict = decide(rows, report)
     parts = Counter(row["부분"] for row in rows)
     verdicts = Counter(row["판정"] or "(빈칸)" for row in rows if not is_skip(row))
@@ -913,6 +1032,9 @@ def print_summary(rows, frames, changes, expectations, origins, report, options)
     if not options.raw:
         print("알림: 화면 값을 원본 출력과 견주지 않았다 — 완료 전 검사에는 --raw 를 준다")
 
+    if not options.captures and not options.small:
+        print("알림: 증거 캡처를 보지 않았다 — 완료 전 검사에는 --captures 를 준다")
+
     print_rows("고칠 줄 (원인만)", [row for row in roots if row["판정"] in OPEN_FIXES], followers)
     print_rows("물을 것", [row for row in rows if row["판정"] == "물음"], followers)
     print_rows("못 잰 것", [row for row in rows if row["판정"] == "미확인"], followers)
@@ -924,6 +1046,7 @@ def print_summary(rows, frames, changes, expectations, origins, report, options)
             print(f"  {row['번호']:>4}  {place(row)}: {other}")
 
     print_failures(report, options.all)
+    print_notices(notices, options.all)
 
     if skipped:
         print(f"\n동작 확인 생략: {' / '.join(skipped)}")
@@ -940,6 +1063,7 @@ def parse_arguments():
     parser.add_argument("--old-features")
     parser.add_argument("--decisions")
     parser.add_argument("--raw", nargs="+")
+    parser.add_argument("--captures")
     parser.add_argument("--prev")
     parser.add_argument("--now")
     parser.add_argument("--src")
@@ -960,8 +1084,9 @@ def main():
     report = Report()
     changes = []
 
-    if options.src and not os.path.isdir(options.src):
-        raise InputError(f"{options.src}: 폴더가 아니다")
+    for folder in filter(None, (options.src, options.captures)):
+        if not os.path.isdir(folder):
+            raise InputError(f"{folder}: 폴더가 아니다")
 
     if not frames and not options.small:
         report.fail("빠진 줄", "프레임 색인이 없거나 비었다 (--frames, 작은 수정이면 --small)")
@@ -979,6 +1104,7 @@ def main():
     check_samples(rows, options.src, report)
     check_causes(rows, report)
     check_edited(frames, report)
+    notices = collect_notices(rows, frames, check_searched(rows, report), options)
 
     if options.prev:
         previous = check_previous(rows, read_table(options.prev, RESULT_COLUMNS), report)
@@ -988,7 +1114,7 @@ def main():
         latest = check_fresh(rows, read_table(options.now, RESULT_COLUMNS), report)
         changes += [(row, f"{row['기준 값']} → {new}") for row, new in latest]
 
-    return print_summary(rows, frames, changes, expectations, origins, report, options)
+    return print_summary(rows, frames, changes, expectations, origins, report, notices, options)
 
 
 if __name__ == "__main__":

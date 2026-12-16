@@ -384,6 +384,59 @@ class CheckResultTest(unittest.TestCase):
         target[8] = "노드 12:40 · 같은 화면 「메뉴 항목」 (노드 12:80) 과 같음"
         self.assertEqual(self.check()[0], 0)
 
+    # 시안이 없다는 말은 파일 전체에서 찾아본 뒤에 적는다
+    def test_no_design_needs_search(self):
+        window = row("동작", "지우기 · 확인 창", "확인 창", "—", "모양", "시안 없음", "제목과 버튼 둘", "물음", "`dialog`")
+        self.rows.append(window)
+        self.assertIn("결과: 불통과", self.assert_fails("「시안 없음」 인데 무엇을 찾아봤는지 없다"))
+
+        window[8] = "`dialog` · 찾아본 곳 — 목록 · 상세 구역과 부품 페이지를 「지우기」 · 「삭제」 로"
+        self.assert_fails("결과: 답 대기")
+
+    def test_no_design_in_other_words_is_notice(self):
+        window = find(self.rows, "지우기 버튼", "누르면")
+        window[8] = "`button` · 실패 글은 시안이 없음"
+        code, output = self.check()
+        self.assertEqual(code, 0, output)
+        self.assertIn("시안이 없다고 적은 듯한 줄 1개", output)
+
+        for evidence in ("`button` · 시안에 없는 폭", "`button` · 노드 12:30 안에 없음", "`button` · 시안이 없음, 찾아본 곳 — 모든 페이지를 「지우기」 로"):
+            with self.subTest(evidence=evidence):
+                window[8] = evidence
+                self.assertNotIn("적은 듯한", self.check()[1])
+
+    # 큰 프레임 안에 든 창이 색인에서 빠지면 알린다
+    def test_unseen_inner_window_is_notice(self):
+        notices = [[f"# 안에 든 창: 노드 {node} 「{title}」 300×120 — 프레임 「큰 화면」"] for node, title in (("12:80", "지울까요?"), ("12:40", "전체 보기"), ("12:30", "목록"))]
+        code, output = self.check(frames=[*FRAMES, *notices])
+
+        self.assertEqual(code, 0, output)
+        self.assertIn("큰 프레임 안에 든 창 1개가", output)
+        self.assertIn("노드 12:80 「지울까요?」", output)
+
+    def test_same_captures_are_notice(self):
+        folder = os.path.join(self.folder.name, "captures")
+        os.makedirs(folder)
+
+        for name, content in (("시안.png", b"1"), ("화면.png", b"2"), ("화면-좁은-폭.png", b"2"), ("기록.txt", b"2")):
+            with open(os.path.join(folder, name), "wb") as target:
+                target.write(content)
+
+        code, output = self.check("--captures", folder)
+        self.assertEqual(code, 0, output)
+        self.assertIn("캡처 파일 3개 가운데 서로 다른 그림은 2개다", output)
+        self.assertIn("화면-좁은-폭.png = 화면.png", output)
+        self.assertNotIn("증거 캡처를 보지 않았다", output)
+        self.assertIn("증거 캡처를 보지 않았다", self.check()[1])
+
+    def test_rows_measured_after_design_day_are_notice(self):
+        self.assertNotIn("시안을 읽은 날보다 뒤에", self.check()[1])
+
+        find(self.rows, "전체 보기", "크기")[9] = LATER
+        code, output = self.check()
+        self.assertEqual(code, 0, output)
+        self.assertIn("시안을 읽은 날보다 뒤에 잰 줄이 1개다", output)
+
     # 6. 판정 낱말이 아니거나, 통과하지 않는 판정이 남았다
     def test_unknown_verdict(self):
         for verdict in ("경미", "범위 밖", "고침", "정상", ""):
@@ -517,6 +570,20 @@ class CheckResultTest(unittest.TestCase):
         fresh += compared("새 꼬리표", "상자", "12:99", 크기="20×20")
 
         self.assert_fails("노드 12:99 「새 꼬리표」", "--now", self.write_result("now.tsv", fresh))
+
+    # 공용 부품이 새 판으로 바뀌면 부품 안쪽 노드의 번호가 모두 바뀐다
+    def test_fresh_design_with_renumbered_component(self):
+        for cells in self.rows:
+            cells[8] = cells[8].replace("노드 12:55", "노드 I12:50;13:1;14:2").replace("노드 12:40 / `a` 실제", "노드 I12:50;13:1;14:3 / `a` 실제")
+
+        notes = [FRAMES[0], [*FRAMES[1][:2], "노드 I12:50;13:1;14:3", *FRAMES[1][3:]], FRAMES[2]]
+        fresh = [[*cells[:8], cells[8].replace(";13:1;", ";23:1;"), cells[9]] for cells in self.rows if cells[0] == "대조"]
+        code, output = self.check("--now", self.write_result("now.tsv", fresh), frames=notes)
+        self.assertEqual(code, 0, output)
+
+        find(fresh, "확인 글자", "색")[5] = "#ff0000"
+        output = self.assert_fails("표를 쓴 뒤 시안이 바뀌었다", "--now", self.write_result("now.tsv", fresh), frames=notes)
+        self.assertNotIn("새로 생긴 요소다", output)
 
     def test_fresh_design_has_changed_note(self):
         fresh = [list(cells) for cells in good_rows() if cells[0] == "대조"]
