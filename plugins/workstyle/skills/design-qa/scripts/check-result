@@ -16,6 +16,7 @@
   --small      작은 수정. 프레임 색인 없이 검사한다 (요약 첫 줄에 남는다)
   --all        줄임 없이 다 보인다
 
+요약의 「남은 줄」 은 안 닫힌 줄을 고칠 것 · 답 대기 (「물음」 과 거기서 따라온 줄) · 못 본 것으로 나눈다. 판정과 종료 코드는 이 셈과 상관없다.
 종료 코드: 0 통과 · 1 불통과나 답 대기 · 2 파일이나 쓰는 법이 틀렸다.
 표의 열과 판정 규칙은 references/tables.md, 꼭 잴 항목은 references/must-measure.md 에 있다.
 --raw 없이는 표에 적힌 것만 본다. 시안 쪽 값은 원본과 견주지 않으므로 표본을 다시 읽는다.
@@ -1078,6 +1079,39 @@ def count_followers(rows):
     return followers
 
 
+def find_origins(row, by_number):
+    """원인을 끝까지 거슬러 간 줄들. 원인이 안 적힌 줄이면 그 줄 자신이다"""
+    origins, seen, waiting = [], set(), [row["번호"]]
+
+    while waiting:
+        number = waiting.pop()
+
+        if number in seen or number not in by_number:
+            continue
+
+        seen.add(number)
+        causes = causes_of(by_number[number])
+        waiting.extend(causes)
+        origins.extend([] if causes else [by_number[number]])
+
+    return origins
+
+
+def describe_open_rows(rows):
+    """안 닫힌 줄을 누구 몫인지로 나눈 글. 「물음」 때문에 생긴 다름 · 결함은 답이 와야 고치므로 답 대기로 센다"""
+    by_number = {row["번호"]: row for row in rows}
+    fixes = [row for row in rows if row["판정"] in OPEN_FIXES]
+    origins = [find_origins(row, by_number) for row in fixes]
+    held = sum(bool(found) and all(origin["판정"] == "물음" for origin in found) for found in origins)
+    causes = sum(not causes_of(row) for row in fixes)
+    questions, unseen = (sum(row["판정"] == verdict for row in rows) for verdict in ("물음", "미확인"))
+
+    if not fixes and not questions and not unseen:
+        return ""
+
+    return f"고칠 것 {len(fixes) - held}줄{f' (원인 {causes})' if causes else ''} · 답 대기 {questions + held}줄 · 못 본 것 {unseen}줄"
+
+
 def print_failures(report, show_all):
     # 닫히지 않은 줄은 위에서 값과 함께 보였다
     shown = [(key, entries) for key, entries in report.failures.items() if key != ("판정", "닫히지 않은 줄이 남았다")]
@@ -1126,6 +1160,7 @@ def print_notices(notices, show_all):
 
 def print_summary(rows, frames, changes, expectations, origins, told, report, notices, options):
     verdict = decide(rows, report)
+    open_rows = describe_open_rows(rows)
     parts = Counter(row["부분"] for row in rows)
     verdicts = Counter(row["판정"] or "(빈칸)" for row in rows if not is_skip(row))
     elements = {(row["프레임 · 조건"], row["요소"]) for row in rows if row["부분"] == "대조"}
@@ -1139,6 +1174,10 @@ def print_summary(rows, frames, changes, expectations, origins, told, report, no
     sources = Counter("바꿔 띄운 응답" if SWAPPED_RESPONSE in row["근거"] else "실제 데이터" if "실제 데이터" in row["근거"] else "적지 않음" for row in passed)
 
     print(f"결과: {verdict}{' (작은 수정으로 검사 — 프레임 색인 없이)' if options.small and not frames else ''}")
+
+    if open_rows:
+        print(f"남은 줄: {open_rows}")
+
     print(f"줄 {len(rows)} ({' · '.join(f'{part} {parts[part]}' for part in PARTS)}) · 프레임 {sum(frame['구분'] == '프레임' for frame in frames)} · 요소 {len(elements)}")
     print("판정: " + " · ".join(f"{name} {count}" for name, count in verdicts.most_common()))
     print(f"시안을 읽은 때: {time_range(frames or compared)}")

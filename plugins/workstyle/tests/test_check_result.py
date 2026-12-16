@@ -655,6 +655,34 @@ class CheckResultTest(unittest.TestCase):
         output = self.assert_fails("고칠 줄 (원인만) 1줄")
         self.assertIn("share → arrow  (따라온 줄 1)", output)
 
+    # 남은 일이 누구 몫인지 첫머리에서 갈린다. 판정은 그대로다
+    def test_summary_splits_open_rows(self):
+        self.assertNotIn("남은 줄", self.check()[1])
+
+        find(self.rows, "확인 글자", "색")[6:8] = ["#445566", "물음"]
+        output = self.assert_fails("남은 줄: 고칠 것 0줄 · 답 대기 1줄 · 못 본 것 0줄")
+        self.assertIn("결과: 답 대기", output)
+
+        self.rows[0][6:8] = ["arrow", "다름"]
+        self.rows[1][6:9] = ["20×20", "다름", "노드 12:40 ← 1"]
+        find(self.rows, "목록 표", "넘침")[6:8] = ["", "미확인"]
+        output = self.assert_fails("남은 줄: 고칠 것 2줄 (원인 1) · 답 대기 1줄 · 못 본 것 1줄")
+        self.assertIn("결과: 불통과", output)
+
+    def test_follower_of_question_waits_for_answer(self):
+        self.rows[0][6:8] = ["arrow", "물음"]
+        self.rows[1][6:9] = ["20×20", "다름", "노드 12:40 ← 1"]
+        self.rows[2][6:9] = ["#445566", "다름", "노드 12:40 ← 2"]
+        output = self.assert_fails("남은 줄: 고칠 것 0줄 · 답 대기 3줄 · 못 본 것 0줄")
+        self.assertIn("결과: 불통과", output)
+
+        self.rows[3][6:8] = ["왼쪽 20 · 위 9", "다름"]
+        self.rows[2][8] = "노드 12:40 ← 2 ← 4"
+        self.assert_fails("남은 줄: 고칠 것 2줄 (원인 1) · 답 대기 2줄 · 못 본 것 0줄")
+
+        self.rows[1][8] = "노드 12:40 ← 99"
+        self.assert_fails("남은 줄: 고칠 것 3줄 (원인 1) · 답 대기 1줄 · 못 본 것 0줄")
+
     # 11. 지난 표나 방금 다시 읽은 시안과 기준 값이 다르다
     def test_changed_design_needs_remeasure(self):
         previous = good_rows()
