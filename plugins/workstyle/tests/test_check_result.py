@@ -546,7 +546,7 @@ class CheckResultTest(unittest.TestCase):
     def test_unmentioned_expectations_are_notice(self):
         code, output = self.check()
         self.assertEqual(code, 0, output)
-        self.assertIn("동작 줄에 나오지 않은 기대 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 — ", output)
+        self.assertIn("동작 줄에 나오지 않은 기대 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 — ", output)
 
         self.rows += [
             row("동작", "색 목록 · 키보드", "색 목록", "—", "Enter", "고르고 닫힘 (기대 15)", "고르고 닫힘", "정상", "`[role=listbox]` 실제 데이터"),
@@ -555,7 +555,7 @@ class CheckResultTest(unittest.TestCase):
         ]
         code, output = self.check()
         self.assertEqual(code, 0, output)
-        self.assertIn("동작 줄에 나오지 않은 기대 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12 — ", output)
+        self.assertIn("동작 줄에 나오지 않은 기대 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 16 — ", output)
 
     # 6. 판정 낱말이 아니거나, 통과하지 않는 판정이 남았다
     def test_unknown_verdict(self):
