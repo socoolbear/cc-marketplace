@@ -43,7 +43,8 @@ SCHEMA = {
     "TextData": (MESSAGE, {"characters": "string"}),
     "Baseline": (MESSAGE, {"width": "float", "lineY": "float", "lineHeight": "float"}),
     "DerivedText": (MESSAGE, {"baselines": "Baseline[]"}),
-    "Effect": (MESSAGE, {"type": "string", "color": "Color", "offset": "Vector", "radius": "float", "spread": "float"}),
+    "Effect": (MESSAGE, {"type": "string", "color": "Color", "offset": "Vector", "radius": "float", "spread": "float", "visible": "bool",
+                         "colorVar": "VariableData", "radiusVar": "VariableData", "blurOpType": "string"}),
     "Annotation": (MESSAGE, {"label": "string"}),
     "GuidPath": (MESSAGE, {"guids": "GUID[]"}),
     "SymbolData": (MESSAGE, {"symbolID": "GUID", "symbolOverrides": "NodeChange[]"}),
@@ -187,6 +188,14 @@ def node(identifier, parent, position, kind, name, size=(0, 0), at=(0, 0), **fie
 
 def variable(identifier, name, value):
     return node(identifier, "0:2", "z", "VARIABLE", name, variableDataValues={"entries": [{"variableData": {"value": value}}]})
+
+
+def shadow(digits, x=0, y=0, blur=0.0, spread=0.0, alpha=1.0, **fields):
+    return {"type": "DROP_SHADOW", "color": color(digits, alpha), "offset": {"x": x, "y": y}, "radius": blur, "spread": spread, **fields}
+
+
+def backdrop_blur(radius, **fields):
+    return {"type": "BACKGROUND_BLUR", "radius": radius, **fields}
 
 
 def text(identifier, parent, position, characters, digits, **fields):
@@ -339,6 +348,68 @@ class FigmaReadTest(unittest.TestCase):
 
     def items(self, rows, element, kind):
         return {row["항목"] for row in rows if (row["요소"], row["종류"]) == (element, kind)}
+
+    def read_looks(self, **look):
+        """상자 하나의 모양 줄 {항목: 기준 값}. 선의 항목은 「선 굵기」 처럼 적는다"""
+        nodes = [*make_nodes()[:6], node("1:2", "0:1", "a", "FRAME", "판", (100, 40), **look)]
+        code, rows, errors = self.read_rows(nodes, "1:2")
+        items = {f"선 {row['항목']}" if row["종류"] == "선" else row["항목"]: row["기준 값"] for row in rows}
+
+        return code, {name: value for name, value in items.items() if name in ("그림자", "배경 흐림") or name.startswith("선 ")}, errors
+
+    def line(self, side, width, length, digits):
+        return {"선 있고 없음": "있음", "선 어느 변": side, "선 굵기": width, "선 길이": length, "선 색": digits}
+
+    # measure.js 는 흐림 없이 테두리만 그리는 그림자를 선으로 낸다
+    def test_line_shadow_is_border(self):
+        ring = shadow("aabbcc", spread=1.0)
+        stroke = {"strokePaints": [paint("112233")], "strokeWeight": 1.0}
+        ring_line = self.line("네 변", "1", "둘레", "#aabbcc")
+        cases = {
+            "두른 것": ({"effects": [ring]}, {"그림자": "없음", **ring_line}),
+            "안쪽에 두른 것": ({"effects": [{**ring, "type": "INNER_SHADOW"}]}, {"그림자": "없음", **ring_line}),
+            "안쪽의 아래 변": ({"effects": [shadow("aabbcc", y=-1, type="INNER_SHADOW")]}, {"그림자": "없음", **self.line("아래", "1", "100", "#aabbcc")}),
+            "안쪽의 왼쪽 변": ({"effects": [shadow("aabbcc", x=2, type="INNER_SHADOW")]}, {"그림자": "없음", **self.line("왼쪽", "2", "40", "#aabbcc")}),
+            "바깥의 아래 변": ({"effects": [shadow("aabbcc", y=1)]}, {"그림자": "0 1 0 0 #aabbcc"}),
+            "흐린 것": ({"effects": [shadow("aabbcc", spread=1.0, blur=1.0)]}, {"그림자": "0 0 1 1 #aabbcc"}),
+            "보통 그림자와 함께": ({"effects": [shadow("000000", y=4, blur=8.0, alpha=0.1), ring]}, {"그림자": "0 4 8 0 #000000@0.1", **ring_line}),
+            "둘을 두른 것": ({"effects": [ring, shadow("445566", spread=2.0)]}, {"그림자": "0 0 0 2 #445566", **ring_line}),
+            "선이 있는 것": ({"effects": [ring], **stroke}, {"그림자": "0 0 0 1 #aabbcc", **self.line("네 변", "1", "둘레", "#112233")}),
+            "숨긴 것": ({"effects": [{**ring, "visible": False}], "fillPaints": [paint("ffffff")]}, {"그림자": "없음"}),
+            "다 비치는 것": ({"effects": [shadow("aabbcc", spread=1.0, alpha=0.0)]}, {"그림자": "없음"}),
+        }
+
+        for name, (look, expected) in cases.items():
+            with self.subTest(name=name):
+                code, items, errors = self.read_looks(**look)
+                self.assertEqual((code, items), (0, expected), errors)
+
+    def test_line_shadow_color_is_resolved(self):
+        self.assertEqual(self.read_looks(effects=[shadow("ff0000", spread=1.0, colorVar=alias("5:2"))])[1]["선 색"], "#d0d0d0 (선-기본)")
+
+        code, items, errors = self.read_looks(effects=[shadow("ff0000", spread=1.0, colorVar=alias("9:9"))])
+        self.assertEqual((code, items["선 색"], items["그림자"]), (1, "", "없음"))
+        self.assertIn("선 색 — 변수나 스타일을 풀지 못했다", errors)
+
+    def test_backdrop_blur(self):
+        for name, effects, expected in (
+            ("절반", [backdrop_blur(10.0)], {"그림자": "없음", "배경 흐림": "5 (Figma 는 10)"}),
+            ("변수가 앞섬", [backdrop_blur(10.0, radiusVar=alias("5:3"))], {"그림자": "없음", "배경 흐림": "6 (Figma 는 12)"}),
+            ("숨김", [backdrop_blur(10.0, visible=False), shadow("000000", y=2, blur=4.0)], {"그림자": "0 2 4 0 #000000"}),
+            ("0", [backdrop_blur(0.0)], {"그림자": "없음"}),
+            ("레이어 흐림", [{"type": "FOREGROUND_BLUR", "radius": 4.0}], {"그림자": "FOREGROUND_BLUR"}),
+        ):
+            with self.subTest(name=name):
+                code, items, errors = self.read_looks(effects=effects)
+                self.assertEqual((code, items), (0, expected), errors)
+
+    # 자리마다 세기가 다른 흐림과 못 푼 변수는 같다고도 다르다고도 하지 않는다
+    def test_unknown_backdrop_blur_is_unresolved(self):
+        for fields in ({"blurOpType": "PROGRESSIVE"}, {"radiusVar": alias("9:9")}):
+            with self.subTest(fields=fields):
+                code, items, errors = self.read_looks(effects=[backdrop_blur(10.0, **fields)])
+                self.assertEqual((code, items), (1, {"그림자": "없음", "배경 흐림": ""}))
+                self.assertIn("배경 흐림 — 변수나 스타일을 풀지 못했다", errors)
 
     def test_note_rows_keep_original_words(self):
         _, rows, errors = self.read_rows(make_nodes(), "1:2")

@@ -209,25 +209,36 @@
     return spread || { Top: y, Right: -x, Bottom: -y, Left: x }[side];
   }
 
-  // 네 변의 선. border 가 없으면 outline, 그것도 없으면 그림자로 그린 것을 본다. 초점이 있을 때의 outline 은 초점 테두리라 선이 아니다
-  function edgesOf(element, style) {
+  // 테두리로 그린 outline. 초점이 있을 때의 것은 초점 테두리라 선이 아니다
+  function outlineOf(element, style) {
     const outline = { width: parseFloat(style.outlineWidth) || 0, color: hexOf(style.outlineColor) };
     const isFocusRing = style.outlineStyle === 'auto' || isFocused(element);
     const isOutlined = style.outlineStyle !== 'none' && outline.width > 0 && outline.color;
 
+    return isOutlined && !isFocusRing ? outline : null;
+  }
+
+  // 변마다 선으로 내는 그림자 하나 (앞의 것). border 나 outline 이 선이면 없다. figma-read 의 lineShadowsOf 와 같은 규칙이다
+  function lineShadowsOf(element, style, shadows) {
+    if (hasBorder(style) || outlineOf(element, style)) {
+      return [];
+    }
+
+    return SIDES.map((side) => shadows.filter(isLineShadow).find((shadow) => shadowWidth(shadow, side) > 0));
+  }
+
+  // 네 변의 선. border 가 없으면 outline, 그것도 없으면 그림자로 그린 것을 본다
+  function edgesOf(element, style) {
     if (hasBorder(style)) {
       return SIDES.map((side) => ({ width: borderWidth(style, side), color: hexOf(style[`border${side}Color`]) }));
     }
 
-    if (isOutlined && !isFocusRing) {
-      return SIDES.map(() => outline);
-    }
+    const outline = outlineOf(element, style);
+    const shadows = lineShadowsOf(element, style, shadowsOf(style));
 
-    const shadows = shadowsOf(style).filter(isLineShadow);
-
-    return SIDES.map((side) => {
-      const shadow = shadows.find((candidate) => shadowWidth(candidate, side) > 0);
-      return shadow ? { width: shadowWidth(shadow, side), color: shadow.color } : { width: 0, color: '' };
+    return SIDES.map((side, index) => {
+      const shadow = shadows[index];
+      return outline || (shadow ? { width: shadowWidth(shadow, side), color: shadow.color } : { width: 0, color: '' });
     });
   }
 
@@ -342,13 +353,23 @@
     return ['', '이미지', { '있고 없음': '있음', 크기: sizeOf(rect), 모서리: corner.value, 자리: place, '채우는 방식': fit }, { 모서리: corner.note }];
   }
 
-  // 「x y 흐림 번짐 색」. 선으로 내는 그림자는 뺀다
-  function shadowOf(style) {
-    const shadows = shadowsOf(style)
-      .filter((shadow) => hasBorder(style) || !isLineShadow(shadow))
+  // 「x y 흐림 번짐 색」. 선으로 낸 그림자는 뺀다
+  function shadowOf(element, style) {
+    const shadows = shadowsOf(style);
+    const lines = lineShadowsOf(element, style, shadows);
+    const values = shadows
+      .filter((shadow) => !lines.includes(shadow))
       .map(({ x, y, blur, spread, color, isInset }) => `${isInset ? '안쪽 ' : ''}${[x, y, blur, spread].map(round).join(' ')} ${color}`);
 
-    return shadows.sort().join(' | ') || '없음';
+    return values.sort().join(' | ') || '없음';
+  }
+
+  // blur() 의 px. 흐림 말고 다른 필터가 섞였으면 그대로 덧붙인다
+  function backdropBlurOf(style) {
+    const filters = (style.backdropFilter || style.webkitBackdropFilter || 'none').match(/[\w-]+\((?:[^()]|\([^()]*\))*\)/g) || [];
+    const values = filters.map((filter) => (filter.startsWith('blur(') ? String(round(filter.slice(5))) : filter));
+
+    return values.filter((value) => value !== '0').join(' + ') || '없음';
   }
 
   function backgroundOf(style) {
@@ -415,7 +436,8 @@
       '안쪽 여백': SIDES.map((side) => round(style[`padding${side}`])).join('/'),
       '사이 간격': gapOf(element, style),
       모서리: radiusOf(style, rect),
-      그림자: shadowOf(style),
+      그림자: shadowOf(element, style),
+      '배경 흐림': backdropBlurOf(style),
       배경: backgroundOf(style),
       정렬: alignmentOf(style),
       자리: boxPlace(rect, origin),
@@ -638,8 +660,8 @@
     return [...kinds, ...pseudoKinds(element)];
   }
 
-  // 배경 · 선 · 그림자가 있는 것만 상자다. 없는 감싸개는 안에 그려지는 것의 자리로 본다
-  const hasLook = (style) => backgroundOf(style) !== '없음' || shadowsOf(style).length > 0;
+  // 배경 · 선 · 그림자 · 배경 흐림이 있는 것만 상자다. 없는 감싸개는 안에 그려지는 것의 자리로 본다
+  const hasLook = (style) => backgroundOf(style) !== '없음' || shadowsOf(style).length > 0 || backdropBlurOf(style) !== '없음';
 
   const isInFlow = (element) => !/absolute|fixed/.test(getComputedStyle(element).position) && element.getBoundingClientRect().width > 0;
 

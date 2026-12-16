@@ -14,6 +14,8 @@ import subprocess
 import tempfile
 import unittest
 
+import test_figma_read as figma
+
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKILL_DIR = os.path.dirname(os.path.dirname(glob.glob(os.path.join(PLUGIN_ROOT, "skills", "*", "scripts", "measure.js"))[0]))
 CHROME_CANDIDATES = [os.environ.get("CHROME_BIN"), "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", shutil.which("google-chrome"), shutil.which("chromium")]
@@ -108,12 +110,55 @@ WORDS = """
 <div id="words"><p>abcdefghijklmnopqrstuvwxyz</p><p>abcde-fghij/klmno</p><p>가나다라마바사</p><p>1,234,567원</p><p style="word-break: break-all">abc defghij</p></div>
 """
 
+# 같은 모양을 시안과 화면이 다른 방법으로 그린 상자들. 이름 → (화면의 스타일, 시안의 모양, 두 값이 다른 항목)
+RING = figma.shadow("aabbcc", spread=1.0)
+SOFT = figma.shadow("000000", y=4, blur=8.0, alpha=0.1)
+WHITE = {"fillPaints": [figma.paint("ffffff")]}
+STROKE = {"strokePaints": [figma.paint("112233")], "strokeWeight": 1.0}
+LOOKS = {
+    "그림자와 그림자": ("box-shadow: 0 0 0 1px #aabbcc", {"effects": [RING]}, {}),
+    "선과 그림자": ("box-shadow: 0 0 0 1px #112233", STROKE, {}),
+    "그림자와 선": ("border: 1px solid #aabbcc", {"effects": [RING]}, {}),
+    "겹친 것": ("box-shadow: 0 4px 8px #0000001a, 0 0 0 1px #aabbcc; backdrop-filter: blur(5px)", {"effects": [SOFT, RING, figma.backdrop_blur(10.0)]}, {}),
+    "border 와 그림자": ("border: 1px solid #112233; box-shadow: 0 0 0 1px #aabbcc", {"effects": [RING], **STROKE}, {}),
+    "outline 과 그림자": ("outline: 1px solid #112233; box-shadow: 0 0 0 1px #aabbcc", {"effects": [RING], **STROKE}, {}),
+    "둘을 두른 것": ("box-shadow: 0 0 0 1px #112233, 0 0 0 1px #aabbcc", {"effects": [RING], **STROKE}, {}),
+    "바깥 한 변": ("box-shadow: 0 1px 0 0 #aabbcc", {"effects": [figma.shadow("aabbcc", y=1)]}, {}),
+    "안쪽 한 변": ("box-shadow: inset 0 -1px 0 0 #aabbcc", {"effects": [figma.shadow("aabbcc", y=-1, type="INNER_SHADOW")]}, {}),
+    "안쪽에 두른 것": ("box-shadow: inset 0 0 0 2px #aabbcc", {"effects": [figma.shadow("aabbcc", spread=2.0, type="INNER_SHADOW")]}, {}),
+    "색과 굵기가 다름": ("box-shadow: 0 0 0 2px #445566", {"effects": [RING]}, {"선 굵기": ("1", "2"), "선 색": ("#aabbcc", "#445566")}),
+    "둘째 것이 시안에 없음": ("box-shadow: 0 0 0 1px #aabbcc, 0 0 0 2px #445566", {"effects": [RING]}, {"그림자": ("없음", "0 0 0 2 #445566")}),
+    "시안에만 두름": ("background: #fff", {"effects": [RING], **WHITE}, {"선 있고 없음": ("있음", ""), "선 어느 변": ("네 변", ""), "선 굵기": ("1", ""), "선 길이": ("둘레", ""), "선 색": ("#aabbcc", "")}),
+    "화면에만 두름": ("background: #fff; box-shadow: 0 0 0 1px #aabbcc", WHITE, {"선 있고 없음": ("없음", "있음")}),
+    "흐림만": ("backdrop-filter: blur(5px)", {"effects": [figma.backdrop_blur(10.0)]}, {}),
+    "흐림이 0": ("background: #fff; backdrop-filter: blur(0px)", {"effects": [figma.backdrop_blur(10.0, visible=False)], **WHITE}, {}),
+    "흐림이 다름": ("backdrop-filter: blur(10px)", {"effects": [figma.backdrop_blur(10.0)]}, {"배경 흐림": ("5", "10")}),
+    "다른 필터가 섞임": ("backdrop-filter: saturate(1.5) blur(5px)", {"effects": [figma.backdrop_blur(10.0)]}, {"배경 흐림": ("5", "saturate(1.5) + 5")}),
+    "시안에만 흐림": ("background: #fff", {"effects": [figma.backdrop_blur(10.0)], **WHITE}, {"배경 흐림": ("5", "없음")}),
+    "화면에만 흐림": ("background: #fff; backdrop-filter: blur(5px)", WHITE, {"배경 흐림": ("없음", "5")}),
+}
+LOOK_BOXES = "".join(f'<div aria-label="{name}" style="{style}"></div>' for name, (style, _, _) in LOOKS.items())
+LOOKS_PAGE = f"""
+<style>
+  #looks {{ position: absolute; left: 0; top: 1500px; width: 200px; background: #fff }}
+  #looks div {{ width: 100px; height: 40px; margin-bottom: 20px }}
+</style>
+<div id="looks">{LOOK_BOXES}</div>
+"""
+
+
+def make_look_nodes():
+    boxes = [figma.node(f"1:{index}", "1:2", f"{index:03}", "FRAME", name, (100, 40), (0, (index - 10) * 60), **look) for index, (name, (_, look, _)) in enumerate(LOOKS.items(), 10)]
+
+    return [*figma.make_nodes()[:3], figma.node("1:2", "0:1", "a", "FRAME", "모양 모음", (200, len(LOOKS) * 60), **WHITE), *boxes]
+
+
 PAGE = """<!doctype html><meta charset="utf-8"><body style="margin:0">
 <order-card><em slot="extra" style="font-size: 13px; line-height: 20px; color: #445566; font-style: normal">꽂아 넣은 글</em></order-card>
 <closed-card style="display: block; width: 50px; height: 50px"></closed-card>
 <div role="tooltip" style="position: absolute; left: 10px; top: 700px; width: 120px; padding: 4px 8px; font: 12px/18px Arial; color: #fff; background: #1a2b3c; text-align: center">도움말 글</div>
 <img alt="사진" style="display: block; width: 60px; height: 60px; border-radius: 4px; object-fit: cover" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=">
-%(drawn)s%(clipped)s%(words)s<pre id="out"></pre>
+%(drawn)s%(clipped)s%(words)s%(looks)s<pre id="out"></pre>
 <script>
   document.querySelector('order-card').attachShadow({ mode: 'open' }).innerHTML = %(card)s;
   document.querySelector('closed-card').attachShadow({ mode: 'closed' }).innerHTML = '<p>안 보임</p>';
@@ -131,6 +176,15 @@ PAGE = """<!doctype html><meta charset="utf-8"><body style="margin:0">
     clean: attempt(() => behavior({ root: '[role=tooltip]', frame: '툴팁' })),
     drawn: attempt(() => elements({ root: '#drawn' })),
     words: attempt(() => behavior({ root: '#words' })),
+    looks: attempt(() => elements({ root: '#looks', frame: '모양 모음' })),
+    prefixed: attempt(() => {
+      const original = globalThis.getComputedStyle;
+      const rename = (style) => new Proxy(style, { get: (target, name) => (name === 'backdropFilter' ? undefined : target[name === 'webkitBackdropFilter' ? 'backdropFilter' : name]) });
+      globalThis.getComputedStyle = (...options) => rename(original(...options));
+      const output = elements({ root: '#looks' });
+      globalThis.getComputedStyle = original;
+      return output;
+    }),
     missing: attempt(() => elements({ root: '.nothing' })),
     ambiguous: attempt(() => elements({ root: '.icon-button' })),
     center: attempt(() => centerOf('전체 보기')),
@@ -164,7 +218,7 @@ class MeasureTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with open(os.path.join(SKILL_DIR, "scripts", "measure.js"), encoding="utf-8") as source:
-            page = PAGE % {"card": json.dumps(CARD), "drawn": DRAWN, "clipped": CLIPPED, "words": WORDS, "script": source.read()}
+            page = PAGE % {"card": json.dumps(CARD), "drawn": DRAWN, "clipped": CLIPPED, "words": WORDS, "looks": LOOKS_PAGE, "script": source.read()}
 
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "page.html")
@@ -298,6 +352,42 @@ class MeasureTest(unittest.TestCase):
             self.assert_values(rows, {(name, "선", "있고 없음"): "있음", (name, "선", "어느 변"): side, (name, "선", "굵기"): "1", (name, "선", "길이"): length, (name, "선", "색"): "#aabbcc"})
 
         self.assert_values(rows, {("두른 그림자", "상자", "그림자"): "0 2 4 0 #000000@0.1", ("안쪽 그림자", "상자", "그림자"): "없음"})
+
+    # 시안을 읽은 줄과 화면을 잰 줄을 이어, 같은 모양은 같은 값으로 나오고 다른 것만 남는지 본다
+    @unittest.skipUnless(figma.NODE, "node 없음")
+    def test_same_look_from_design_and_screen(self):
+        with tempfile.TemporaryDirectory() as folder:
+            contents = {"copy.html": figma.pack_copy(make_look_nodes()), "screen.tsv": self.output["looks"], "pairs.tsv": "".join(f"1:{index}\t{name}\n" for index, name in enumerate(LOOKS, 10))}
+            paths = {name: os.path.join(folder, name) for name in contents}
+
+            for name, content in contents.items():
+                with open(paths[name], "w", encoding="utf-8") as target:
+                    target.write(content)
+
+            result = subprocess.run([figma.NODE, figma.SCRIPT, paths["copy.html"], "1:2", "--screen", paths["screen.tsv"], "--pairs", paths["pairs.tsv"]], capture_output=True, text=True)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        looks = {name: {} for name in LOOKS}
+
+        for row in parse_table(result.stdout.rstrip("\n")):
+            item = f"선 {row['항목']}" if row["종류"] == "선" else row["항목"]
+
+            if row["요소"] in looks and (item in ("그림자", "배경 흐림") or row["종류"] == "선"):
+                looks[row["요소"]][item] = (re.sub(r" \(Figma 는 .*?\)", "", row["기준 값"]), row["화면 값"])
+
+        for name, (_, _, expected) in LOOKS.items():
+            with self.subTest(name=name):
+                self.assertIn("그림자", looks[name])
+                self.assertEqual({item: values for item, values in looks[name].items() if values[0] != values[1]}, expected)
+
+        self.assertEqual(looks["겹친 것"], {
+            "그림자": ("0 4 8 0 #000000@0.1",) * 2, "배경 흐림": ("5", "5"),
+            "선 있고 없음": ("있음", "있음"), "선 어느 변": ("네 변", "네 변"), "선 굵기": ("1", "1"), "선 길이": ("둘레", "둘레"), "선 색": ("#aabbcc", "#aabbcc")})
+        self.assertEqual((looks["흐림만"], looks["흐림이 0"]), ({"그림자": ("없음", "없음"), "배경 흐림": ("5", "5")}, {"그림자": ("없음", "없음")}))
+
+    # 옛 Safari 는 -webkit- 이 붙은 이름으로만 낸다
+    def test_prefixed_backdrop_filter(self):
+        self.assertEqual(self.value(parse_table(self.output["prefixed"]), "흐림만", "상자", "배경 흐림"), "5")
 
     # 초점이 있을 때의 outline 은 선이 아니라 초점 테두리다
     def test_focus_ring_is_not_border(self):

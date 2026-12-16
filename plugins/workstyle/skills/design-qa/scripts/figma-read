@@ -675,6 +675,7 @@ function strokeWeights(node) {
     : Array(4).fill(node.strokeWeight || 0);
 }
 
+const SIDE_NAMES = ['위', '오른쪽', '아래', '왼쪽'];
 const visibleEffects = (node) => (node.effects || []).filter((effect) => effect.visible !== false);
 const hasLook = (node) => visiblePaints(node.fillPaints).length > 0 || hasStroke(node) || visibleEffects(node).length > 0;
 
@@ -753,19 +754,72 @@ function radiusValue(layer) {
   return new Set(corners).size === 1 ? String(corners[0]) : corners.join('/');
 }
 
+// 다 비치는 그림자는 뺀다. 못 푼 색은 null
+function shadowsOf(copy, node) {
+  return visibleEffects(node).filter((effect) => /SHADOW/.test(effect.type)).map((effect) => ({
+    x: effect.offset?.x || 0,
+    y: effect.offset?.y || 0,
+    blur: effect.radius || 0,
+    spread: effect.spread || 0,
+    color: copy.color({ color: effect.color, colorVar: effect.colorVar }),
+    isInset: effect.type === 'INNER_SHADOW',
+  })).filter(({ color }) => !/^#\w+@0(?: |$)/.test(color));
+}
+
+// 흐림 없이 테두리만 그리는 그림자 — 네 변을 두른 것과 안쪽의 한 변. measure.js 의 isLineShadow 와 같은 규칙이다
+function isLineShadow({ x, y, blur, spread, isInset }) {
+  const isRing = !x && !y && spread > 0;
+  const isOneSide = isInset && !spread && !x !== !y;
+
+  return !blur && (isRing || isOneSide);
+}
+
+// 위 · 오른쪽 · 아래 · 왼쪽
+const shadowWidths = ({ x, y, spread }) => (spread ? Array(4).fill(spread) : [y, -x, -y, x]);
+
+// 변마다 선으로 내는 그림자 하나 (앞의 것). 선 (stroke) 이 있으면 없다. measure.js 의 lineShadowsOf 와 같은 규칙이다
+function lineShadowsOf(node, shadows) {
+  return hasStroke(node) ? [] : SIDE_NAMES.map((_, index) => shadows.filter(isLineShadow).find((shadow) => shadowWidths(shadow)[index] > 0));
+}
+
+// 네 변의 선. 선이 없으면 그림자로 그린 것을 본다
+function edgesOf(copy, node) {
+  if (hasStroke(node)) {
+    return strokeWeights(node).map((width) => ({ width, color: copy.paints(node.strokePaints) }));
+  }
+
+  return lineShadowsOf(node, shadowsOf(copy, node)).map((shadow, index) => (shadow ? { width: shadowWidths(shadow)[index], color: shadow.color } : { width: 0, color: '' }));
+}
+
+const isDrawnEdge = ({ width }) => width > 0;
+
+// 선으로 낸 그림자와 배경 흐림은 뺀다. 그림자가 아닌 효과는 종류 이름만 낸다
 function shadowValue(copy, node) {
-  const shadows = visibleEffects(node).map((effect) => {
-    if (!/SHADOW/.test(effect.type)) {
-      return effect.type;
-    }
+  const shadows = shadowsOf(copy, node);
+  const lines = lineShadowsOf(node, shadows);
+  const values = shadows
+    .filter((shadow) => !lines.includes(shadow))
+    .map(({ x, y, blur, spread, color, isInset }) => color && `${isInset ? '안쪽 ' : ''}${[x, y, blur, spread].map(round).join(' ')} ${color}`);
+  const others = visibleEffects(node).map(({ type }) => type).filter((type) => !/SHADOW|BACKGROUND_BLUR/.test(type));
 
-    const color = copy.color({ color: effect.color, colorVar: effect.colorVar });
-    const numbers = [effect.offset?.x, effect.offset?.y, effect.radius, effect.spread].map(round).join(' ');
+  return values.includes(null) ? null : [...values, ...others].sort().join(' | ') || '없음';
+}
 
-    return color && `${effect.type === 'INNER_SHADOW' ? '안쪽 ' : ''}${numbers} ${color}`;
-  });
+// CSS 의 blur() 로 바꾼 값. Figma 의 흐림은 CSS 의 두 배다 (Figma 지원의 답: 30 이 CSS 15px — forum.figma.com 「Background blur is different in Dev Mode」).
+// 자리마다 세기가 다른 흐림 (PROGRESSIVE) 은 값 하나로 적을 수 없어 못 푼 값으로 낸다
+function backdropBlurValue(copy, node) {
+  const radii = visibleEffects(node).filter(({ type }) => type === 'BACKGROUND_BLUR').map((effect) => {
+    const alias = effect.radiusVar?.value?.alias;
+    const radius = alias ? copy.resolveVariable(alias)?.number : effect.radius || 0;
 
-  return shadows.includes(null) ? null : shadows.sort().join(' | ') || '없음';
+    return effect.blurOpType === 'PROGRESSIVE' ? null : radius ?? null;
+  }).filter((radius) => radius !== 0);
+
+  if (radii.includes(null)) {
+    return null;
+  }
+
+  return radii.map((radius) => `${round(radius / 2)} (Figma 는 ${round(radius)})`).join(' + ') || undefined;
 }
 
 // 보이는 자식이 하나뿐이면 벌어진 자리가 없다. 속성 패널은 이때도 설정값을 보이므로 「없음」 이라 적지 않고 줄을 내지 않는다
@@ -810,6 +864,7 @@ function boxValues(copy, layer, childCount) {
     크기: exactSize(layer),
     모서리: radiusValue(layer),
     그림자: shadowValue(copy, node),
+    '배경 흐림': backdropBlurValue(copy, node),
     배경: backgroundValue(copy, node),
     '안쪽 여백': paddingValue(node),
     '사이 간격': gapValue(node, childCount),
@@ -840,16 +895,18 @@ function strokeValues(copy, layer) {
     };
   }
 
-  const weights = strokeWeights(node);
-  const sides = ['위', '오른쪽', '아래', '왼쪽'].filter((_, index) => weights[index] > 0);
+  const edges = edgesOf(copy, node);
+  const weights = edges.map(({ width }) => width);
+  const sides = SIDE_NAMES.filter((_, index) => weights[index] > 0);
   const used = [...new Set(weights.filter((weight) => weight > 0))];
+  const colors = [...new Set(edges.filter(isDrawnEdge).map(({ color }) => color))];
 
   return {
     '있고 없음': '있음',
     '어느 변': sides.length === 4 ? '네 변' : sides.join('·'),
     굵기: used.length === 1 ? String(round(used[0])) : weights.map(round).join('/'),
     길이: sides.length === 4 ? '둘레' : String(round(/위|아래/.test(sides[0]) ? layer.width : layer.height)),
-    색: copy.paints(node.strokePaints),
+    색: colors.includes(null) ? null : colors.join(' + '),
     자리: undefined,
   };
 }
@@ -929,7 +986,7 @@ function isColumn(layer) {
 }
 
 // 요소 하나가 여러 종류일 수 있다 (버튼은 누르는 것 · 상자 · 선). [종류, 항목 값] 목록을 낸다.
-// 배경 · 선 · 그림자가 없는 감싸개는 내지 않는다 — 안에 그려지는 것의 자리로 본다
+// 배경 · 선 · 그림자 · 배경 흐림이 없는 감싸개는 내지 않는다 — 안에 그려지는 것의 자리로 본다
 function describe(copy, layer, descendants, partNames) {
   const { node } = layer;
 
@@ -965,7 +1022,7 @@ function describe(copy, layer, descendants, partNames) {
     kinds.push(['상자', kinds.length ? { ...values, 자리: undefined } : values]);
   }
 
-  if (hasStroke(node)) {
+  if (edgesOf(copy, node).some(isDrawnEdge)) {
     kinds.push(['선', strokeValues(copy, layer)]);
   }
 
@@ -1893,6 +1950,8 @@ function joinScreen(rows, screenRows, pairsFile, frame, frameId) {
     }
   }
 
+  joined.push(...looksOnlyOnScreen(rows, screenRows, pairs));
+
   const paired = new Set([...pairs.values()].flat());
   const pairedPaths = screenRows.filter((screen) => paired.has(screen['요소'])).map(pathOf);
   const covered = [];
@@ -1932,9 +1991,31 @@ function joinScreen(rows, screenRows, pairsFile, frame, frameId) {
   return dropSameSpacing(joined);
 }
 
-// 배경 · 선 · 그림자가 있는 화면 요소
+// 짝이 있는 상자에 화면에만 있는 선과 배경 흐림. 시안의 줄에는 그 항목이 없어 따로 찾는다
+function looksOnlyOnScreen(rows, screenRows, pairs) {
+  const found = new Map();
+
+  for (const [node, names] of pairs) {
+    const box = rows.find((row) => row.node === node && ['상자', '누르는 것', '이미지'].includes(row['종류']));
+
+    for (const screen of box ? screenRows.filter((candidate) => names.includes(candidate['요소'])) : []) {
+      const isLook = (row) => row['종류'] === screen['종류'] && row['항목'] === screen['항목'];
+      const isExtra = ['선 있고 없음', '상자 배경 흐림'].includes(`${screen['종류']} ${screen['항목']}`) && screen['화면 값'] !== '없음';
+      const isInDesign = rows.some((row) => isLook(row) && pairs.get(row.node)?.includes(screen['요소']));
+      const isFound = [...found].some(([other, row]) => isLook(row) && (row.node === node || other['요소'] === screen['요소']));
+
+      if (isExtra && !isInDesign && !isFound) {
+        found.set(screen, { ...box, 종류: screen['종류'], 항목: screen['항목'], '기준 값': '없음', '화면 값': screen['화면 값'], 근거: `${box['근거'].replace(' · 못 풂', '')} / ${screen['근거']}`, '읽은 때': screen['읽은 때'] });
+      }
+    }
+  }
+
+  return [...found.values()];
+}
+
+// 배경 · 선 · 그림자 · 배경 흐림이 있는 화면 요소
 function isDrawn(screen, screenRows) {
-  const isLook = (row) => ['배경', '그림자'].includes(row['항목']) && row['화면 값'] !== '없음';
+  const isLook = (row) => ['배경', '그림자', '배경 흐림'].includes(row['항목']) && row['화면 값'] !== '없음';
 
   return screenRows.some((row) => row['요소'] === screen['요소'] && (row['종류'] === '선' || isLook(row)));
 }
