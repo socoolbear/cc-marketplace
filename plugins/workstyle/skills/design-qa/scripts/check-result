@@ -3,7 +3,7 @@
 
   check-result <결과표.tsv> --frames <프레임 색인.tsv> [--old-features <옛 화면의 기능 목록.tsv>] [--decisions <결정 목록.tsv>]
                [--raw <measure.js 출력.tsv> …] [--app <경로의 일부>] [--captures <캡처 폴더>] [--prev <지난 결과표.tsv>] [--now <다시 읽은 시안 줄.tsv>]
-               [--src <코드 폴더>] [--small] [--all]
+               [--copy <시안 복사본.html> …] [--other-frames <다른 담당의 색인.tsv> …] [--src <코드 폴더>] [--small] [--all]
 
   --raw        measure.js 가 낸 줄을 고치지 않고 남긴 파일들. 화면 값이 근거에 적힌 선택자의 원본 값과 같은지 본다 (완료 전 검사에는 꼭 준다).
                「# 빌드」 줄이 있으면 도중에 빌드가 바뀌었는지와 앞 빌드에서 잰 줄이 몇인지 (근거에 적힌 빌드 이름으로, 없으면 읽은 때로 추정해), 「# 도구」 줄이 있으면 옆의 measure.js 와 다른 판으로 쟀는지도 알린다
@@ -15,6 +15,9 @@
   --decisions  Figma 와 다르게 하기로 한 결정. 없으면 결정이 하나도 없는 것으로 본다
   --prev       지난 표. 기준 값이 달라진 줄과 다름 · 결함이던 줄을 다시 쟀는지 본다
   --now        figma-read 로 방금 다시 읽은 줄 (바뀐 프레임만). 통과를 선언하기 직전에 시안이 바뀌었는지 본다
+  --copy       시안 섹션 전체의 복사본. 복사본에는 있는데 어느 색인에도 없는 프레임 · 카드 · 창 · 주석이 있으면 막는다 (figma-read --missing 과 같은 검사).
+               보지 않기로 한 것은 색인에 「# 대조하지 않음 — 이유: 노드 · 노드」 로 적는다. 없으면 견주지 않았다고 알린다
+  --other-frames  같은 시안을 나눠 맡은 다른 담당의 프레임 색인들. --copy 와 함께 준다
   --src        시안의 샘플 값이 코드에 박혀 있는지 찾는다 (꼴 줄의 「(예 …)」 값)
   --small      작은 수정. 프레임 색인 없이 검사한다 (요약 첫 줄에 남는다)
   --all        줄임 없이 다 보인다
@@ -32,6 +35,7 @@ import argparse
 import hashlib
 import os
 import re
+import subprocess
 import sys
 from collections import Counter, OrderedDict, defaultdict
 from functools import cmp_to_key
@@ -42,6 +46,8 @@ OLD_FEATURE_COLUMNS = ["번호", "갈래", "기능", "대상", "본 곳"]
 DECISION_COLUMNS = ["번호", "날짜", "누가", "원문", "노드", "갱신 요청한 날"]
 MUST_MEASURE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "references", "must-measure.md")
 MEASURE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "measure.js")
+FIGMA_READ = os.path.join(os.path.dirname(os.path.realpath(__file__)), "figma-read")
+MISSING_COLUMNS = ["구분", "프레임", "주소", "상태"]
 
 PARTS = ("대조", "결정", "동작")
 PASSING = {"맞음", "정상", "그대로 둠"}
@@ -1334,9 +1340,47 @@ def find_other_tools(paths):
     return [f"{os.path.basename(path)} ({measured_at or '잰 때 없음'}): {mark} (지금 판 {own_mark})" for path in paths for measured_at, mark in read_marks(path, TOOL_MARK) if mark != own_mark]
 
 
+def find_missing(copy, indexes):
+    """복사본에는 있는데 어느 색인에도 없는 것과, 이유를 적고 뺀 것 (figma-read --missing 의 줄)"""
+    try:
+        result = subprocess.run(["node", FIGMA_READ, copy, "--missing", *indexes], capture_output=True, text=True, encoding="utf-8")
+    except FileNotFoundError:
+        raise InputError("--copy 로 견주려면 node 가 있어야 한다")
+
+    if result.returncode not in (0, 1):
+        raise InputError(f"--copy: {result.stderr.strip()}")
+
+    return [dict(zip(MISSING_COLUMNS, line.split("\t"))) for line in result.stdout.rstrip("\n").split("\n")[1:]]
+
+
+def check_coverage(rows, options, report):
+    """색인들을 시안 전체와 견준다. 이유를 적고 뺀 것과 읽지 못한 줄을 돌려준다"""
+    if not options.copy:
+        return [], []
+
+    if not options.frames:
+        raise InputError("--copy 는 --frames 와 함께 준다")
+
+    found = [row for copy in options.copy for row in find_missing(copy, [options.frames, *(options.other_frames or [])])]
+    compared = set().union(*(cited_nodes(row["근거"]) for row in rows if row["부분"] == "대조"))
+
+    for row in found:
+        is_compared_window = row["구분"] == "빠진 창" and cited_nodes(row["주소"]) <= compared
+
+        if row["구분"].startswith("빠진") and not is_compared_window:
+            report.fail("빠진 시안", "색인에 없는 시안이 있다 (figma-read --list <노드> 로 색인에 더한다. 보지 않기로 했으면 색인에 「# 대조하지 않음 — 이유: 노드」 를 적는다)",
+                        detail=f"{row['구분']} · {row['프레임']} ({row['주소']}): {row['상태']}")
+
+    left_out = OrderedDict.fromkeys(f"{row['상태']}: {row['주소']}" for row in found if row["구분"] == "대조하지 않음")
+    broken = OrderedDict.fromkeys(row["상태"] for row in found if row["구분"] == "읽지 못한 줄")
+
+    return list(left_out), list(broken)
+
+
 def collect_notices(rows, frames, decisions, unsure, untold, options):
     """확실하지 않아 막지 않고 알리기만 하는 것 [(문장, 자세한 것들)]"""
-    windows = find_unseen_windows(rows, frames, read_inner_windows(options.frames)) if options.frames else []
+    # 복사본을 주면 안에 든 창도 거기서 찾는다
+    windows = find_unseen_windows(rows, frames, read_inner_windows(options.frames)) if options.frames and not options.copy else []
     stale = [] if options.now else find_stale_rows(rows, frames)
     captures = read_captures(options.captures) if options.captures else []
     same = [" = ".join(names) for names in captures if len(names) > 1]
@@ -1606,6 +1650,9 @@ def print_summary(rows, frames, features, decisions, changes, expectations, orig
     if not options.captures and not options.small:
         print("알림: 증거 캡처를 보지 않았다 — 완료 전 검사에는 --captures 를 준다")
 
+    if not options.copy and not options.small:
+        print("알림: 색인을 시안 전체와 견주지 않았다 — 색인에서 빠진 시안은 드러나지 않는다. 색인을 만든 뒤와 완료 전 검사에는 --copy 를 준다")
+
     print_rows("고칠 줄 (원인만)", [row for row in roots if row["판정"] in OPEN_FIXES], followers)
     print_rows("물을 것", [row for row in rows if row["판정"] == "물음"], followers)
     print_rows(UNSEEN, [{**row, "화면 값": UNSEEN_REASON.search(row["근거"]).group(1).strip()} for row in groups[UNSEEN]], followers)
@@ -1640,6 +1687,8 @@ def parse_arguments():
     parser.add_argument("--captures")
     parser.add_argument("--prev")
     parser.add_argument("--now")
+    parser.add_argument("--copy", nargs="+")
+    parser.add_argument("--other-frames", nargs="+")
     parser.add_argument("--src")
     parser.add_argument("--small", action="store_true")
     parser.add_argument("--all", action="store_true")
@@ -1679,7 +1728,14 @@ def main():
     check_samples(rows, options.src, report)
     check_causes(rows, report)
     check_edited(frames, report)
+    left_out, broken = check_coverage(rows, options, report)
     notices = collect_notices(rows, frames, decisions, check_searched(rows, report), untold, options)
+
+    if left_out:
+        notices.append((f"대조하지 않기로 한 시안 {len(left_out)}건 (이유가 맞는지 보고 보고에 옮긴다)", left_out))
+
+    if broken:
+        notices.append((f"「# 대조하지 않음」 줄 {len(broken)}개를 읽지 못해 빼지 않았다 (이유 뒤에 쌍점과 노드를 적는다)", broken))
 
     if options.prev:
         previous = check_previous(rows, read_table(options.prev, RESULT_COLUMNS), report)

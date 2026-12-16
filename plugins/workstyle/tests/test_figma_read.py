@@ -250,6 +250,34 @@ def make_list_nodes():
     return [*nodes, fitted("7:5", "7:2", "c", "모두 보기", 50.5, (20, 240))]
 
 
+def card(identifier, parent, position, name, words, at, **fields):
+    """글 하나가 든 흰 카드. 글의 노드는 카드의 바로 다음 번호다"""
+    session, local = identifier.split(":")
+
+    return [stack(identifier, parent, position, name, (300, 200), at, "VERTICAL", **{"fillPaints": [paint("ffffff")], **fields}),
+            text(f"{session}:{int(local) + 1}", identifier, "a", words, "1a2b3c")]
+
+
+def make_screen_nodes():
+    """큰 화면 (카드 둘 · 꾸밈 막대 · 숨긴 카드) 과 그 이름표, 한 카드는 똑같고 한 카드는 테두리만 다른 지난 화면"""
+    border = {"strokePaints": [paint("ff0000")], "strokeWeight": 1.0}
+
+    return [
+        *make_nodes()[:3],
+        node("8:1", "0:1", "a", "FRAME", "큰 화면", (1000, 800), fillPaints=[paint("eeeeee")]),
+        stack("8:2", "8:1", "a", "감싸개", (1000, 700)),
+        *card("8:10", "8:2", "a", "요약 카드", "할 일 3건", (20, 20)),
+        *card("8:20", "8:2", "b", "기록 카드", "기록 없음", (340, 20), annotations=[{"label": "<p>기록이 없으면 이 글을 보인다</p>"}]),
+        node("8:30", "8:2", "c", "RECTANGLE", "꾸밈 막대", (100, 4), (20, 300), fillPaints=[paint("00ff00")]),
+        *card("8:32", "8:2", "d", "숨긴 카드", "보이지 않는 글", (20, 400), visible=False),
+        node("8:40", "0:1", "b", "FRAME", "지난 화면", (1000, 800), (1200, 0), fillPaints=[paint("eeeeee")]),
+        *card("8:41", "8:40", "a", "요약 카드", "할 일 3건", (60, 90)),
+        *card("8:50", "8:40", "b", "요약 카드", "할 일 3건", (400, 90), **border),
+        node("8:60", "0:1", "c", "FRAME", "Label - 큰 화면", (80, 26), (0, -40), fillPaints=[paint("ffffff")]),
+        text("8:61", "8:60", "a", "큰 화면", "1a2b3c"),
+    ]
+
+
 def make_nodes():
     """목록 표 프레임 하나: 제목 · 세로선 · 아래 선이 있는 머리 줄 · 버튼 (아이콘과 글자) · 숨긴 글자"""
     return [
@@ -520,6 +548,112 @@ class FigmaReadTest(unittest.TestCase):
         self.assertEqual(self.inner_windows(nodes, "7:1"), expected)
         self.assertEqual(self.inner_windows(nodes, "7:60"), [])
         self.assertEqual(self.inner_windows(make_nodes()), [])
+
+    def find_missing(self, nodes, *indexes):
+        """indexes: 색인마다 줄들. 노드 번호만 주면 프레임 줄이고, 「주석」 으로 시작하면 주석 원문, `#` 으로 시작하면 그대로 적는다"""
+        columns = ["구분", "프레임", "주소", "상태", "여는 방법", "레이어 수", "마지막 편집", "읽은 때"]
+        paths = []
+
+        for number, lines in enumerate(indexes):
+            cells = [line if line.startswith("#") else f"주석\t큰 화면\t노드 8:20\t{line[3:]}\t\t\t\t" if line.startswith("주석") else f"프레임\t이름\t노드 {line}\t\t\t\t\t" for line in lines]
+            paths.append(self.write(f"frames-{number}.tsv", "\n".join(["\t".join(columns), *cells])))
+
+        code, rows, errors = self.read_rows(nodes, "--missing", *paths)
+
+        return code, [(row["구분"], row["주소"]) for row in rows], {row["주소"]: row["상태"] for row in rows if row["구분"] != "빠진 주석"}, errors
+
+    def test_missing_frame(self):
+        code, found, states, errors = self.find_missing(make_screen_nodes(), ["8:40"])
+
+        self.assertEqual(code, 1, errors)
+        # 요약 카드는 색인에 올린 화면의 것과 똑같다
+        self.assertEqual(found, [("빠진 카드", "노드 8:20"), ("빠진 주석", "노드 8:20")])
+        self.assertIn("「기록 없음」 300×200", states["노드 8:20"])
+
+        _, found, _, errors = self.find_missing(make_screen_nodes(), ["9:9"])
+        self.assertEqual(found, [("빠진 프레임", "노드 8:1"), ("빠진 카드", "노드 8:50"), ("빠진 주석", "노드 8:20")])
+        self.assertIn("이름표 1개", errors)
+
+    # 카드 하나를 올렸다고 큰 화면을 본 것으로 세지 않는다
+    def test_missing_card_of_large_frame(self):
+        _, found, _, errors = self.find_missing(make_screen_nodes(), ["8:10"])
+
+        self.assertEqual(found, [("빠진 카드", "노드 8:20"), ("빠진 카드", "노드 8:50"), ("빠진 주석", "노드 8:20")])
+        self.assertIn("글 · 그림이 없는 상자 1개", errors)
+
+    def test_whole_frame_covers_inside(self):
+        code, found, _, errors = self.find_missing(make_screen_nodes(), ["8:1", "8:50", "주석 기록이 없으면  이 글을 보인다"])
+
+        self.assertEqual((code, found), (0, []), errors)
+
+    # 글과 값이 모두 같아야 되풀이다. 글만 같으면 다른 상태라 무엇이 다른지와 함께 낸다
+    def test_same_words_with_other_look_is_missing(self):
+        _, found, states, _ = self.find_missing(make_screen_nodes(), ["8:1"])
+
+        self.assertEqual(found, [("빠진 카드", "노드 8:50"), ("빠진 주석", "노드 8:20")])
+        self.assertIn("노드 8:10 과 글은 같고 값이 다름 (선", states["노드 8:50"])
+
+    def test_same_missing_cards_are_one_row(self):
+        nodes = [*make_screen_nodes(), *card("8:70", "8:40", "c", "요약 카드", "할 일 3건", (400, 400), strokePaints=[paint("ff0000")], strokeWeight=1.0)]
+        _, found, states, _ = self.find_missing(nodes, ["8:1"])
+
+        self.assertEqual([address for kind, address in found if kind == "빠진 카드"], ["노드 8:50"])
+        self.assertIn("같은 것 1곳 더", states["노드 8:50"])
+
+    def test_missing_with_many_indexes(self):
+        code, found, _, errors = self.find_missing(make_screen_nodes(), ["8:10"], ["8:20", "주석 기록이 없으면 이 글을 보인다"], ["8:50"])
+
+        self.assertEqual((code, found), (0, []), errors)
+
+    def test_left_out_with_reason(self):
+        rest = ["8:1", "주석 기록이 없으면 이 글을 보인다"]
+        cases = {
+            "# 대조하지 않음 — 다음 배포에 넣는다: 노드 8:50": 0,
+            "# 대조하지 않음 — 8:10 과 테두리만 다른 옛 시안: 8:50 · 8:99": 0,
+            "# 대조하지 않음 — : 노드 8:50": 1,
+            "# 대조하지 않음 — …: 노드 8:50": 1,
+            "# 대조하지 않음: 노드 8:50": 1,
+            "# 대조하지 않음 — 다음 배포에 넣는다": 1,
+        }
+
+        for line, expected in cases.items():
+            with self.subTest(line=line):
+                code, found, _, errors = self.find_missing(make_screen_nodes(), [*rest, line])
+                self.assertEqual(code, expected, errors)
+                self.assertEqual([kind for kind, _ in found], ["빠진 카드", "읽지 못한 줄"] if expected else ["대조하지 않음"])
+
+    def test_left_out_note_only(self):
+        line = "# 대조하지 않음 — 서버 이야기라 화면에 없다: 주석 8:20"
+
+        self.assertEqual(self.find_missing(make_screen_nodes(), ["8:1", "8:50", line])[:2], (0, [("대조하지 않음", "주석 8:20")]))
+        self.assertEqual(self.find_missing(make_screen_nodes(), ["8:10", "8:50", line])[1], [("빠진 카드", "노드 8:20"), ("대조하지 않음", "주석 8:20")])
+
+    # 색인에 「# 안에 든 창」 줄이 없어도 복사본에서 찾는다
+    def test_missing_window_of_listed_frame(self):
+        shadows = {"effects": [shadow("000000", y=2, blur=4.0, alpha=0.1)]}
+        nodes = [*make_screen_nodes(), *card("8:80", "8:1", "b", "Modal", "지울까요?", (30, 30), **shadows)]
+        listed = ["8:1", "8:50", "주석 기록이 없으면 이 글을 보인다"]
+        code, found, _, errors = self.find_missing(nodes, listed)
+
+        self.assertEqual((code, found), (1, [("빠진 창", "노드 8:80")]), errors)
+        self.assertEqual(self.find_missing(nodes, [*listed, "8:80"])[:2], (0, []))
+
+    # 부품 안쪽의 창은 색인에 올릴 수 없는 번호라 바깥 부품의 노드로 낸다
+    def test_missing_window_inside_component(self):
+        nodes = [
+            *make_screen_nodes(),
+            node("8:90", "0:2", "c", "SYMBOL", "Dialog", (320, 220)),
+            *card("8:91", "8:90", "a", "Dialog.Content", "지울까요?", (10, 10), effects=[shadow("000000", y=2, blur=4.0, alpha=0.1)]),
+            node("8:95", "8:1", "b", "INSTANCE", "Dialog", (320, 220), (30, 30), symbolData={"symbolID": guid("8:90")}),
+        ]
+        listed = ["8:1", "8:50", "주석 기록이 없으면 이 글을 보인다"]
+
+        self.assertEqual(self.find_missing(nodes, listed)[1], [("빠진 창", "노드 8:95")])
+        self.assertEqual(self.find_missing(nodes, [*listed, "8:95"])[:2], (0, []))
+
+    def test_missing_needs_index(self):
+        self.assertEqual(self.run_script(pack_copy(make_screen_nodes()), "--missing")[0], 2)
+        self.assertEqual(self.run_script(pack_copy(make_screen_nodes()), "--missing", self.write("wrong.tsv", "번호\t부분\n"))[0], 2)
 
     def read_changes(self, before, after, *ids):
         code, rows, errors = self.read_rows(after, "--since", self.write("before.html", pack_copy(before)), *ids)

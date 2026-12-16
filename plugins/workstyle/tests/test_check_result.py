@@ -7,13 +7,17 @@
 import glob
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
+from test_figma_read import card, make_nodes, node, pack_copy, paint, shadow
+
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = glob.glob(os.path.join(PLUGIN_ROOT, "skills", "*", "scripts", "check-result"))[0]
+NODE = shutil.which("node")
 
 RESULT_COLUMNS = ["번호", "부분", "프레임 · 조건", "요소", "종류", "항목", "기준 값", "화면 값", "판정", "근거", "읽은 때"]
 FRAME_COLUMNS = ["구분", "프레임", "주소", "상태", "여는 방법", "레이어 수", "마지막 편집", "읽은 때"]
@@ -355,7 +359,7 @@ class CheckResultTest(unittest.TestCase):
         code, output = self.check("--raw", self.write_good_raw())
         self.assertEqual(code, 0, output)
         self.assertIn("사람이 적음 (주석) 2", output)
-        self.assertNotIn("견주지 않았다", output)
+        self.assertNotIn("원본 출력과 견주지 않았다", output)
 
         code, output = self.check()
         self.assertEqual(code, 0, output)
@@ -690,6 +694,60 @@ class CheckResultTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertIn("큰 프레임 안에 든 창 1개가", output)
         self.assertIn("노드 12:80 「지울까요?」", output)
+
+    def write_copy(self):
+        """색인의 목록 표 (안에 창 하나) 와 색인에 없는 화면 하나가 든 시안 복사본"""
+        path = os.path.join(self.folder.name, "copy.html")
+        nodes = [
+            *make_nodes()[:3],
+            node("12:30", "0:1", "a", "FRAME", "목록 표", (1000, 800), fillPaints=[paint("eeeeee")]),
+            *card("12:40", "12:30", "a", "줄", "전체 보기", (20, 20), annotations=[{"label": "<p>누르면 새 창으로 연다</p>"}]),
+            *card("12:80", "12:30", "b", "Modal", "지울까요?", (30, 30), effects=[shadow("000000", y=2, blur=4.0, alpha=0.1)]),
+            node("13:1", "0:1", "b", "FRAME", "빈 화면", (1000, 800), fillPaints=[paint("eeeeee")]),
+            *card("13:2", "13:1", "a", "안내", "아직 없어요", (20, 20), annotations=[{"label": "<p>처음에만 보인다</p>"}]),
+        ]
+
+        with open(path, "w", encoding="utf-8") as target:
+            target.write(pack_copy(nodes))
+
+        return path
+
+    # 색인에 올리지 않은 시안은 그 색인만 보아서는 드러나지 않는다
+    @unittest.skipUnless(NODE, "node 없음")
+    def test_design_missing_from_index(self):
+        copy = self.write_copy()
+        output = self.assert_fails("색인에 없는 시안이 있다", "--copy", copy)
+
+        for expected in ("빠진 프레임 · 빈 화면", "노드 13:1", "빠진 창 · 목록 표 · Modal", "빠진 주석 · 빈 화면", "처음에만 보인다"):
+            self.assertIn(expected, output)
+
+        window = row("대조", "목록 표", "확인 창", "글자", "문구", "지울까요?", "지울까요?", "맞음", "노드 12:80 / `td`")
+        self.assertNotIn("빠진 창", self.check("--copy", copy, rows=[*self.rows, window])[1])
+
+    @unittest.skipUnless(NODE, "node 없음")
+    def test_design_in_other_index_or_left_out(self):
+        copy = self.write_copy()
+        others = [["프레임", "빈 화면", "노드 13:1", "", "", "3", "", "01-02 10:00"], ["주석", "빈 화면 · 주석 1-1", "노드 13:2", "처음에만 보인다", "", "", "", "01-02 10:00"]]
+        window = ["프레임", "목록 표 · 확인 창", "노드 12:80", "", "", "2", "", "01-02 10:00"]
+        other = self.write("other.tsv", FRAME_COLUMNS, [*others, window])
+        code, output = self.check("--copy", copy, "--other-frames", other)
+
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("시안 전체와 견주지 않았다", output)
+
+        code, output = self.check("--copy", copy, frames=[*FRAMES, ["# 대조하지 않음 — 다음 배포에 넣는다: 노드 12:80 · 13:1"]])
+        self.assertEqual(code, 0, output)
+        self.assertIn("대조하지 않기로 한 시안", output)
+        self.assertIn("다음 배포에 넣는다: 노드 12:80 · 13:1", output)
+
+    def test_without_copy_is_notice(self):
+        message = "색인을 시안 전체와 견주지 않았다"
+        code, output = self.check()
+
+        self.assertEqual(code, 0, output)
+        self.assertIn(message, output)
+        self.assertNotIn(message, self.check("--small")[1])
+        self.assertEqual(self.check("--small", "--copy", "copy.html", frames=None)[0], 2)
 
     def test_same_captures_are_notice(self):
         folder = os.path.join(self.folder.name, "captures")

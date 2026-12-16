@@ -5,6 +5,10 @@
 //       복사한 섹션의 프레임과 주석 항목을 프레임 색인 줄로 낸다 (노드 주소 · 레이어 수 · 주석 원문).
 //       노드를 주면 큰 프레임 안의 그 카드만 색인 한 줄로 내고 레이어 수도 그 아래로 센다.
 //       큰 프레임 안에 겹쳐 그린 모달 · 메뉴 · 툴팁은 끝에 「# 안에 든 창」 줄로 알린다 (그림자와 글이 있는 것만 찾는다)
+//   figma-read <복사본> --missing <프레임 색인.tsv> [<다른 담당의 색인.tsv> …]
+//       복사본에는 있는데 어느 색인에도 없는 프레임 · 큰 화면 안의 카드 · 겹쳐 그린 창 · 주석을 낸다. 색인을 만든 바로 뒤에 돌린다.
+//       주소로 견준다. 글과 값이 모두 같은 되풀이는 하나만 올리면 되고, 글만 같으면 무엇이 다른지와 함께 낸다.
+//       색인에 「# 대조하지 않음 — 이유: 노드 · 노드」 로 적은 것은 세지 않는다 (주석만 빼려면 「주석 <노드>」)
 //   figma-read <복사본> --since <지난 복사본> [<노드> …]
 //       두 복사본에서 바뀐 프레임 · 요소 · 값 · 주석만 낸다. 프레임은 그대로이고 공용 부품만 바뀐 것도 나온다
 //   figma-read <복사본> <노드> [--frame <이름>] [--start <번호>] [--at <때>] [--every-row <목록 노드,…>] [--parts <부품 짝.tsv>]
@@ -19,7 +23,7 @@
 //
 // 복사본: 클립보드의 text/html 을 저장한 파일. macOS 의 osascript 가 내는 «data HTML…» 꼴도 읽는다. `-` 는 표준 입력.
 // 읽은 때의 기본값은 복사본 파일의 시각이다 (푼 때가 아니라 복사한 때의 값이므로).
-// 종료 코드: 0 다 풀었다 · 1 못 푼 값이 있다 (그 칸은 비우고 stderr 에 적는다) · 2 형식이나 쓰는 법이 틀렸다.
+// 종료 코드: 0 다 풀었다 · 1 못 푼 값이 있다 (그 칸은 비우고 stderr 에 적는다), --missing 이면 빠진 것이 있다 · 2 형식이나 쓰는 법이 틀렸다.
 // 공식 형식이 아니라 바뀔 수 있다. 변수는 첫 모드 값으로 풀고, 색 스타일 (변수가 아닌 것) 은 레이어에 저장된 값을 그대로 쓴다.
 
 const fs = require('fs');
@@ -1350,6 +1354,11 @@ function joinLinePieces(copy, layers) {
   const isSamePiece = (first, layer) => isPiece(first) && isPiece(layer) && colorOf(first) === colorOf(layer);
 
   return layers.filter((layer) => {
+    // 같은 레이어를 두 번 읽어도 길이를 다시 더하지 않는다
+    if (layer.joinedTo) {
+      return false;
+    }
+
     const before = layer.parent?.children[layer.parent.children.indexOf(layer) - 1];
     const first = before?.joinedTo || before;
 
@@ -1752,15 +1761,15 @@ function changeRows(copy, previous, ids, options, problems) {
 
 // ---------- 화면 줄과 짝짓기 ----------
 
-function readTable(file) {
+function readTable(file, columns = RESULT_COLUMNS, name = '결과표') {
   const lines = fs.readFileSync(file, 'utf8').replace(/^﻿/, '').split(/\r?\n/).filter((line) => line.trim() && !line.startsWith('#'));
   const header = lines[0]?.split('\t') || [];
 
-  if (header.join('\t') !== RESULT_COLUMNS.join('\t')) {
-    throw new InputError(`${file}: 첫 줄이 결과표의 열 이름이 아니다`);
+  if (header.join('\t') !== columns.join('\t')) {
+    throw new InputError(`${file}: 첫 줄이 ${name}의 열 이름이 아니다`);
   }
 
-  return lines.slice(1).map((line) => Object.fromEntries(line.split('\t').map((cell, index) => [RESULT_COLUMNS[index], cell])));
+  return lines.slice(1).map((line) => Object.fromEntries(line.split('\t').map((cell, index) => [columns[index], cell])));
 }
 
 function readPairs(file, nodeIds, screenNames) {
@@ -2194,12 +2203,280 @@ function dropSameSpacing(rows) {
   return rows.filter((row) => !dropped.includes(row));
 }
 
+// ---------- 색인에 빠진 시안 ----------
+
+const MISSING_COLUMNS = ['구분', '프레임', '주소', '상태'];
+const NODE_PATTERN = 'I?\\d+:\\d+(?:;\\d+:\\d+)*';
+const LEFT_OUT_TARGET = `(?:(?:노드|주석)\\s*)?${NODE_PATTERN}`;
+// 이유에 글자가 없으면 이유로 보지 않는다
+const LEFT_OUT_LINE = new RegExp(`^#\\s*대조하지 않음\\s*[—–-]\\s*(.*[가-힣A-Za-z].*?)\\s*:\\s*(${LEFT_OUT_TARGET}(?:\\s*[·,]\\s*${LEFT_OUT_TARGET})*)\\s*$`);
+const DRAWN_KINDS = new Set(['글자', '아이콘', '이미지', '누르는 것', '툴팁']);
+
+const squeeze = (text) => text.replace(/\s+/g, '');
+const nodesIn = (text) => (text.match(new RegExp(NODE_PATTERN, 'g')) || text.match(/(?<=node-id=)\d+(?:-|%3A)\d+/g) || []).map((id) => id.replace(/-|%3A/, ':'));
+// 부품 안의 자리에 끼운 것은 원래 노드로도 색인에 올릴 수 있다
+const isListed = (layer, ids) => ids.has(layer.id) || ids.has(layer.id.split(';').pop());
+const outerLayers = (layer) => (layer.parent ? [layer.parent, ...outerLayers(layer.parent)] : []);
+const layersUnder = (layer) => [layer, ...layer.children.flatMap(layersUnder)];
+const isWithin = (layer, ids) => [layer, ...outerLayers(layer)].some((outer) => isListed(outer, ids));
+const hasInside = (layer, ids) => layersUnder(layer).some((inner) => inner !== layer && isListed(inner, ids));
+
+// 색인들에 올린 노드와 주석의 원문, 이유를 적고 뺀 것 (「# 대조하지 않음 — 이유: 노드 · 노드」)
+function readIndexes(files) {
+  const index = { listed: new Set(), notes: new Set(), leftOut: new Set(), leftOutNotes: new Set(), reasons: [], broken: [] };
+
+  for (const file of files) {
+    for (const row of readTable(file, FRAME_COLUMNS, '프레임 색인')) {
+      if (row['구분'] === '프레임') {
+        nodesIn(row['주소'] || '').forEach((id) => index.listed.add(id));
+      } else {
+        index.notes.add(squeeze(row['상태'] || ''));
+      }
+    }
+
+    for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/).filter((text) => /^#\s*대조하지 않음/.test(text))) {
+      const [, reason, targets] = line.match(LEFT_OUT_LINE) || [];
+
+      if (!reason) {
+        index.broken.push(line);
+        continue;
+      }
+
+      index.reasons.push({ reason, targets });
+
+      for (const target of targets.split(/[·,]/)) {
+        nodesIn(target).forEach((id) => (target.includes('주석') ? index.leftOutNotes : index.leftOut).add(id));
+      }
+    }
+  }
+
+  return index;
+}
+
+// 자리를 뺀 모든 값. 부모에 맞춰 늘어난 높이와, 놓인 자리에 따라 달라지는 반올림은 보지 않는다
+function looksOf(copy, layer) {
+  const layers = layersUnder(layer);
+  const isStretched = layer.parent && Math.abs(layer.height - layer.parent.height) < 1;
+  const elements = listElements(copy, layers, { everyRowOf: layers.map(({ id }) => id) }).filter((element) => element.layer.type !== 'TEXT' || textOf(element.layer));
+  const valueOf = (element, item, value) => (element.layer === layer && isStretched && item === '크기' ? `폭 ${round(layer.width)}` : String(value ?? '').replace(/ \(Figma 는 .*\)$/, ''));
+
+  return elements.flatMap((element) => element.kinds.flatMap(([kind, values]) => Object.entries(values)
+    .filter(([item, value]) => value !== undefined && !['자리', '갈래'].includes(item))
+    .map(([item, value]) => ({ kind, item: `${kind} ${item}`, value: valueOf(element, item, value) }))));
+}
+
+// 견줄 덩어리 하나. key 가 같으면 글과 값이 모두 같은 되풀이다
+function describePiece(copy, layer) {
+  const looks = looksOf(copy, layer);
+
+  return { layer, looks, key: JSON.stringify(looks), words: textsIn(layer).filter(Boolean).join(' / '), isDrawn: looks.some(({ kind }) => DRAWN_KINDS.has(kind)) };
+}
+
+// 큰 화면을 카드 · 창 · 메뉴로 나눈다. 모양 없는 감싸개와 화면의 절반이 넘는 바탕은 지나 안쪽을 본다
+function cutPieces(copy, root, marked) {
+  const isHolder = (layer) => layer.type !== 'INSTANCE' && (!hasLook(layer.node) || layer.width * layer.height >= (root.width * root.height) / 2);
+  const cut = (layer) => {
+    if (opacityValue(layer.node) === '0%') {
+      return [];
+    }
+
+    const isSplit = hasInside(layer, marked);
+
+    if (layer.type === 'TEXT' || isListed(layer, marked) || (!isHolder(layer) && !isSplit)) {
+      return [layer];
+    }
+
+    const inner = layer.children.flatMap(cut);
+    const isOnlyWords = inner.length && inner.every(({ type }) => type === 'TEXT');
+
+    return layer !== root && !isSplit && isOnlyWords ? [layer] : inner;
+  };
+
+  return cut(root).map((layer) => describePiece(copy, layer));
+}
+
+// 복사본의 화면. 다른 프레임의 이름만 적은 이름표와, 화면에 끼워 쓴 부품의 원본은 화면이 아니다
+function readScreens(copy) {
+  const frames = copy.frames().map((frame) => ({ ...frame, name: oneLine(copy.byId.get(frame.id).name), layers: copy.expand(frame.id) }));
+  const used = new Set(frames.filter(({ type }) => type !== 'SYMBOL').flatMap(({ layers }) => layers.map(({ origin }) => origin)));
+  const isLabel = ({ id, name, layers }) => {
+    const words = textsIn(layers[0]);
+    const isLabelName = /^(?:label|이름표)(?![a-z])/i.test(name);
+    const isNameOf = (other) => other.id !== id && (other.name === words[0] || (isLabelName && name.includes(other.name)));
+
+    return words.length === 1 && layers.length < 4 && frames.some(isNameOf);
+  };
+  const labels = frames.filter(isLabel);
+  const parts = frames.filter(({ id, type }) => type === 'SYMBOL' && used.has(id));
+
+  return { screens: frames.filter((frame) => !labels.includes(frame) && !parts.includes(frame)), labels, parts };
+}
+
+// 색인에 올린 것과 같은 되풀이를 알아볼 값들. 올린 프레임 안에 겹쳐 그린 창은 따로 봐야 하므로 넣지 않는다
+function readCovered(copy, screens, index) {
+  const listed = new Map();
+  const leftOut = new Set();
+
+  for (const { layers } of screens) {
+    const windows = innerWindows(layers);
+    const hasWindow = (layer) => layersUnder(layer).some((inner) => windows.includes(inner));
+
+    for (const layer of layers) {
+      if (isListed(layer, index.leftOut)) {
+        [describePiece(copy, layer), ...cutPieces(copy, layer, index.listed)].forEach(({ key }) => leftOut.add(key));
+      } else if (isListed(layer, index.listed)) {
+        const inner = cutPieces(copy, layer, new Set()).filter((piece) => piece.layer !== layer && !hasWindow(piece.layer));
+        [describePiece(copy, layer), ...inner].forEach((piece) => listed.set(piece.key, piece));
+      }
+    }
+  }
+
+  return { listed, leftOut };
+}
+
+// 처음 다른 값 하나와 나머지 수
+function differenceOf(piece, other) {
+  const isNew = (look, looks) => !looks.some(({ item, value }) => item === look.item && value === look.value);
+  const changed = piece.looks.filter((look) => isNew(look, other.looks));
+  const gone = other.looks.filter((look) => isNew(look, piece.looks));
+  const items = [...new Set([...changed, ...gone].map(({ item }) => item))];
+  const valueOf = (looks) => looks.find(({ item }) => item === items[0])?.value || '없음';
+
+  return items.length ? `${items[0]} ${valueOf(gone)} → ${valueOf(changed)}${items.length > 1 ? ` 외 ${items.length - 1}` : ''}` : '되풀이된 수';
+}
+
+// 올린 노드와, 글 · 값이 모두 그와 같은 되풀이만 덮인 것으로 센다. 이름이 같은 것은 보지 않는다
+function findMissing(copy, screens, index) {
+  const marked = new Set([...index.listed, ...index.leftOut]);
+  const covered = readCovered(copy, screens, index);
+  const found = new Map();
+  const missing = [];
+  let plainBoxes = 0;
+
+  const isCoveredKey = ({ key }) => covered.listed.has(key) || covered.leftOut.has(key);
+  const isDone = (piece) => isWithin(piece.layer, marked) || isCoveredKey(piece);
+  const report = (kind, screen, piece, keys, inside = []) => {
+    const others = [...covered.listed.values(), ...missing.map((item) => item.piece)];
+    const item = { kind, screen, piece, inside, near: others.find(({ words }) => words && words === piece.words), same: 0 };
+
+    missing.push(item);
+    keys.forEach((key) => found.set(key, item));
+  };
+  const reportOnce = (kind, screen, piece) => {
+    if (found.has(piece.key)) {
+      found.get(piece.key).same += 1;
+    } else {
+      report(kind, screen, piece, [piece.key]);
+    }
+  };
+
+  for (const screen of screens) {
+    const [top] = screen.layers;
+    const root = describePiece(copy, top);
+
+    if (isDone(root)) {
+      continue;
+    }
+
+    const cut = cutPieces(copy, top, marked);
+    const drawn = cut.filter(({ isDrawn }) => isDrawn);
+    const pieces = drawn.length ? drawn : [root];
+    const open = pieces.filter((piece) => !isDone(piece));
+    const fresh = open.filter(({ key }) => !found.has(key));
+    const isWhole = fresh.length && fresh.length === pieces.length;
+    // 올린 카드가 없는 화면이 거의 다 빠졌으면 한 줄로 접고 안의 것을 나열한다
+    const isMostly = fresh.length > 3 && fresh.length > pieces.length / 2 && !hasInside(top, marked);
+
+    plainBoxes += drawn.length ? cut.length - drawn.length : 0;
+
+    if (isWhole) {
+      report('빠진 프레임', screen, root, [root.key, ...pieces.map(({ key }) => key)]);
+    } else if (isMostly) {
+      report('빠진 프레임', screen, root, fresh.map(({ key }) => key), fresh.map(({ layer }) => `${oneLine(layer.name)} ${layer.id}`));
+    } else {
+      open.forEach((piece) => reportOnce('빠진 카드', screen, piece));
+    }
+  }
+
+  for (const screen of screens) {
+    for (const inner of innerWindows(screen.layers)) {
+      // 부품 안쪽의 번호는 색인에 올릴 수 없어 바깥 부품으로 본다
+      const layer = inner.id.startsWith('I') ? screen.layers.find(({ id }) => id === inner.id.slice(1).split(';')[0]) : inner;
+      const piece = describePiece(copy, layer);
+      const isOfListed = outerLayers(layer).some((outer) => isListed(outer, index.listed));
+      // 창을 감싼 상자를 올렸으면 (안의 글이 모두 창의 글이면) 그 창을 올린 것이다
+      const isListedWindow = [layer, ...outerLayers(layer)].some((outer) => isListed(outer, index.listed) && textsIn(outer).filter(Boolean).join(' / ') === piece.words);
+
+      if (isOfListed && !isListedWindow && !isWithin(layer, index.leftOut) && !isCoveredKey(piece)) {
+        reportOnce('빠진 창', screen, piece);
+      }
+    }
+  }
+
+  return { missing, plainBoxes };
+}
+
+// 같은 글의 주석은 한 번만 낸다
+function findMissingNotes(screens, index) {
+  const notes = new Map();
+  let leftOut = 0;
+
+  for (const { name, layers } of screens) {
+    for (const { id, text } of listNotes(layers)) {
+      const layer = layers.find((holder) => holder.id === id);
+      const key = squeeze(text);
+
+      if (index.notes.has(key)) {
+        continue;
+      }
+
+      if (isListed(layer, index.leftOutNotes) || isWithin(layer, index.leftOut)) {
+        leftOut += 1;
+        continue;
+      }
+
+      notes.set(key, { name, text, ...notes.get(key), ids: [...(notes.get(key)?.ids || []), id] });
+    }
+  }
+
+  return { notes: [...notes.values()], leftOut };
+}
+
+function missingRows(copy, index) {
+  const { screens, labels, parts } = readScreens(copy);
+  const { missing, plainBoxes } = findMissing(copy, screens, index);
+  const { notes, leftOut } = findMissingNotes(screens, index);
+  const rows = missing.map(({ kind, screen, piece, near, inside, same }) => {
+    const details = [
+      `「${piece.words.slice(0, 40)}」 ${sizeOf(piece.layer)}`,
+      near && `노드 ${near.layer.id} 과 글은 같고 값이 다름 (${differenceOf(piece, near)})`,
+      inside.length && `안의 ${inside.length}개: ${inside.join(', ')}`,
+      same && `같은 것 ${same}곳 더`,
+    ];
+
+    return { 구분: kind, 프레임: piece.layer.parent ? `${screen.name} · ${oneLine(piece.layer.name)}` : screen.name, 주소: `노드 ${piece.layer.id}`, 상태: details.filter(Boolean).join(' · ') };
+  });
+  const noteLines = notes.map(({ name, text, ids }) => ({ 구분: '빠진 주석', 프레임: name, 주소: `노드 ${[...new Set(ids)].join(' · ')}`, 상태: text }));
+  const reasons = index.reasons.map(({ reason, targets }) => ({ 구분: '대조하지 않음', 주소: targets, 상태: reason }));
+  const broken = index.broken.map((line) => ({ 구분: '읽지 못한 줄', 상태: line }));
+
+  return {
+    rows: [...rows, ...noteLines, ...broken, ...reasons],
+    isMissing: rows.length + noteLines.length > 0,
+    summary: [
+      `색인에 없는 시안 ${rows.length}개, 주석 ${noteLines.length}개 (같은 것은 한 줄로 묶음)`,
+      `세지 않은 것: 이름표 ${labels.length}개 · 화면에 쓴 부품의 원본 ${parts.length}개 · 글 · 그림이 없는 상자 ${plainBoxes}개 · 이유를 적고 뺀 것 안의 주석 ${leftOut}개`,
+      ...(rows.length + noteLines.length ? ['색인에 더한다: figma-read <복사본> --list <노드 …>. 이번에 보지 않을 것이면 색인에 「# 대조하지 않음 — 이유: 노드 · 노드」 를 적는다'] : []),
+    ],
+  };
+}
+
 // ---------- 명령 ----------
 
 function parseArguments(argv) {
   const options = { positional: [] };
   const named = { '--frame': 'frame', '--start': 'start', '--at': 'at', '--screen': 'screen', '--pairs': 'pairs', '--every-row': 'everyRow', '--parts': 'parts', '--since': 'since' };
-  const flags = { '--list': 'list', '--draft-pairs': 'draftPairs' };
+  const flags = { '--list': 'list', '--missing': 'missing', '--draft-pairs': 'draftPairs' };
 
   for (let i = 0; i < argv.length; i++) {
     if (flags[argv[i]]) {
@@ -2213,15 +2490,16 @@ function parseArguments(argv) {
     }
   }
 
-  const [file, ...nodes] = options.positional.map((value, index) => (index ? value.replace('-', ':') : value));
-  const hasTarget = file && (options.list || options.since || nodes.length === 1);
+  const [file, ...rest] = options.positional;
+  const nodes = options.missing ? [] : rest.map((value) => value.replace('-', ':'));
+  const hasTarget = file && (options.missing ? rest.length : options.list || options.since || nodes.length === 1);
   const hasHalfPair = !options.screen !== !(options.pairs || options.draftPairs);
 
   if (!hasTarget || hasHalfPair) {
-    throw new InputError('쓰는 법: figma-read <복사본> --list [노드 …] | --since <지난 복사본> [노드 …] | <노드> [--frame 이름] [--start 번호] [--at 때] [--every-row 노드] [--parts 부품 짝.tsv] [--screen 화면.tsv (--draft-pairs | --pairs 짝.tsv)]');
+    throw new InputError('쓰는 법: figma-read <복사본> --list [노드 …] | --missing <색인.tsv> [색인.tsv …] | --since <지난 복사본> [노드 …] | <노드> [--frame 이름] [--start 번호] [--at 때] [--every-row 노드] [--parts 부품 짝.tsv] [--screen 화면.tsv (--draft-pairs | --pairs 짝.tsv)]');
   }
 
-  return { ...options, file, nodes };
+  return { ...options, file, nodes, indexes: options.missing ? rest : [] };
 }
 
 function readParts(file) {
@@ -2256,6 +2534,12 @@ function run(argv) {
 
     console.log([toTable(FRAME_COLUMNS, rows), ...windowNotices(copy, options.nodes)].join('\n'));
     reportOutsideNotes(copy, options.nodes, rows);
+  } else if (options.missing) {
+    const { rows, summary, isMissing } = missingRows(copy, readIndexes(options.indexes));
+
+    console.log(toTable(MISSING_COLUMNS, rows));
+    console.error(summary.join('\n'));
+    process.exitCode = isMissing ? 1 : 0;
   } else if (options.since) {
     const previous = new FigmaCopy(decode(fs.readFileSync(options.since, 'utf8')));
     const rows = changeRows(copy, previous, options.nodes, elementOptions, problems);
