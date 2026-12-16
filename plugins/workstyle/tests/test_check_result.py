@@ -175,6 +175,10 @@ class CheckResultTest(unittest.TestCase):
 
         code, output = self.check(rows=[*rows, new_screen], old_features=None)
         self.assertEqual(code, 0, output)
+        self.assertIn("빠진 기능은 보지 않았다", output)
+        self.assertIn("\n  적은 이유: 처음 만드는 화면\n", output)
+        self.assertNotIn("빠진 기능은 보지 않았다", self.check()[1])
+        self.assertNotIn("빠진 기능은 보지 않았다", self.check("--small", old_features=None)[1])
 
         new_screen[2] = ""
         self.assert_fails("이유가 없다", rows=[*rows, new_screen], old_features=None)
@@ -954,6 +958,25 @@ class CheckResultTest(unittest.TestCase):
 
         self.assertEqual(code, 0, output)
         self.assertLess(output.index("  결정 4 · 하위 세션 · 기준 값 「없음」"), output.index("  결정 3 · 하위 세션"))
+
+    # 옛 기능 목록에 없는 것은 「뺀 기능」 으로 막히지 않고 가벼운 갈래로 간다
+    def test_session_decision_asks_about_old_features(self):
+        hint = "옛 화면에서 되던 것이면 옛 기능 목록과 동작 줄의 「(옛 기능 N)」 을 더해 다시 검사한다"
+        mine = [*DECISIONS, ["3", "01-02", "하위 세션", "글자로 찾기는 만들지 않는다", "", ""]]
+        good = self.rows
+
+        for part, verdict, screen, is_asked in (("동작", "그대로 둠", "안 됨", True), ("결정", "맞음", "됨", True), ("대조", "그대로 둠", "", False)):
+            with self.subTest(part=part):
+                self.rows = [list(cells) for cells in good]
+
+                if part == "대조":
+                    output = self.check_told("알리지 않음 — 공용 부품의 값", "하위 세션")[1]
+                else:
+                    self.rows.append(row(part, "목록 표", "고르는 칸", "—" if part == "동작" else "누르는 것", "글자를 치면", "됨", screen, verdict, "`select` 결정 3"))
+                    output = self.check(decisions=mine)[1]
+
+                self.assertIn("정하지 않은 결정 — ", output)
+                self.assertEqual(is_asked, hint in output, output)
 
     def test_no_session_decision_no_notice(self):
         self.assertNotIn("정하지 않은 결정", self.check()[1])

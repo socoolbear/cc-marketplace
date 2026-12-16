@@ -114,10 +114,11 @@ MIN_SAMPLE_LENGTH = 3
 SHOWN = 20
 SHOWN_LENGTH = 50
 IN_DESIGN = "시안의 값과 다름"
+ASK_OLD_FEATURE = "옛 화면에서 되던 것이면 옛 기능 목록과 동작 줄의 「(옛 기능 N)」 을 더해 다시 검사한다"
 SESSION_KINDS = {
     "옛 화면과 다름": "기능을 빼거나 좁힌 것이면 사용자만 정한다. 남긴 것은 보고에 옮긴다",
-    "동작이 기대와 다름": "이 일에서 고칠 수 없는 것만 남기고, 나머지는 고치거나 「물음」 으로 바꾼다. 남긴 것은 보고에 옮긴다",
-    "기준으로 삼아 맞음": "옛 화면에 있던 것을 빼거나 좁힌 결정이면 「물음」 으로 바꾼다. 남긴 것은 보고에 옮긴다",
+    "동작이 기대와 다름": f"{ASK_OLD_FEATURE}. 나머지는 고치거나 묻고, 고칠 수 없는 것만 남겨 보고에 옮긴다",
+    "기준으로 삼아 맞음": f"{ASK_OLD_FEATURE}. 남긴 것은 보고에 옮긴다",
     IN_DESIGN: "공용 부품의 값처럼 고칠 수 없는 것만 남기고 고친다. 원문과 이유는 --all 로 보고 보고에 옮긴다",
 }
 
@@ -1340,6 +1341,7 @@ def collect_notices(rows, frames, decisions, unsure, untold, options):
     captures = read_captures(options.captures) if options.captures else []
     same = [" = ".join(names) for names in captures if len(names) > 1]
     other_tools = find_other_tools(options.raw or [])
+    no_old_screen = [] if options.old_features else [f"적은 이유: {row['요소']}" for row in rows if is_skip(row, [NO_OLD_SCREEN])]
     dropped = find_dropped_rows(rows)
     changed = [row for row in find_undecided_drops(dropped, decisions) if CHANGED_REASON.search(row["근거"])]
     shared = find_shared_decisions(dropped, decisions, options.all)
@@ -1347,6 +1349,9 @@ def collect_notices(rows, frames, decisions, unsure, untold, options):
     listed = {f"결정 {decision['번호']}" for entries in by_session.values() for decision, _ in entries}
     untold = {key: count for key, count in untold.items() if key[0] not in listed}
     notices = []
+
+    if no_old_screen:
+        notices.append((f"옛 화면의 기능 목록 없이 「{NO_OLD_SCREEN}」 으로 검사해 빠진 기능은 보지 않았다 (처음 만드는 화면이면 그대로 둔다. 옛 화면이 있었으면 이 줄을 빼고 목록을 만들어 --old-features 로 준다)", no_old_screen))
 
     for kind, entries in by_session.items():
         if entries:
