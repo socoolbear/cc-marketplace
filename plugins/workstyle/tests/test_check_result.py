@@ -534,6 +534,93 @@ class CheckResultTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertNotIn("앞 빌드에서,", output)
 
+    def write_evidence(self, **notes):
+        """줄의 근거 끝에 글을 더한다 (`_3="빌드 main-Kp7RtWz4.js"`)"""
+        for number, note in notes.items():
+            self.rows[int(number[1:]) - 1][8] += f" · {note}"
+
+    # 재는 도중에 빌드가 바뀌면 새 빌드의 「# 빌드」 줄보다 앞서 잰 줄도 새 빌드일 수 있다. 근거에 적힌 이름이 읽은 때보다 앞선다
+    def test_build_written_in_evidence_comes_first(self):
+        builds = [self.write_build("garden/assets/main-Kp7RtWz4.js"), self.write_build("garden/assets/main-Hn5YcLe-.js", at=LATER)]
+        self.write_rows_at("01-02 18:00", _4=LATER)
+        self.write_evidence(**{f"_{number}": "빌드 main-Hn5YcLe-.js" for number in range(1, len(self.rows) + 1) if number not in (2, 4, 5)},
+                            _2="빌드 main-Kp7RtWz4.js 에서 봄", _4="빌드 https://example.com/garden/assets/main-Kp7RtWz4.js")
+
+        code, output = self.check("--raw", self.write_good_raw(), *builds)
+        self.assertEqual(code, 0, output)
+        self.assertRegex(output, rf"줄이 3개다 \(가장 이른 때 01-02 18:00\)\. 이 가운데 1줄은 근거에 빌드 이름이 없어 읽은 때로 추정했다\. .*\n  {READ_AT} 부터 본 빌드 3줄: 줄 2, 5, 4\n")
+
+    def test_every_build_is_written_in_evidence(self):
+        builds = [self.write_build("garden/assets/main-Kp7RtWz4.js"), self.write_build("garden/assets/main-Hn5YcLe-.js", at=LATER)]
+        self.write_rows_at(LATER)
+        self.write_evidence(_2="빌드 main-Kp7RtWz4.js")
+
+        output = self.check("--raw", self.write_good_raw(), *builds)[1]
+        self.assertIn("줄이 1개다", output)
+        self.assertNotIn("추정했다", output)
+
+    # 여러 빌드에서 본 줄은 하나라도 지금 빌드면 세지 않고, 모두 앞 빌드면 가장 늦게 본 빌드에 넣는다
+    def test_many_builds_in_evidence(self):
+        builds = [self.write_build(f"garden/assets/main-{mark}.js", at=at) for mark, at in (("Kp7RtWz4", "01-02 10:00"), ("Zk81mPqe", "01-02 11:00"), ("Hn5YcLe-", LATER))]
+        self.write_rows_at(LATER)
+        self.write_evidence(_2="앞 빌드 main-Kp7RtWz4.js 에서 본 뒤 main-Hn5YcLe-.js 에서 다시 봄", _3="빌드 main-Hn5YcLe-.js · 앞 빌드 main-Kp7RtWz4.js 와 같음",
+                            _4="빌드 main-Zk81mPqe.js · 앞 빌드 main-Kp7RtWz4.js 와 같음", _5="빌드 main-Bc4XnRw7.js · main-Tq8VbJs2.js 에서도 같음")
+
+        output = self.check("--raw", self.write_good_raw(), *builds)[1]
+        self.assertRegex(output, r"줄이 2개다 .*\n  01-02 11:00 부터 본 빌드 1줄: 줄 4\n  근거에 적힌 빌드 main-Tq8VbJs2\.js 1줄: 줄 5\n")
+
+    # 「# 빌드」 줄을 통째로 옮겨 적으면 바뀌지 않은 스크립트의 이름도 함께 적힌다. 스크립트마다 본다
+    def test_whole_build_line_in_evidence(self):
+        before, after = ("garden/assets/main-Kp7RtWz4.js", "garden/assets/vendor-Tq8VbJs2.js"), ("garden/assets/main-Hn5YcLe-.js", "garden/assets/vendor-Tq8VbJs2.js")
+        builds = [self.write_build(*before), self.write_build(*after, at=LATER)]
+        self.write_rows_at(LATER)
+        self.write_evidence(_2=f"빌드 {', '.join(before)}", _3=f"빌드 {', '.join(after)}", _4=f"빌드 {', '.join(before)} · main-Hn5YcLe-.js 에서 다시 봄")
+
+        self.assertRegex(self.check("--raw", self.write_good_raw(), *builds)[1], rf"줄이 1개다 .*\n  {READ_AT} 부터 본 빌드 1줄: 줄 2\n")
+
+    # 「# 빌드」 줄이 없던 때의 빌드도 이름이 다르면 앞 빌드다. 어느 빌드인지 알므로 「빌드를 적기 전」 이 아니라 그 이름으로 묶는다
+    def test_build_only_in_evidence(self):
+        self.write_rows_at(LATER, _2="01-01 08:00", _3="01-01 08:00", _4="01-01 08:00")
+        self.write_evidence(_2="빌드 main-Zk81mPqe.js", _3="빌드 garden/assets/main-Zk81mPqe.js", _5="빌드 main-Zk81mPqe.js")
+
+        output = self.check("--raw", self.write_good_raw(), self.write_build("garden/assets/main-Hn5YcLe-.js", at=LATER))[1]
+        self.assertRegex(output, r"줄이 4개다 .*\n  근거에 적힌 빌드 main-Zk81mPqe\.js 3줄: 줄 2, 3, 5\n  빌드를 적기 전 1줄: 줄 4\n")
+
+    # 「# 빌드」 줄에 없는 스크립트와 고르지 않은 앱의 이름으로는 정하지 않고 읽은 때로 본다
+    def test_other_script_in_evidence(self):
+        builds = [self.write_build("garden/assets/main-Kp7RtWz4.js", "desk/assets/main-Tq8VbJs2.js"),
+                  self.write_build("garden/assets/main-Hn5YcLe-.js", "desk/assets/main-Tq8VbJs2.js", at=LATER)]
+        raw = ["--raw", self.write_good_raw(), *builds]
+        self.write_rows_at(LATER, _2=READ_AT)
+        self.write_evidence(_2="빌드 main-Tq8VbJs2.js", _3="빌드 attic-Zk81mPqe.js · measure.js", _4="빌드 desk/assets/main-Zk81mPqe.js")
+
+        self.assertRegex(self.check(*raw, "--app", "garden")[1], rf"줄이 1개다 .* 이 가운데 1줄은 .*\n  {READ_AT} 부터 본 빌드 1줄: 줄 2\n")
+        # 앱을 고르지 않으면 다른 앱의 이름도 쓴다
+        self.assertRegex(self.check(*raw)[1], r"줄이 1개다 .*\n  근거에 적힌 빌드 main-Zk81mPqe\.js 1줄: 줄 4\n")
+
+    # 앞 빌드의 기록으로 닫았다고 적은 줄은 때나 이름이 지금 빌드여도, 빌드를 몰라도 앞 빌드다
+    def test_rows_closed_with_earlier_record(self):
+        builds = [self.write_build("garden/assets/main-Kp7RtWz4.js"), self.write_build("garden/assets/main-Hn5YcLe-.js", at=LATER)]
+        self.write_rows_at(LATER, _2=READ_AT)
+        self.write_evidence(_2=f"앞 빌드에서 봄 — {READ_AT}", _3=f"앞 빌드에서 봄 — {READ_AT} · 지금 빌드 main-Hn5YcLe-.js", _4="앞 빌드에서 봄 — 때를 모름 · 빌드 main-Kp7RtWz4.js",
+                            _5="고침 확인 (앞 빌드에서는 안 보였음)")
+
+        output = self.check("--raw", self.write_good_raw(), *builds)[1]
+        self.assertRegex(output, rf"줄이 3개다 .*\n  {READ_AT} 부터 본 빌드 2줄: 줄 2, 4\n  근거에 「앞 빌드에서 봄」 이라고 적은 1줄: 줄 3\n")
+        self.assertNotIn("추정했다", output)
+
+        self.assertRegex(self.check("--raw", self.write_good_raw())[1], r"줄이 3개다 .*\n  근거에 「앞 빌드에서 봄」 이라고 적은 3줄: 줄 2, 3, 4\n")
+
+    # 읽은 때가 없어도 이름으로 정한다
+    def test_build_in_evidence_without_time(self):
+        pressed = next(number for number, cells in enumerate(self.rows, 1) if cells[0] == "동작" and cells[7] == "정상")
+        builds = [self.write_build("garden/assets/main-Kp7RtWz4.js"), self.write_build("garden/assets/main-Hn5YcLe-.js", at=LATER)]
+        self.write_rows_at(LATER, **{f"_{pressed}": ""})
+        self.assertNotIn("앞 빌드에서,", self.check("--raw", self.write_good_raw(), *builds)[1])
+
+        self.write_evidence(**{f"_{pressed}": "빌드 main-Kp7RtWz4.js"})
+        self.assertRegex(self.check("--raw", self.write_good_raw(), *builds)[1], rf"줄이 1개다 \(가장 이른 때 적지 않음\).*\n  {READ_AT} 부터 본 빌드 1줄: 줄 {pressed}\n")
+
     def test_many_earlier_build_rows_are_shortened(self):
         builds = [self.write_build("garden/assets/main-Kp7RtWz4.js"), self.write_build("garden/assets/main-Hn5YcLe-.js", at=LATER)]
         self.rows += [row("동작", f"폭 {width}", "목록 표", "—", "넘침", "0 (기대 5)", "0", "정상", "`table`") for width in range(1000, 1010)]
