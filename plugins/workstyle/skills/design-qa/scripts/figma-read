@@ -23,6 +23,7 @@
 //       짝이 없는 화면의 누르는 요소 · 글자 · 아이콘 · 이미지를 「기준 값: 없음」 줄로 더한다
 //
 // 복사본: 클립보드의 text/html 을 저장한 파일. macOS 의 osascript 가 내는 «data HTML…» 꼴도 읽는다. `-` 는 표준 입력.
+// 대신 manifest.json 이 있는 Figma MCP 스냅샷 폴더를 주면 그 안의 metadata.xml · context · vars · assets · expanded 를 읽는다. --since 의 지난 입력도 폴더일 수 있다.
 // 읽은 때의 기본값은 복사본 파일의 시각이다 (푼 때가 아니라 복사한 때의 값이므로).
 // 종료 코드: 0 다 풀었다 · 1 못 푼 값이 있다 (그 칸은 비우고 stderr 에 적는다), --missing 이면 빠진 것이 있다 · 2 형식이나 쓰는 법이 틀렸다.
 // 공식 형식이 아니라 바뀔 수 있다. 변수는 첫 모드 값으로 풀고, 색 스타일 (변수가 아닌 것) 은 레이어에 저장된 값을 그대로 쓴다.
@@ -663,7 +664,1902 @@ class FigmaCopy {
 
 const visiblePaints = (paints) => (paints || []).filter((paint) => paint.visible !== false);
 const round = (value) => Math.round((value || 0) * 10) / 10;
-const sizeOf = (layer) => `${round(layer.width)}×${round(layer.height)}`;
+const sizeOf = (layer) => (layer.width == null || layer.height == null ? null : `${round(layer.width)}×${round(layer.height)}`);
+
+
+// ---------- Figma MCP 스냅샷 폴더 ----------
+
+function guidOf(id) {
+  const lastColon = id.lastIndexOf(':');
+
+  return { sessionID: id.slice(0, lastColon), localID: id.slice(lastColon + 1) };
+}
+
+function parseXmlTrees(text) {
+  const roots = [];
+  const stack = [];
+  let index = 0;
+
+  while (index < text.length) {
+    const lt = text.indexOf('<', index);
+
+    if (lt < 0) {
+      break;
+    }
+
+    if (text.startsWith('<!--', lt)) {
+      const end = text.indexOf('-->', lt + 4);
+      index = end < 0 ? text.length : end + 3;
+      continue;
+    }
+
+    if (text.startsWith('<?', lt)) {
+      const end = text.indexOf('?>', lt + 2);
+      index = end < 0 ? text.length : end + 2;
+      continue;
+    }
+
+    const gt = text.indexOf('>', lt);
+
+    if (gt < 0) {
+      break;
+    }
+
+    const raw = text.slice(lt + 1, gt).trim();
+
+    if (raw.startsWith('/')) {
+      stack.pop();
+    } else {
+      const selfClosing = raw.endsWith('/');
+      const body = selfClosing ? raw.slice(0, -1).trim() : raw;
+      const space = body.search(/\s/);
+      const tag = (space < 0 ? body : body.slice(0, space)).toLowerCase();
+      const attrText = space < 0 ? '' : body.slice(space + 1);
+      const attrs = {};
+
+      for (const match of attrText.matchAll(/([\w:.-]+)\s*=\s*"([^"]*)"/g)) {
+        attrs[match[1]] = decodeEntities(match[2]);
+      }
+
+      const node = { tag, attrs, children: [], parent: stack[stack.length - 1] || null };
+
+      if (stack.length) {
+        stack[stack.length - 1].children.push(node);
+      } else {
+        roots.push(node);
+      }
+
+      if (!selfClosing) {
+        stack.push(node);
+      }
+    }
+
+    index = gt + 1;
+  }
+
+  return roots;
+}
+
+function typeFromXmlTag(tag) {
+  const types = {
+    frame: 'FRAME', text: 'TEXT', instance: 'INSTANCE', slot: 'FRAME', section: 'SECTION', canvas: 'CANVAS',
+    group: 'GROUP', component: 'SYMBOL', symbol: 'SYMBOL', componentset: 'FRAME', rectangle: 'RECTANGLE',
+    roundedrectangle: 'ROUNDED_RECTANGLE', ellipse: 'ELLIPSE', vector: 'VECTOR', line: 'LINE', star: 'STAR',
+    polygon: 'REGULAR_POLYGON', regularpolygon: 'REGULAR_POLYGON', booleanoperation: 'BOOLEAN_OPERATION',
+  };
+
+  return types[tag.toLowerCase()] || tag.toUpperCase();
+}
+
+function parseNumberOrNull(value) {
+  if (value == null || String(value).trim() === '') {
+    return null;
+  }
+
+  const number = Number.parseFloat(value);
+
+  return Number.isFinite(number) ? number : null;
+}
+
+function parseSnapshotAnnotations(raw) {
+  if (!raw) {
+    return [];
+  }
+
+  const lines = String(raw).split(/\r?\n/)
+    .map((line) => line.replace(/^\s*\d+\.\s+/, '').trim())
+    .filter(Boolean);
+
+  return lines.length ? [{ label: lines.join('\n') }] : [];
+}
+
+function parseJsxAttrs(text) {
+  const attrs = {};
+  let index = 0;
+
+  while (index < text.length) {
+    while (index < text.length && /\s/.test(text[index])) {
+      index++;
+    }
+
+    if (index >= text.length) {
+      break;
+    }
+
+    const nameMatch = text.slice(index).match(/^([A-Za-z_:][\w:.-]*)/);
+
+    if (!nameMatch) {
+      index++;
+      continue;
+    }
+
+    const name = nameMatch[1];
+    index += name.length;
+
+    while (index < text.length && /\s/.test(text[index])) {
+      index++;
+    }
+
+    if (text[index] !== '=') {
+      attrs[name] = '';
+      continue;
+    }
+
+    index++;
+
+    while (index < text.length && /\s/.test(text[index])) {
+      index++;
+    }
+
+    const quote = text[index];
+
+    if (quote === '"' || quote === "'") {
+      const end = text.indexOf(quote, index + 1);
+      attrs[name] = end < 0 ? text.slice(index + 1) : text.slice(index + 1, end);
+      index = end < 0 ? text.length : end + 1;
+      continue;
+    }
+
+    if (quote === '{') {
+      let depth = 0;
+      let end = index;
+
+      for (; end < text.length; end++) {
+        if (text[end] === '{') {
+          depth++;
+        } else if (text[end] === '}') {
+          depth--;
+
+          if (depth === 0) {
+            break;
+          }
+        }
+      }
+
+      attrs[name] = { expr: text.slice(index + 1, end).trim() };
+      index = end + 1;
+      continue;
+    }
+
+    const token = text.slice(index).match(/^[^\s]+/);
+
+    if (!token) {
+      break;
+    }
+
+    attrs[name] = token[0];
+    index += token[0].length;
+  }
+
+  return attrs;
+}
+
+function parseJsx(source) {
+  const root = { tag: '#root', attrs: {}, children: [] };
+  const stack = [root];
+  let index = 0;
+  const addText = (value) => {
+    const trimmed = value.trim();
+
+    if (trimmed) {
+      stack[stack.length - 1].children.push({ kind: 'text', value: trimmed });
+    }
+  };
+
+  while (index < source.length) {
+    const lt = source.indexOf('<', index);
+
+    if (lt < 0) {
+      break;
+    }
+
+    if (lt > index) {
+      addText(source.slice(index, lt));
+    }
+
+    if (source[lt + 1] === '/') {
+      const gt = source.indexOf('>', lt);
+
+      if (gt < 0) {
+        break;
+      }
+
+      const name = source.slice(lt + 2, gt).trim().toLowerCase();
+
+      for (let depth = stack.length - 1; depth > 0; depth--) {
+        if (stack[depth].tag === name) {
+          stack.length = depth;
+          break;
+        }
+      }
+
+      index = gt + 1;
+      continue;
+    }
+
+    let end = lt + 1;
+    let quote = null;
+    let braces = 0;
+
+    while (end < source.length) {
+      const char = source[end];
+
+      if (quote) {
+        if (char === quote) {
+          quote = null;
+        }
+      } else if (char === '"' || char === "'") {
+        quote = char;
+      } else if (char === '{') {
+        braces++;
+      } else if (char === '}') {
+        braces--;
+      } else if (char === '>' && braces === 0) {
+        break;
+      }
+
+      end++;
+    }
+
+    if (end >= source.length) {
+      break;
+    }
+
+    const raw = source.slice(lt + 1, end);
+    const selfClosing = raw.trimEnd().endsWith('/');
+    const body = selfClosing ? raw.trimEnd().slice(0, -1) : raw;
+    const nameMatch = body.match(/^([A-Za-z][\w:.-]*)/);
+
+    if (!nameMatch) {
+      index = end + 1;
+      continue;
+    }
+
+    const element = {
+      tag: nameMatch[1].toLowerCase(),
+      attrs: parseJsxAttrs(body.slice(nameMatch[0].length)),
+      children: [],
+    };
+    stack[stack.length - 1].children.push({ kind: 'element', el: element });
+
+    if (!selfClosing) {
+      stack.push(element);
+    }
+
+    index = end + 1;
+  }
+
+  return root.children;
+}
+
+function snapshotAttr(element, name) {
+  const value = element.attrs[name];
+
+  return typeof value === 'string' ? value : '';
+}
+
+// 그림을 채우는 img 의 absolute 는 감싼 요소의 자리 매김이 아니다
+function imageFlowClasses(classes) {
+  return classes.filter((token) => token !== 'absolute');
+}
+
+function snapshotClasses(element) {
+  return snapshotAttr(element, 'className').split(/\s+/).filter(Boolean);
+}
+
+function matchingParenIndex(text, openIndex) {
+  let depth = 0;
+
+  for (let index = openIndex; index < text.length; index++) {
+    if (text[index] === '(') {
+      depth++;
+    } else if (text[index] === ')') {
+      depth--;
+
+      if (depth === 0) {
+        return index;
+      }
+    }
+  }
+
+  return -1;
+}
+
+function splitFirstTopComma(text) {
+  let depth = 0;
+
+  for (let index = 0; index < text.length; index++) {
+    if (text[index] === '(') {
+      depth++;
+    } else if (text[index] === ')') {
+      depth--;
+    } else if (text[index] === ',' && depth === 0) {
+      return [text.slice(0, index), text.slice(index + 1)];
+    }
+  }
+
+  return [text, null];
+}
+
+function splitTopLevel(text, delimiter) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+
+    if (char === '(' || char === '[' || char === '{') {
+      depth++;
+    } else if (char === ')' || char === ']' || char === '}') {
+      depth--;
+    } else if (depth === 0 && text.startsWith(delimiter, index)) {
+      parts.push(text.slice(start, index));
+      index += delimiter.length - 1;
+      start = index + 1;
+    }
+  }
+
+  parts.push(text.slice(start));
+
+  return parts.map((part) => part.trim()).filter(Boolean);
+}
+
+function resolveCssText(raw, vars, accept = (value) => value != null && String(value).trim() !== '') {
+  if (raw == null) {
+    return null;
+  }
+
+  const text = String(raw).trim();
+
+  if (!text) {
+    return null;
+  }
+
+  if (!text.startsWith('var(')) {
+    return accept(text) ? text : null;
+  }
+
+  const end = matchingParenIndex(text, 3);
+  const inner = text.slice(4, end < 0 ? text.length : end);
+  const [namePart, fallbackPart] = splitFirstTopComma(inner);
+  const name = namePart.trim();
+  const fallback = fallbackPart == null ? null : fallbackPart.trim();
+
+  if (fallback) {
+    const fallbackValue = resolveCssText(fallback, vars, accept);
+
+    if (fallbackValue != null && accept(fallbackValue)) {
+      return fallbackValue;
+    }
+  }
+
+  const key = `var(${name})`;
+
+  if (!Object.prototype.hasOwnProperty.call(vars, key)) {
+    return null;
+  }
+
+  return resolveCssText(String(vars[key]), vars, accept);
+}
+
+function parseSnapshotNumberValue(value) {
+  if (value == null) {
+    return Number.NaN;
+  }
+
+  const cleaned = String(value).trim().replace(/^['"]|['"]$/g, '').replace(/px$/i, '');
+
+  if (!cleaned) {
+    return Number.NaN;
+  }
+
+  const number = Number(cleaned);
+
+  return Number.isFinite(number) ? number : Number.NaN;
+}
+
+function isSnapshotNumber(value) {
+  return Number.isFinite(parseSnapshotNumberValue(value));
+}
+
+function resolveSnapshotNumber(raw, vars) {
+  const value = resolveCssText(raw, vars, isSnapshotNumber);
+
+  return value == null ? null : parseSnapshotNumberValue(value);
+}
+
+function parseColorValue(value) {
+  if (value == null) {
+    return null;
+  }
+
+  const text = String(value).trim().replace(/^['"]|['"]$/g, '');
+  const lower = text.toLowerCase();
+
+  if (lower === 'white') {
+    return { r: 1, g: 1, b: 1, a: 1 };
+  }
+
+  if (lower === 'black') {
+    return { r: 0, g: 0, b: 0, a: 1 };
+  }
+
+  if (lower === 'transparent') {
+    return { r: 0, g: 0, b: 0, a: 0 };
+  }
+
+  if (text.startsWith('#')) {
+    const hex = text.slice(1);
+
+    if (/^[0-9a-f]{3}$/i.test(hex)) {
+      return {
+        r: Number.parseInt(hex[0] + hex[0], 16) / 255,
+        g: Number.parseInt(hex[1] + hex[1], 16) / 255,
+        b: Number.parseInt(hex[2] + hex[2], 16) / 255,
+        a: 1,
+      };
+    }
+
+    if (/^[0-9a-f]{4}$/i.test(hex)) {
+      return {
+        r: Number.parseInt(hex[0] + hex[0], 16) / 255,
+        g: Number.parseInt(hex[1] + hex[1], 16) / 255,
+        b: Number.parseInt(hex[2] + hex[2], 16) / 255,
+        a: Number.parseInt(hex[3] + hex[3], 16) / 255,
+      };
+    }
+
+    if (/^[0-9a-f]{6}$/i.test(hex)) {
+      return {
+        r: Number.parseInt(hex.slice(0, 2), 16) / 255,
+        g: Number.parseInt(hex.slice(2, 4), 16) / 255,
+        b: Number.parseInt(hex.slice(4, 6), 16) / 255,
+        a: 1,
+      };
+    }
+
+    if (/^[0-9a-f]{8}$/i.test(hex)) {
+      return {
+        r: Number.parseInt(hex.slice(0, 2), 16) / 255,
+        g: Number.parseInt(hex.slice(2, 4), 16) / 255,
+        b: Number.parseInt(hex.slice(4, 6), 16) / 255,
+        a: Number.parseInt(hex.slice(6, 8), 16) / 255,
+      };
+    }
+
+    return null;
+  }
+
+  const functional = text.match(/^rgba?\(([^)]+)\)$/i);
+
+  if (!functional) {
+    return null;
+  }
+
+  const parts = functional[1].split(',').map((part) => part.trim());
+  const channel = (part) => (part.endsWith('%') ? Number.parseFloat(part) / 100 : Number.parseFloat(part) / 255);
+  const alpha = parts.length > 3 ? (parts[3].endsWith('%') ? Number.parseFloat(parts[3]) / 100 : Number.parseFloat(parts[3])) : 1;
+
+  if (parts.length < 3 || [channel(parts[0]), channel(parts[1]), channel(parts[2]), Number.isFinite(alpha) ? alpha : Number.NaN].some((number) => Number.isNaN(number))) {
+    return null;
+  }
+
+  return { r: channel(parts[0]), g: channel(parts[1]), b: channel(parts[2]), a: alpha };
+}
+
+function snapshotColorValue(raw, vars) {
+  let text = String(raw).trim();
+
+  if (text.startsWith('color:')) {
+    text = text.slice('color:'.length).trim();
+  }
+
+  return resolveCssText(text, vars, (candidate) => parseColorValue(candidate) != null);
+}
+
+function snapshotColorPaint(raw, vars) {
+  let text = String(raw).trim();
+
+  if (text.startsWith('color:')) {
+    text = text.slice('color:'.length).trim();
+  }
+
+  const alias = text.startsWith('var(') ? (() => {
+    const end = matchingParenIndex(text, 3);
+
+    return end < 0 ? text : text.slice(0, end + 1);
+  })() : null;
+  const value = snapshotColorValue(text, vars);
+
+  if (alias) {
+    return value == null
+      ? { type: 'SOLID', colorVar: { value: { alias } } }
+      : { type: 'SOLID', color: parseColorValue(value), colorVar: { value: { alias } } };
+  }
+
+  const color = value == null ? null : parseColorValue(value);
+
+  return color ? { type: 'SOLID', color } : null;
+}
+
+function arbitraryInner(token, prefix) {
+  if (!token.startsWith(`${prefix}-[`) || !token.endsWith(']')) {
+    return null;
+  }
+
+  return token.slice(prefix.length + 2, -1);
+}
+
+function snapshotStyleFromWeight(weight) {
+  return {
+    100: 'Thin', 200: 'ExtraLight', 300: 'Light', 400: 'Regular', 500: 'Medium',
+    600: 'SemiBold', 700: 'Bold', 800: 'ExtraBold', 900: 'Black',
+  }[weight];
+}
+
+function snapshotWeightVar(raw, vars) {
+  const match = String(raw).match(/var\(\s*(--[^,\s)]+)/);
+
+  if (!match || !/fontFamily/.test(match[1])) {
+    return null;
+  }
+
+  const candidate = `var(${match[1].replace('fontFamily', 'fontWeight')})`;
+
+  return Object.prototype.hasOwnProperty.call(vars, candidate) ? parseSnapshotNumberValue(vars[candidate]) : null;
+}
+
+function applySnapshotFont(raw, node, state, vars) {
+  const value = resolveCssText(raw, vars, (candidate) => String(candidate).trim() !== '');
+  let family = '';
+  let style = '';
+
+  if (value != null) {
+    const unquoted = String(value).trim().replace(/^['"]|['"]$/g, '');
+    const colon = unquoted.indexOf(':');
+
+    if (colon >= 0) {
+      family = unquoted.slice(0, colon).trim();
+      style = unquoted.slice(colon + 1).trim();
+    } else {
+      family = unquoted;
+    }
+  }
+
+  if (!style) {
+    const weight = state.fontWeightClass || snapshotWeightVar(raw, vars);
+
+    if (weight) {
+      style = snapshotStyleFromWeight(weight) || '';
+    }
+  }
+
+  if (family || style) {
+    node.fontName = { family, ...(style ? { style } : {}) };
+  }
+}
+
+function applySnapshotPadding(node, kind, value) {
+  if (['p', 'pt', 'py'].includes(kind)) {
+    node.stackVerticalPadding = value;
+  }
+
+  if (['p', 'pr'].includes(kind)) {
+    node.stackPaddingRight = value;
+  }
+
+  if (['p', 'pb', 'py'].includes(kind)) {
+    node.stackPaddingBottom = value;
+  }
+
+  if (['p', 'pl'].includes(kind)) {
+    node.stackHorizontalPadding = value;
+  }
+}
+
+function applySnapshotBorder(token, node, state, vars) {
+  if (token === 'border') {
+    state.allWeight = 1;
+    return;
+  }
+
+  const side = token.match(/^border-([trbl])$/);
+
+  if (side) {
+    state.sides[side[1]] = 1;
+    return;
+  }
+
+  const sideArbitrary = token.match(/^border-([trbl])-\[(.+)\]$/);
+
+  if (sideArbitrary) {
+    const inner = sideArbitrary[2];
+
+    if (snapshotColorValue(inner, vars) != null) {
+      const paint = snapshotColorPaint(inner, vars);
+
+      if (paint) {
+        node.strokePaints.push(paint);
+      }
+    } else {
+      const weight = resolveSnapshotNumber(inner, vars);
+
+      if (weight != null) {
+        state.sides[sideArbitrary[1]] = weight;
+      }
+    }
+
+    return;
+  }
+
+  const inner = arbitraryInner(token, 'border');
+
+  if (inner == null) {
+    return;
+  }
+
+  if (snapshotColorValue(inner, vars) != null) {
+    const paint = snapshotColorPaint(inner, vars);
+
+    if (paint) {
+      node.strokePaints.push(paint);
+    }
+
+    return;
+  }
+
+  const weight = resolveSnapshotNumber(inner, vars);
+
+  if (weight != null) {
+    state.allWeight = weight;
+  }
+}
+
+function finalizeSnapshotBorder(node, state) {
+  const weights = ['t', 'r', 'b', 'l'].map((side) => state.sides[side]);
+  const hasSide = weights.some((weight) => weight != null);
+
+  if (!hasSide) {
+    if (state.allWeight != null) {
+      node.strokeWeight = state.allWeight;
+    }
+
+    return;
+  }
+
+  const sides = weights.map((weight) => (weight != null ? weight : state.allWeight != null ? state.allWeight : 0));
+  node.strokeWeight = Math.max(...sides);
+  node.borderStrokeWeightsIndependent = true;
+  node.borderTopWeight = sides[0];
+  node.borderRightWeight = sides[1];
+  node.borderBottomWeight = sides[2];
+  node.borderLeftWeight = sides[3];
+}
+
+function snapshotShadowEffects(inner, vars) {
+  const effects = [];
+
+  for (const part of splitTopLevel(inner.replace(/_/g, ' '), ',')) {
+    const pieces = splitTopLevel(part, ' ');
+    const hasInset = pieces[0] === 'inset';
+    const values = hasInset ? pieces.slice(1) : pieces;
+
+    if (values.length < 4) {
+      continue;
+    }
+
+    const [x, y, blur] = values.slice(0, 3).map(parseSnapshotNumberValue);
+
+    if (![x, y, blur].every(Number.isFinite)) {
+      continue;
+    }
+
+    const paint = snapshotColorPaint(values.slice(3).join(' '), vars);
+
+    if (!paint) {
+      continue;
+    }
+
+    effects.push({
+      type: hasInset ? 'INNER_SHADOW' : 'DROP_SHADOW',
+      offset: { x, y },
+      radius: blur * 2,
+      spread: 0,
+      color: paint.color,
+      ...(paint.colorVar ? { colorVar: paint.colorVar } : {}),
+    });
+  }
+
+  return effects;
+}
+
+function parseEffectDefinition(text, vars) {
+  const body = text.trim().replace(/\.$/, '');
+
+  if (!body.startsWith('Effect(')) {
+    return null;
+  }
+
+  const inner = body.slice('Effect('.length, body.endsWith(')') ? -1 : undefined);
+  const type = inner.match(/type:\s*([A-Z_]+)/)?.[1];
+  const colorRaw = inner.match(/color:\s*(var\([^)]*\)|#[0-9a-fA-F]+|rgba?\([^)]*\)|[a-zA-Z]+)/)?.[1];
+  const offset = inner.match(/offset:\s*\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)/);
+  const radius = inner.match(/radius:\s*(-?[\d.]+)/)?.[1];
+  const spread = inner.match(/spread:\s*(-?[\d.]+)/)?.[1];
+
+  if (!type || !offset || radius == null) {
+    return null;
+  }
+
+  const paint = colorRaw ? snapshotColorPaint(colorRaw, vars) : null;
+
+  return {
+    type,
+    offset: { x: Number(offset[1]), y: Number(offset[2]) },
+    radius: Number(radius),
+    spread: spread == null ? 0 : Number(spread),
+    color: paint?.color,
+    ...(paint?.colorVar ? { colorVar: paint.colorVar } : {}),
+  };
+}
+
+function parseStyleEffects(notes, vars) {
+  const effects = new Map();
+  const marker = 'These styles are contained in the design:';
+  const start = notes.indexOf(marker);
+
+  if (start < 0) {
+    return effects;
+  }
+
+  let section = notes.slice(start + marker.length);
+  const stop = section.search(/\n\s*\n|\n----/);
+
+  if (stop >= 0) {
+    section = section.slice(0, stop);
+  }
+
+  for (const definition of splitTopLevel(section, ',')) {
+    const colon = definition.indexOf(':');
+
+    if (colon < 0) {
+      continue;
+    }
+
+    const name = definition.slice(0, colon).trim();
+    const value = definition.slice(colon + 1).trim();
+
+    if (!value.startsWith('Effect(')) {
+      continue;
+    }
+
+    const parsed = splitTopLevel(value, ';').map((item) => parseEffectDefinition(item, vars)).filter(Boolean);
+
+    if (parsed.length) {
+      effects.set(name, parsed);
+    }
+  }
+
+  return effects;
+}
+
+function sameEffectColor(left, right) {
+  if (!left?.color || !right?.color) {
+    return false;
+  }
+
+  return ['r', 'g', 'b', 'a'].every((channel) => Math.abs((left.color[channel] ?? 1) - (right.color[channel] ?? 1)) <= 0.01);
+}
+
+function snapshotEffectsMatch(approximate, exact) {
+  if (approximate.length !== exact.length) {
+    return false;
+  }
+
+  const used = new Set();
+
+  for (const shadow of approximate) {
+    const found = exact.findIndex((candidate, index) => !used.has(index)
+      && Math.abs((shadow.offset?.x || 0) - (candidate.offset?.x || 0)) < 0.01
+      && Math.abs((shadow.offset?.y || 0) - (candidate.offset?.y || 0)) < 0.01
+      && Math.abs((shadow.radius || 0) - (candidate.radius || 0)) <= 0.5
+      && sameEffectColor(shadow, candidate));
+
+    if (found < 0) {
+      return false;
+    }
+
+    used.add(found);
+  }
+
+  return true;
+}
+
+function resolveSnapshotEffects(approximate, styles) {
+  if (!approximate.length) {
+    return [];
+  }
+
+  for (const exact of styles.values()) {
+    if (snapshotEffectsMatch(approximate, exact)) {
+      return exact.map((effect) => ({
+        ...effect,
+        offset: { ...effect.offset },
+        ...(effect.colorVar ? { colorVar: { value: { ...effect.colorVar.value } } } : {}),
+      }));
+    }
+  }
+
+  return approximate;
+}
+
+function applySnapshotToken(token, node, state, ctx) {
+  const vars = ctx.vars;
+
+  if (token === 'flex') {
+    state.hasFlex = true;
+    return;
+  }
+
+  if (token === 'flex-col') {
+    state.hasFlexCol = true;
+    return;
+  }
+
+  if (token === 'flex-1' || token === 'flex-[1_0_0]') {
+    node.stackChildPrimaryGrow = 1;
+    state.fixedWidth = true;
+    return;
+  }
+
+  if (token === 'self-stretch') {
+    node.stackChildAlignSelf = 'STRETCH';
+    state.fixedWidth = true;
+    return;
+  }
+
+  if (token === 'w-full') {
+    state.fixedWidth = true;
+    return;
+  }
+
+  if (token === 'absolute') {
+    node.stackPositioning = 'ABSOLUTE';
+    return;
+  }
+
+  if (['border-solid', 'border-dashed', 'border-dotted'].includes(token)) {
+    return;
+  }
+
+  if (token === 'rounded-full') {
+    node.cornerRadius = 9999;
+    return;
+  }
+
+  if (token === 'object-cover') {
+    state.imageFit = 'FILL';
+    return;
+  }
+
+  if (token === 'object-contain') {
+    state.imageFit = 'FIT';
+    return;
+  }
+
+  if (token === 'w-px') {
+    state.widthGuess = 1;
+    return;
+  }
+
+  if (token === 'h-px') {
+    state.heightGuess = 1;
+    return;
+  }
+
+  if (token === 'min-h-px') {
+    state.heightGuess ??= 1;
+    return;
+  }
+
+  if (token === 'text-center') {
+    state.textAlign = 'CENTER';
+    return;
+  }
+
+  if (token === 'text-right') {
+    state.textAlign = 'RIGHT';
+    return;
+  }
+
+  if (token === 'text-left') {
+    state.textAlign = 'LEFT';
+    return;
+  }
+
+  const itemAlignment = {
+    'items-start': 'MIN', 'items-center': 'CENTER', 'items-end': 'MAX', 'items-baseline': 'BASELINE', 'items-stretch': 'STRETCH',
+  }[token];
+
+  if (itemAlignment) {
+    node.stackCounterAlignItems = itemAlignment;
+    return;
+  }
+
+  const justification = {
+    'justify-start': 'MIN', 'justify-center': 'CENTER', 'justify-end': 'MAX', 'justify-between': 'SPACE_BETWEEN',
+    'justify-around': 'SPACE_EVENLY', 'justify-evenly': 'SPACE_EVENLY',
+  }[token];
+
+  if (justification) {
+    node.stackPrimaryAlignItems = justification;
+    return;
+  }
+
+  if (token.startsWith('font-')) {
+    const inner = arbitraryInner(token, 'font');
+
+    if (inner != null && inner.startsWith('family-name:')) {
+      applySnapshotFont(inner.slice('family-name:'.length), node, state, vars);
+      return;
+    }
+
+    const weight = {
+      'font-thin': 100, 'font-extralight': 200, 'font-light': 300, 'font-normal': 400,
+      'font-medium': 500, 'font-semibold': 600, 'font-bold': 700, 'font-extrabold': 800, 'font-black': 900,
+    }[token];
+
+    if (weight) {
+      state.fontWeightClass = weight;
+    }
+
+    return;
+  }
+
+  if (token.startsWith('text-')) {
+    const inner = arbitraryInner(token, 'text');
+
+    if (inner == null) {
+      return;
+    }
+
+    if (inner.startsWith('length:')) {
+      const size = resolveSnapshotNumber(inner.slice('length:'.length), vars);
+
+      if (size != null) {
+        node.fontSize = size;
+      }
+
+      return;
+    }
+
+    if (inner.startsWith('color:')) {
+      const paint = snapshotColorPaint(inner.slice('color:'.length), vars);
+
+      if (paint) {
+        node.fillPaints.push(paint);
+      }
+    }
+
+    return;
+  }
+
+  if (token.startsWith('leading-')) {
+    const inner = arbitraryInner(token, 'leading');
+
+    if (inner != null) {
+      const value = resolveSnapshotNumber(inner, vars);
+
+      if (value != null) {
+        node.lineHeight = { value, units: 'PIXELS' };
+      }
+    }
+
+    return;
+  }
+
+  if (token.startsWith('tracking-')) {
+    const inner = arbitraryInner(token, 'tracking');
+
+    if (inner != null) {
+      const value = resolveSnapshotNumber(inner, vars);
+
+      if (value != null) {
+        node.letterSpacing = { value, units: 'PIXELS' };
+      }
+    }
+
+    return;
+  }
+
+  if (token.startsWith('bg-')) {
+    const inner = arbitraryInner(token, 'bg');
+
+    if (inner != null) {
+      const paint = snapshotColorPaint(inner, vars);
+
+      if (paint) {
+        node.fillPaints.push(paint);
+      }
+    }
+
+    return;
+  }
+
+  if (token === 'border' || token.startsWith('border-')) {
+    applySnapshotBorder(token, node, state, vars);
+    return;
+  }
+
+  if (token.startsWith('rounded-')) {
+    const inner = arbitraryInner(token, 'rounded');
+
+    if (inner != null) {
+      const value = resolveSnapshotNumber(inner, vars);
+
+      if (value != null) {
+        node.cornerRadius = value;
+      }
+    }
+
+    return;
+  }
+
+  if (token.startsWith('drop-shadow-') || token.startsWith('shadow-')) {
+    const prefix = token.startsWith('drop-shadow-') ? 'drop-shadow' : 'shadow';
+    const inner = arbitraryInner(token, prefix);
+
+    if (inner != null) {
+      state.shadows.push(...snapshotShadowEffects(inner, vars));
+    }
+
+    return;
+  }
+
+  if (token.startsWith('gap-')) {
+    const inner = arbitraryInner(token, 'gap');
+
+    if (inner != null) {
+      const value = resolveSnapshotNumber(inner, vars);
+
+      if (value != null) {
+        node.stackSpacing = value;
+      }
+    }
+
+    return;
+  }
+
+  const padding = token.match(/^(px|py|pt|pr|pb|pl|p)-\[(.+)\]$/);
+
+  if (padding) {
+    const value = resolveSnapshotNumber(padding[2], vars);
+
+    if (value != null) {
+      applySnapshotPadding(node, padding[1], value);
+    }
+
+    return;
+  }
+
+  if (token.startsWith('opacity-')) {
+    const inner = arbitraryInner(token, 'opacity');
+
+    if (inner != null) {
+      const value = resolveSnapshotNumber(inner, vars);
+
+      if (value != null) {
+        node.opacity = value;
+      }
+
+      return;
+    }
+
+    const match = token.match(/^opacity-(\d+)$/);
+
+    if (match) {
+      node.opacity = Number(match[1]) / 100;
+    }
+
+    return;
+  }
+
+  if (token.startsWith('size-')) {
+    const inner = arbitraryInner(token, 'size');
+
+    if (inner != null) {
+      const value = resolveSnapshotNumber(inner, vars);
+
+      if (value != null) {
+        state.widthGuess = value;
+        state.heightGuess = value;
+      }
+    }
+
+    return;
+  }
+
+  if (token.startsWith('min-h-')) {
+    const inner = arbitraryInner(token, 'min-h');
+
+    if (inner != null) {
+      const value = resolveSnapshotNumber(inner, vars);
+
+      if (value != null) {
+        state.heightGuess ??= value;
+      }
+    }
+
+    return;
+  }
+
+  if (token.startsWith('w-')) {
+    const inner = arbitraryInner(token, 'w');
+
+    if (inner != null) {
+      const value = resolveSnapshotNumber(inner, vars);
+
+      if (value != null) {
+        state.widthGuess = value;
+        state.fixedWidth = true;
+      }
+    }
+
+    return;
+  }
+
+  if (token.startsWith('h-')) {
+    const inner = arbitraryInner(token, 'h');
+
+    if (inner != null) {
+      const value = resolveSnapshotNumber(inner, vars);
+
+      if (value != null) {
+        state.heightGuess = value;
+      }
+    }
+  }
+}
+
+function snapshotLooksLikeText(spec) {
+  if (spec.children.length || !spec.text) {
+    return false;
+  }
+
+  return spec.classes.some((token) => token.startsWith('font-[family-name:')
+    || token.startsWith('text-[length:') || token.startsWith('leading-'));
+}
+
+function snapshotTypeOf(spec, meta) {
+  if (spec.image?.isSvg) {
+    return 'VECTOR';
+  }
+
+  if (meta?.type) {
+    return meta.type;
+  }
+
+  if (spec.tag === 'p' || snapshotLooksLikeText(spec)) {
+    return 'TEXT';
+  }
+
+  if (spec.image) {
+    return 'RECTANGLE';
+  }
+
+  return 'FRAME';
+}
+
+function snapshotLayerProps(spec, meta, ctx) {
+  const node = { fillPaints: [], strokePaints: [], effects: [], unresolved: [] };
+  const state = {
+    hasFlex: false, hasFlexCol: false, fixedWidth: false, fontWeightClass: null,
+    sides: { t: null, r: null, b: null, l: null }, allWeight: null,
+    widthGuess: null, heightGuess: null, imageFit: 'FILL', shadows: [],
+    textAlign: 'LEFT',
+  };
+
+  for (const token of spec.classes) {
+    applySnapshotToken(token, node, state, ctx);
+  }
+
+  if (state.fontWeightClass && node.fontName && !node.fontName.style) {
+    node.fontName.style = snapshotStyleFromWeight(state.fontWeightClass) || '';
+  }
+
+  if (state.hasFlexCol) {
+    node.stackMode = 'VERTICAL';
+  } else if (state.hasFlex) {
+    node.stackMode = 'HORIZONTAL';
+  }
+
+  finalizeSnapshotBorder(node, state);
+  node.effects = resolveSnapshotEffects(state.shadows, ctx.styleEffects);
+
+  const width = meta ? meta.width : state.widthGuess;
+  const height = meta ? meta.height : state.heightGuess;
+
+  if (spec.type === 'TEXT') {
+    const text = spec.text || '';
+    const lineHeight = node.lineHeight?.value ?? node.fontSize ?? 0;
+    const lines = meta && meta.height != null && lineHeight > 0
+      ? Math.max(1, Math.round(meta.height / lineHeight))
+      : Math.max(1, text.split('\n').length);
+
+    node.textData = { characters: text };
+    node.textAlignHorizontal = state.textAlign || 'LEFT';
+    node.textAutoResize = state.fixedWidth ? 'HEIGHT' : 'WIDTH_AND_HEIGHT';
+    node.derivedTextData = {
+      baselines: Array.from({ length: lines }, (_, index) => ({
+        width: width ?? 0, lineY: index * lineHeight, lineHeight,
+      })),
+    };
+  }
+
+  if (spec.image) {
+    if (spec.image.isSvg) {
+      const svg = ctx.copy.svgPaints(spec.image.filename);
+
+      if (svg == null) {
+        node.fillPaints = [{ type: 'SOLID', colorVar: { value: { alias: '' } } }];
+        node.strokePaints = [];
+      } else {
+        node.fillPaints = svg.fillPaints;
+
+        if (svg.strokePaints.length) {
+          node.strokePaints = svg.strokePaints;
+          node.strokeWeight = svg.strokeWeight || 1;
+        }
+      }
+    } else {
+      node.fillPaints = [{ type: 'IMAGE', imageScaleMode: state.imageFit }, ...node.fillPaints];
+    }
+  }
+
+  return { node, width, height };
+}
+
+class SnapshotCopy {
+  constructor(folder) {
+    this.folder = folder;
+    this.byId = new Map();
+    this.children = {};
+    this.roots = [];
+    this.vars = {};
+    this.styleEffects = new Map();
+    this.codeCache = new Map();
+    this.svgCache = new Map();
+    this.loadMetadata();
+    this.loadExpanded();
+    this.placeMetadata();
+    this.loadVariables();
+    this.loadStyles();
+    this.loadAnnotations();
+  }
+
+  loadMetadata() {
+    const text = fs.readFileSync(path.join(this.folder, 'metadata.xml'), 'utf8');
+    const rawRoots = parseXmlTrees(text);
+    const first = rawRoots[0]?.attrs;
+
+    this.baseX = parseNumberOrNull(first?.x) ?? 0;
+    this.baseY = parseNumberOrNull(first?.y) ?? 0;
+
+    for (const raw of rawRoots) {
+      const node = this.createMetaNode(raw, null);
+
+      if (node) {
+        this.roots.push(node);
+      }
+    }
+  }
+
+  createMetaNode(raw, parent) {
+    const id = raw.attrs.id;
+
+    if (!id) {
+      return null;
+    }
+
+    if (this.byId.has(id)) {
+      const existing = this.byId.get(id);
+
+      for (const child of raw.children) {
+        this.createMetaNode(child, existing);
+      }
+
+      return existing;
+    }
+
+    const node = {
+      guid: guidOf(id),
+      name: raw.attrs.name || '',
+      type: typeFromXmlTag(raw.tag),
+      tag: raw.tag,
+      localX: parseNumberOrNull(raw.attrs.x) ?? 0,
+      localY: parseNumberOrNull(raw.attrs.y) ?? 0,
+      width: parseNumberOrNull(raw.attrs.width),
+      height: parseNumberOrNull(raw.attrs.height),
+      visible: raw.attrs.hidden !== 'true',
+      annotations: [],
+      parentIndex: parent ? { guid: parent.guid } : undefined,
+    };
+
+    this.byId.set(id, node);
+
+    if (parent) {
+      (this.children[idOf(parent.guid)] ??= []).push(node);
+    }
+
+    for (const child of raw.children) {
+      this.createMetaNode(child, node);
+    }
+
+    return node;
+  }
+
+  loadExpanded() {
+    const dir = path.join(this.folder, 'expanded');
+
+    if (!fs.existsSync(dir)) {
+      return;
+    }
+
+    for (const name of fs.readdirSync(dir).filter((file) => file.endsWith('.xml')).sort()) {
+      const rawRoots = parseXmlTrees(fs.readFileSync(path.join(dir, name), 'utf8'));
+
+      for (const rawRoot of rawRoots) {
+        const rootNode = this.byId.get(rawRoot.attrs.id);
+
+        if (!rootNode) {
+          continue;
+        }
+
+        for (const child of rawRoot.children) {
+          this.createMetaNode(child, rootNode);
+        }
+      }
+    }
+  }
+
+  placeMetadata() {
+    const place = (node, parentX, parentY) => {
+      const rawX = parentX + node.localX;
+      const rawY = parentY + node.localY;
+      node.absX = rawX - this.baseX;
+      node.absY = rawY - this.baseY;
+
+      for (const child of this.children[idOf(node.guid)] || []) {
+        place(child, rawX, rawY);
+      }
+    };
+
+    for (const root of this.roots) {
+      place(root, 0, 0);
+    }
+  }
+
+  loadVariables() {
+    const dir = path.join(this.folder, 'vars');
+
+    if (!fs.existsSync(dir)) {
+      return;
+    }
+
+    for (const name of fs.readdirSync(dir).filter((file) => file.endsWith('.json')).sort()) {
+      let data;
+
+      try {
+        data = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+      } catch (error) {
+        throw new InputError(`${path.join(dir, name)}: 변수 파일을 읽지 못했다 (${error.message})`);
+      }
+
+      if (data && typeof data === 'object') {
+        Object.assign(this.vars, data);
+      }
+    }
+  }
+
+  loadStyles() {
+    const dir = path.join(this.folder, 'context');
+
+    if (!fs.existsSync(dir)) {
+      return;
+    }
+
+    for (const name of fs.readdirSync(dir).filter((file) => file.endsWith('.notes.txt')).sort()) {
+      const notes = fs.readFileSync(path.join(dir, name), 'utf8');
+
+      for (const [styleName, effects] of parseStyleEffects(notes, this.vars)) {
+        this.styleEffects.set(styleName, effects);
+      }
+    }
+  }
+
+  loadAnnotations() {
+    const dir = path.join(this.folder, 'context');
+
+    if (!fs.existsSync(dir)) {
+      return;
+    }
+
+    for (const name of fs.readdirSync(dir).filter((file) => file.endsWith('.code.tsx')).sort()) {
+      const id = name.slice(0, -'.code.tsx'.length);
+
+      for (const annotations of this.collectAnnotations(this.codeFor(id).roots)) {
+        const existing = this.byId.get(annotations.id);
+
+        if (existing) {
+          existing.annotations = annotations.items;
+        }
+      }
+    }
+  }
+
+  collectAnnotations(roots) {
+    const found = [];
+    const visit = (element) => {
+      const id = snapshotAttr(element, 'data-node-id');
+      const annotations = parseSnapshotAnnotations(snapshotAttr(element, 'data-annotations'));
+
+      if (id && annotations.length) {
+        found.push({ id, items: annotations });
+      }
+
+      for (const child of element.children) {
+        if (child.kind === 'element') {
+          visit(child.el);
+        }
+      }
+    };
+
+    for (const child of roots) {
+      if (child.kind === 'element') {
+        visit(child.el);
+      }
+    }
+
+    return found;
+  }
+
+  codeFor(id) {
+    if (this.codeCache.has(id)) {
+      return this.codeCache.get(id);
+    }
+
+    const file = path.join(this.folder, 'context', `${id}.code.tsx`);
+
+    if (!fs.existsSync(file)) {
+      throw new InputError(`스냅샷에 노드 ${id} 의 디자인 컨텍스트가 없다 — figma-snapshot fetch --nodes 로 받는다`);
+    }
+
+    const source = fs.readFileSync(file, 'utf8');
+    const assets = {};
+
+    for (const match of source.matchAll(/const\s+([A-Za-z_$][\w$]*)\s*=\s*`\$\{assetPathPrefix\}\/([^`]+)`/g)) {
+      assets[match[1]] = match[2];
+    }
+
+    const entry = { roots: parseJsx(source), assets };
+
+    this.codeCache.set(id, entry);
+
+    return entry;
+  }
+
+  svgPaints(filename) {
+    if (!filename) {
+      return null;
+    }
+
+    if (this.svgCache.has(filename)) {
+      return this.svgCache.get(filename);
+    }
+
+    const file = path.join(this.folder, 'assets', filename);
+    let result = null;
+
+    if (fs.existsSync(file)) {
+      const text = fs.readFileSync(file, 'utf8');
+      const fills = [];
+      const strokes = [];
+      const addPaint = (paints, paint) => {
+        if (!paints.some((existing) => JSON.stringify(existing.color) === JSON.stringify(paint.color))) {
+          paints.push(paint);
+        }
+      };
+      let strokeWeight = 0;
+
+      for (const match of text.matchAll(/\b(fill|stroke)="([^"]+)"/g)) {
+        const color = parseColorValue(match[2]);
+
+        if (!color) {
+          continue;
+        }
+
+        addPaint(match[1] === 'fill' ? fills : strokes, { type: 'SOLID', color });
+      }
+
+      for (const match of text.matchAll(/stroke-width="([\d.]+)"/g)) {
+        strokeWeight = Math.max(strokeWeight, Number.parseFloat(match[1]) || 0);
+      }
+
+      result = { fillPaints: fills, strokePaints: strokes, strokeWeight: strokeWeight || (strokes.length ? 1 : 0) };
+    }
+
+    this.svgCache.set(filename, result);
+
+    return result;
+  }
+
+  analyzeElement(element, ctx) {
+    if (element.tag === 'img') {
+      const source = element.attrs.src;
+      const variable = source && typeof source === 'object' ? source.expr : null;
+      const filename = variable ? ctx.assets[variable] : null;
+      const literal = typeof source === 'string' ? source : '';
+
+      return {
+        kind: 'image',
+        spec: {
+          srcVar: variable, filename: filename || null, classes: snapshotClasses(element),
+          name: snapshotAttr(element, 'data-name'), tag: element.tag,
+          isSvg: /\.svg$/i.test(filename || literal),
+        },
+      };
+    }
+
+    const id = snapshotAttr(element, 'data-node-id');
+    const ownClasses = snapshotClasses(element);
+    const results = [];
+
+    for (const child of element.children) {
+      if (child.kind === 'text') {
+        if (child.value) {
+          results.push({ kind: 'text', value: child.value });
+        }
+      } else {
+        results.push(this.analyzeElement(child.el, ctx));
+      }
+    }
+
+    const items = [];
+
+    for (const result of results) {
+      if (result.kind === 'text') {
+        items.push({ type: 'text', value: result.value });
+      } else if (result.kind === 'node') {
+        items.push({ type: 'node', spec: result.spec });
+      } else if (result.kind === 'image') {
+        items.push({ type: 'image', spec: result.spec });
+      } else if (result.kind === 'items') {
+        items.push(...result.items);
+      }
+    }
+
+    if (id) {
+      const meta = this.byId.get(id) || null;
+      const annotations = parseSnapshotAnnotations(snapshotAttr(element, 'data-annotations'));
+      const images = items.filter((item) => item.type === 'image');
+      const others = items.filter((item) => item.type !== 'image');
+
+      if (images.length === 1 && others.length === 0) {
+        const spec = this.makeNodeSpec(element, meta, {
+          classes: [...ownClasses, ...imageFlowClasses(images[0].spec.classes)],
+          image: images[0].spec,
+          name: snapshotAttr(element, 'data-name') || images[0].spec.name,
+          annotations, children: [], text: '',
+        });
+
+        return { kind: 'node', spec };
+      }
+
+      const children = [];
+      const texts = [];
+      let imageCount = 0;
+
+      for (const item of items) {
+        if (item.type === 'node') {
+          children.push(item.spec);
+        } else if (item.type === 'image') {
+          imageCount++;
+          children.push(this.makeStandaloneImageSpec(item.spec, id, imageCount));
+        } else if (item.type === 'text') {
+          texts.push(item.value);
+        }
+      }
+
+      const spec = this.makeNodeSpec(element, meta, {
+        classes: ownClasses, children, text: texts.join('\n'), annotations, image: null,
+      });
+
+      return { kind: 'node', spec };
+    }
+
+    const images = items.filter((item) => item.type === 'image');
+    const others = items.filter((item) => item.type !== 'image');
+    const hasContent = others.some((item) => item.type === 'node' || (item.type === 'text' && item.value));
+    const decorationClasses = [];
+
+    for (const result of results) {
+      if (result.kind === 'items' && result.items.length === 0 && result.decoration) {
+        decorationClasses.push(...result.decoration);
+      }
+    }
+
+    if (images.length === 1 && !hasContent) {
+      const descriptor = images[0].spec;
+
+      return {
+        kind: 'image',
+        spec: {
+          ...descriptor,
+          classes: [...ownClasses, ...decorationClasses, ...imageFlowClasses(descriptor.classes)],
+          name: snapshotAttr(element, 'data-name') || descriptor.name,
+          tag: element.tag,
+        },
+      };
+    }
+
+    return { kind: 'items', items, decoration: items.length === 0 ? ownClasses : null };
+  }
+
+  makeNodeSpec(element, meta, extras) {
+    const spec = {
+      id: snapshotAttr(element, 'data-node-id'),
+      tag: element.tag,
+      classes: extras.classes,
+      name: extras.name || snapshotAttr(element, 'data-name') || meta?.name || element.tag,
+      children: extras.children,
+      text: extras.text || '',
+      annotations: extras.annotations || [],
+      image: extras.image || null,
+    };
+
+    spec.type = snapshotTypeOf(spec, meta);
+
+    if (meta && meta.annotations.length && !spec.annotations.length) {
+      spec.annotations = meta.annotations;
+    }
+
+    return spec;
+  }
+
+  makeStandaloneImageSpec(descriptor, parentId, count) {
+    const id = `${parentId}~img${count}`;
+    const spec = {
+      id, tag: descriptor.tag, classes: imageFlowClasses(descriptor.classes),
+      name: descriptor.name || descriptor.tag || 'img',
+      children: [], text: '', annotations: [], image: descriptor,
+    };
+
+    spec.type = snapshotTypeOf(spec, null);
+
+    return spec;
+  }
+
+  findRootSpec(roots, rootId, ctx) {
+    const find = (spec) => {
+      if (spec.id === rootId) {
+        return spec;
+      }
+
+      for (const child of spec.children || []) {
+        const found = find(child);
+
+        if (found) {
+          return found;
+        }
+      }
+
+      return null;
+    };
+    let fallback = null;
+
+    for (const child of roots) {
+      if (child.kind !== 'element') {
+        continue;
+      }
+
+      const result = this.analyzeElement(child.el, ctx);
+
+      if (result.kind === 'node') {
+        fallback ??= result.spec;
+
+        const found = find(result.spec);
+
+        if (found) {
+          return found;
+        }
+      }
+    }
+
+    return fallback;
+  }
+
+  expand(rootId) {
+    const code = this.codeFor(rootId);
+    const ctx = { copy: this, vars: this.vars, assets: code.assets, styleEffects: this.styleEffects };
+    const rootSpec = this.findRootSpec(code.roots, rootId, ctx);
+
+    if (!rootSpec) {
+      throw new InputError(`스냅샷에 노드 ${rootId} 의 디자인 컨텍스트가 없다 — figma-snapshot fetch --nodes 로 받는다`);
+    }
+
+    const layers = [];
+    const walk = (spec, depth) => {
+      const meta = spec.id ? this.byId.get(spec.id) || null : null;
+
+      if (meta && meta.visible === false) {
+        return;
+      }
+
+      const { node, width, height } = snapshotLayerProps(spec, meta, ctx);
+      const id = spec.id;
+
+      node.visible = meta ? meta.visible !== false : true;
+
+      layers.push({
+        id,
+        depth,
+        type: spec.type,
+        name: spec.name || '',
+        x: meta ? meta.absX : null,
+        y: meta ? meta.absY : null,
+        width,
+        height,
+        node,
+        origin: id,
+        annotations: spec.annotations || [],
+        coordsUnknown: !meta,
+        iconNameUnknown: Boolean(spec.image?.isSvg),
+      });
+
+      for (const child of spec.children || []) {
+        walk(child, depth + 1);
+      }
+    };
+
+    walk(rootSpec, 0);
+    linkLayers(layers);
+
+    if (layers.length) {
+      placeExactly(layers[0], 0, 0);
+    }
+
+    return layers;
+  }
+
+  ancestorsOf(id) {
+    const ancestors = [];
+    let parent = this.byId.get(idOf(this.byId.get(id)?.parentIndex?.guid));
+
+    while (parent && !['SECTION', 'CANVAS', 'DOCUMENT'].includes(parent.type)) {
+      ancestors.push(parent);
+      parent = this.byId.get(idOf(parent.parentIndex?.guid));
+    }
+
+    return ancestors;
+  }
+
+  frameName(id) {
+    const names = [this.ancestorsOf(id).pop(), this.byId.get(id)].filter(Boolean).map((node) => oneLine(node.name));
+
+    return names.join(' · ');
+  }
+
+  frames() {
+    const frames = [];
+    const collect = (parent, section) => {
+      for (const node of this.children[idOf(parent.guid)] || []) {
+        if (node.type === 'SECTION') {
+          collect(node, node.name);
+          continue;
+        }
+
+        if (['FRAME', 'INSTANCE', 'SYMBOL'].includes(node.type) && node.visible !== false) {
+          frames.push({ id: idOf(node.guid), type: node.type, section });
+        }
+      }
+    };
+
+    for (const root of this.roots) {
+      if (root.type === 'SECTION') {
+        collect(root, root.name);
+      } else if (root.type === 'CANVAS') {
+        collect(root, '');
+      } else if (['FRAME', 'INSTANCE', 'SYMBOL'].includes(root.type) && root.visible !== false) {
+        frames.push({ id: idOf(root.guid), type: root.type, section: '' });
+      }
+    }
+
+    return frames;
+  }
+
+  resolveVariable(alias) {
+    if (typeof alias !== 'string') {
+      return null;
+    }
+
+    const match = alias.match(/var\(\s*(--[^,\s)]+)/);
+    const value = snapshotColorValue(alias, this.vars);
+
+    if (!match || value == null) {
+      return null;
+    }
+
+    const color = parseColorValue(value);
+
+    if (!color) {
+      return null;
+    }
+
+    const trimmed = match[1].replace(/^--/, '');
+    const index = trimmed.indexOf('-color-');
+
+    return { name: index >= 0 ? trimmed.slice(index + 7) : trimmed, color };
+  }
+
+  color(paint, opacity = 1) {
+    const resolved = paint.colorVar?.value?.alias && this.resolveVariable(paint.colorVar.value.alias);
+
+    if (paint.colorVar && !resolved?.color) {
+      return null;
+    }
+
+    const color = resolved?.color || paint.color;
+
+    if (!color) {
+      return /GRADIENT/.test(paint.type) ? '그라데이션' : String(paint.type);
+    }
+
+    const hex = [color.r, color.g, color.b].map((channel) => Math.round(channel * 255).toString(16).padStart(2, '0')).join('');
+    const alpha = (color.a ?? 1) * (resolved ? 1 : paint.opacity ?? 1) * opacity;
+    const name = resolved?.name ? ` (${resolved.name.replace(/[()]/g, '')})` : '';
+
+    return `#${hex}${alpha < 1 ? `@${Number(alpha.toFixed(2))}` : ''}${name}`;
+  }
+
+  paints(paints, opacity) {
+    const colors = visiblePaints(paints).filter((paint) => paint.type !== 'IMAGE').map((paint) => this.color(paint, opacity));
+
+    return colors.includes(null) ? null : colors.join(' + ');
+  }
+}
+
+function openCopy(file) {
+  if (file !== '-' && fs.statSync(file).isDirectory()) {
+    if (!fs.existsSync(path.join(file, 'manifest.json'))) {
+      throw new InputError(`${file}: 스냅샷 폴더에 manifest.json 이 없다`);
+    }
+
+    return new SnapshotCopy(file);
+  }
+
+  return new FigmaCopy(decode(fs.readFileSync(file, 'utf8')));
+}
 
 // ---------- 요소 고르기와 항목 값 ----------
 
@@ -722,6 +2618,10 @@ function isDrawing(layer, descendants) {
 }
 
 function isLine(layer, descendants) {
+  if (layer.width == null || layer.height == null) {
+    return null;
+  }
+
   const isThin = BOX_TYPES.has(layer.type) && !descendants.length && Math.min(layer.width, layer.height) <= LINE_MAX;
 
   return hasLook(layer.node) && (layer.type === 'LINE' || isThin);
@@ -775,6 +2675,10 @@ function radiusValue(layer) {
   const { node } = layer;
 
   if (node.unresolved.includes('모서리')) {
+    return null;
+  }
+
+  if (layer.width == null || layer.height == null) {
     return null;
   }
 
@@ -970,12 +2874,13 @@ function strokeValues(copy, layer) {
   const sides = SIDE_NAMES.filter((_, index) => weights[index] > 0);
   const used = [...new Set(weights.filter((weight) => weight > 0))];
   const colors = [...new Set(edges.filter(isDrawnEdge).map(({ color }) => color))];
+  const lengthSide = /위|아래/.test(sides[0]) ? layer.width : layer.height;
 
   return {
     '있고 없음': '있음',
     '어느 변': sides.length === 4 ? '네 변' : sides.join('·'),
     굵기: used.length === 1 ? String(round(used[0])) : weights.map(round).join('/'),
-    길이: sides.length === 4 ? '둘레' : String(round(/위|아래/.test(sides[0]) ? layer.width : layer.height)),
+    길이: sides.length === 4 ? '둘레' : lengthSide == null ? null : String(round(lengthSide)),
     색: colors.includes(null) ? null : colors.join(' + '),
     모양: dashValue(node),
     자리: undefined,
@@ -1008,7 +2913,7 @@ function iconValues(copy, layer, descendants) {
   });
 
   return {
-    이름: oneLine((layer.component || layer.name).replace(EMOJI, '')),
+    이름: layer.iconNameUnknown ? null : oneLine((layer.component || layer.name).replace(EMOJI, '')),
     크기: sizeOf(layer),
     자리: placeValue(layer),
     색: colors.includes(null) ? null : [...new Set(colors.filter(Boolean))].sort().join(' + ') || '없음',
@@ -1148,6 +3053,10 @@ function hugsWidth(layer) {
   const isRow = node.stackMode === 'HORIZONTAL';
   const widths = flowChildren(layer).map((child) => child.width);
 
+  if (layer.width == null || widths.some((width) => width == null)) {
+    return null;
+  }
+
   if (!isStacked(node) || !widths.length || isWidened(layer) || (isRow ? node.stackPrimarySizing : node.stackCounterSizing) === 'FIXED') {
     return false;
   }
@@ -1159,8 +3068,18 @@ function hugsWidth(layer) {
 
 // Figma 는 글에 맞춘 글자 상자의 폭을 정수로 올린다. 올린 만큼 (1px 미만) 을 글자 데이터의 실제 폭으로 구한다
 function roundedUp(layer) {
+  if (layer.width == null) {
+    return null;
+  }
+
   if (isFitted(layer)) {
-    const widest = Math.max(...(layer.node.derivedTextData?.baselines || []).map((line) => line.width));
+    const widths = (layer.node.derivedTextData?.baselines || []).map((line) => line.width);
+    const widest = Math.max(...widths);
+
+    if (!widths.length) {
+      return null;
+    }
+
     const extra = layer.width - widest;
     return extra > 0 && extra < 1 ? extra : 0;
   }
@@ -1251,6 +3170,10 @@ function steadySide(layer) {
 // 프레임 왼쪽 위에서 잰 자리. 글자는 줄 높이를 적는 법이 달라도 같도록 첫 줄의 가운데 높이를 쓴다.
 // 목록 아래와 목록의 가장 긴 줄은 건수에 따라 밀리므로 목록 끝 · 그 줄의 위에서 잰다
 function placeValue(layer) {
+  if (layer.x == null || layer.exactLeft == null || layer.exactWidth == null || Number.isNaN(layer.exactLeft) || Number.isNaN(layer.exactWidth)) {
+    return null;
+  }
+
   const side = steadySide(layer);
   const portion = { 왼쪽: 0, 가운데: 0.5, 오른쪽: 1 }[side];
   const firstLine = layer.node.derivedTextData?.baselines?.[0];
@@ -1266,7 +3189,7 @@ function withStored(exact, stored, rest = '') {
   return `${round(exact)}${rest}${round(exact) === round(stored) ? '' : ` (Figma 는 ${round(stored)})`}`;
 }
 
-const exactSize = (layer) => withStored(layer.exactWidth, layer.width, `×${round(layer.height)}`);
+const exactSize = (layer) => (layer.width == null || layer.height == null || layer.exactWidth == null || Number.isNaN(layer.exactWidth) ? null : withStored(layer.exactWidth, layer.width, `×${round(layer.height)}`));
 
 // ---------- 되풀이되는 목록 ----------
 
@@ -1626,7 +3549,9 @@ function windowNotices(copy, ids) {
       const key = inner.length ? `${inner[inner.length - 1]}\n${title}` : outer;
 
       if (!notices.has(key)) {
-        notices.set(key, `# 안에 든 창: 노드 ${outer} 「${title}」 ${sizeOf(layer)} — 프레임 「${copy.frameName(id)}」`);
+        const size = sizeOf(layer);
+
+        notices.set(key, `# 안에 든 창: 노드 ${outer} 「${title}」${size ? ` ${size}` : ''} — 프레임 「${copy.frameName(id)}」`);
       }
     }
   }
@@ -2594,9 +4519,8 @@ const toTable = (columns, rows) => [columns, ...rows.map((row) => columns.map((c
 function run(argv) {
   const options = parseArguments(argv);
   const isStandardInput = options.file === '-';
-  const raw = fs.readFileSync(isStandardInput ? 0 : options.file, 'utf8');
   const at = options.at || timestamp(isStandardInput ? new Date() : fs.statSync(options.file).mtime);
-  const copy = new FigmaCopy(decode(raw));
+  const copy = openCopy(options.file);
   const elementOptions = { everyRowOf: (options.everyRow || '').split(',').map((id) => id.trim().replace('-', ':')), partNames: readParts(options.parts) };
   const problems = [];
 
@@ -2616,7 +4540,7 @@ function run(argv) {
     console.error(summary.join('\n'));
     process.exitCode = isMissing ? 1 : 0;
   } else if (options.since) {
-    const previous = new FigmaCopy(decode(fs.readFileSync(options.since, 'utf8')));
+    const previous = openCopy(options.since);
     const rows = changeRows(copy, previous, options.nodes, elementOptions, problems);
     const frames = new Set(rows.flatMap((row) => [...row.frames]));
 

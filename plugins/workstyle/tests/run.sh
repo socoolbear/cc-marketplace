@@ -279,7 +279,7 @@ jq -e '.hooks.PreToolUse | map(select(has("matcher") | not) | .hooks[] | select(
   "${PLUGIN_ROOT}/hooks/hooks.json" >/dev/null; check "안전 훅: hooks.json 등록 (모든 도구, /bin/sh)"
 
 # 16. 화면 대조 스크립트 — 결과표 검사 · Figma 복사 데이터 풀기 (node) · 화면 값 재기 (Chrome). 도구가 없는 시험은 건너뛰고 알린다
-for suite in "결과표 검사:test_check_result.py" "Figma 복사 데이터 풀기:test_figma_read.py" "화면 값 재기:test_measure.py" "Figma 스냅샷:test_figma_snapshot.py"; do
+for suite in "결과표 검사:test_check_result.py" "Figma 복사 데이터 풀기:test_figma_read.py" "화면 값 재기:test_measure.py" "Figma 스냅샷:test_figma_snapshot.py" "Figma 스냅샷 읽기:test_figma_snapshot_read.py"; do
   name="${suite%%:*}"
   OUT=$(python3 "${PLUGIN_ROOT}/tests/${suite#*:}" -v 2>&1)
   RC=$?
