@@ -1,0 +1,1152 @@
+#!/usr/bin/env python3
+"""Figma MCP 로 시안 스냅샷을 내려받고 두 스냅샷을 견주고 다시 받아 확인한다 (python3 표준 라이브러리만).
+
+  figma-snapshot link <Figma 주소>
+  figma-snapshot fetch <Figma 주소> --out <폴더> [--nodes <노드,노드,…>] [--no-vars] [--shots <노드,…>] [--shot-max <N>] [--assets <노드,…>]
+  figma-snapshot expand <폴더> <노드…>
+  figma-snapshot diff <지난 폴더> <새 폴더>
+  figma-snapshot check <폴더> [--out <폴더>]
+
+  link     Figma 주소에서 fileKey 와 nodeId 를 뽑아 「fileKey<TAB>nodeId」 한 줄로 낸다.
+  fetch    MCP 서버를 불러 metadata.xml · context/ · vars/ · shots/ · assets/ · manifest.json 을 스냅샷 폴더에 쓴다.
+           같은 폴더에 이미 파일이 있으면 덮어쓴다. --nodes 가 없으면 주소의 노드 하나를 받는다.
+  expand   스냅샷의 fileKey 로 노드의 metadata 를 더 받아 expanded/<노드>.xml 로 남긴다 (동시 4개까지).
+  diff     구조 → 컨텍스트 → 변수 → 스크린샷 순서로 바뀐 것을 한국어 줄로 낸다. 바뀐 것이 있으면 종료 코드 1.
+  check    manifest.json 의 주소와 노드로 새 스냅샷을 받아 diff 를 돌린다. 첫 줄은 새 스냅샷 경로다.
+
+인증: FIGMA_MCP_TOKEN (주소는 FIGMA_MCP_URL) → FIGMA_MCP_CREDENTIALS_FILE → macOS 키체인 「Claude Code-credentials」
+      → ~/.claude/.credentials.json 의 mcpOAuth 에서 figma 항목의 accessToken · serverUrl 을 쓴다.
+      토큰은 stdout · stderr · 파일 · argv 에 남기지 않는다. 만료됐거나 없으면 Claude Code 에서 `/mcp` 로 figma 를 다시 연결한다.
+종료 코드: 0 같음 또는 성공 · 1 바뀐 것 있음 (diff · check) · 2 쓰는 법 · 인증 · 입력 · 도구 오류.
+"""
+
+import argparse
+import base64
+import concurrent.futures
+import glob
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import Counter
+
+DEFAULT_MCP_URL = "https://mcp.figma.com/mcp"
+PROTOCOL_VERSION = "2025-06-18"
+SESSION_DESCRIPTION = "Design QA snapshot of a mockup file"
+NO_CONNECTION = "Figma MCP 연결이 없다(또는 만료됐다) — Claude Code 에서 `/mcp` 로 figma 를 다시 연결한다"
+REQUEST_TIMEOUT = 120
+DEFAULT_SHOT_MAX = 1024
+MAX_EXPAND_WORKERS = 4
+ASSET_URL = re.compile(r"https://www\.figma\.com/api/mcp/asset/[0-9A-Za-z-]+")
+ASSET_PREFIX_DECL = re.compile(r"""assetPathPrefix\s*=\s*["']([^"']+)["']""")
+ASSET_REF = re.compile(r"\$\{assetPathPrefix\}/([A-Za-z0-9._-]+)")
+OPEN_TAG = re.compile(r"<[a-zA-Z][^>]*>")
+TAG_ATTR = re.compile(r"""([\w:.-]+)\s*=\s*["']([^"']*)["']""")
+XML_TAG = re.compile(r"<([A-Za-z][\w:.-]*)([^>]*)>")
+STRUCTURE_ATTRS = ("name", "x", "y", "width", "height", "hidden")
+
+
+class InputError(Exception):
+    pass
+
+
+# ---------- Figma 주소 ----------
+
+def normalize_node_id(value):
+    text = urllib.parse.unquote(value.strip())
+    return text.replace("%3A", ":").replace("%3a", ":").replace("-", ":")
+
+
+def split_node_list(value):
+    if not value:
+        return []
+
+    return [normalize_node_id(part) for part in value.split(",") if part.strip()]
+
+
+def parse_figma_link(url):
+    parsed = urllib.parse.urlparse(url.strip())
+    host = (parsed.hostname or "").lower()
+
+    if parsed.scheme not in ("http", "https") or not (host == "figma.com" or host.endswith(".figma.com")):
+        raise InputError("Figma 주소가 아니다")
+
+    parts = [urllib.parse.unquote(part) for part in parsed.path.split("/") if part]
+
+    if not parts:
+        raise InputError("Figma 주소가 아니다")
+
+    kind = parts[0]
+    default_node = ""
+
+    if kind == "design":
+        file_key = branch_key_of(parts)
+    elif kind in ("file", "proto"):
+        file_key = parts[1] if len(parts) >= 2 else ""
+    elif kind == "make":
+        file_key = parts[1] if len(parts) >= 2 else ""
+        default_node = "0:1"
+    else:
+        raise InputError("Figma 주소가 아니다")
+
+    if not file_key:
+        raise InputError("Figma 주소에서 파일 키를 찾지 못했다")
+
+    query = urllib.parse.parse_qs(parsed.query)
+    values = query.get("node-id")
+    node_id = normalize_node_id(values[0]) if values and values[0].strip() else default_node
+
+    return file_key, node_id
+
+
+def branch_key_of(parts):
+    if len(parts) < 2:
+        return ""
+
+    if len(parts) >= 4 and parts[2] == "branch":
+        return parts[3]
+
+    return parts[1]
+
+
+# ---------- 인증 ----------
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as source:
+            return json.load(source)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+
+def read_keychain_credentials():
+    try:
+        result = subprocess.run(
+            ["security", "find-generic-password", "-s", "Claude Code-credentials", "-w"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+
+
+def find_figma_oauth(data):
+    if not isinstance(data, dict):
+        return None
+
+    oauth = data.get("mcpOAuth")
+
+    if not isinstance(oauth, dict):
+        return None
+
+    keys = sorted(key for key in oauth if key == "figma" or key.startswith("figma|"))
+
+    if "figma" in keys:
+        keys.remove("figma")
+        keys.insert(0, "figma")
+
+    for key in keys:
+        entry = oauth.get(key)
+
+        if isinstance(entry, dict) and entry.get("accessToken"):
+            return entry
+
+    return None
+
+
+def is_expired(entry):
+    expires_at = entry.get("expiresAt")
+
+    if expires_at is None:
+        return False
+
+    try:
+        return float(expires_at) <= time.time() * 1000
+    except (TypeError, ValueError):
+        return True
+
+
+def connection_from_entry(entry):
+    if entry is None:
+        raise InputError(NO_CONNECTION)
+
+    if is_expired(entry):
+        raise InputError(NO_CONNECTION)
+
+    token = entry.get("accessToken")
+
+    if not isinstance(token, str) or not token:
+        raise InputError(NO_CONNECTION)
+
+    return entry.get("serverUrl") or DEFAULT_MCP_URL, token
+
+
+def load_connection():
+    env_token = os.environ.get("FIGMA_MCP_TOKEN", "").strip()
+
+    if env_token:
+        return os.environ.get("FIGMA_MCP_URL", "").strip() or DEFAULT_MCP_URL, env_token
+
+    credentials_file = os.environ.get("FIGMA_MCP_CREDENTIALS_FILE")
+
+    if credentials_file is not None:
+        return connection_from_entry(find_figma_oauth(read_json(credentials_file)))
+
+    if sys.platform == "darwin":
+        entry = find_figma_oauth(read_keychain_credentials())
+
+        if entry is not None:
+            return connection_from_entry(entry)
+
+    return connection_from_entry(find_figma_oauth(read_json(os.path.expanduser("~/.claude/.credentials.json"))))
+
+
+# ---------- MCP 클라이언트 ----------
+
+def parse_sse_payloads(body):
+    payloads = []
+    chunks = []
+
+    for line in body.splitlines():
+        if line.startswith("data:"):
+            chunks.append(line[5:].lstrip(" "))
+        elif not line.strip() and chunks:
+            payloads.append("\n".join(chunks))
+            chunks = []
+
+    if chunks:
+        payloads.append("\n".join(chunks))
+
+    for payload in payloads:
+        try:
+            parsed = json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+
+        if isinstance(parsed, dict) and ("result" in parsed or "error" in parsed):
+            return parsed
+
+    for payload in reversed(payloads):
+        try:
+            return json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+
+    return None
+
+
+def parse_mcp_body(body):
+    stripped = body.strip()
+
+    if not stripped:
+        return None
+
+    if stripped.startswith("{"):
+        return json.loads(stripped)
+
+    parsed = parse_sse_payloads(body)
+
+    if parsed is None:
+        raise InputError("Figma MCP 응답을 읽지 못했다")
+
+    return parsed
+
+
+class McpClient:
+    def __init__(self, url, token):
+        self.url = url
+        self.token = token
+        self.session_id = None
+        self.next_id = 1
+        self.calls = Counter()
+        self.lock = threading.Lock()
+
+    def _post(self, payload, expect_response):
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "Authorization": f"Bearer {self.token}",
+            "MCP-Protocol-Version": PROTOCOL_VERSION,
+        }
+
+        if self.session_id:
+            headers["Mcp-Session-Id"] = self.session_id
+
+        request = urllib.request.Request(
+            self.url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST",
+        )
+
+        for attempt in (0, 1):
+            try:
+                return self._send(request, expect_response)
+            except urllib.error.HTTPError as error:
+                if error.code >= 500 and attempt == 0:
+                    continue
+
+                if error.code in (401, 403):
+                    raise InputError("Figma MCP 인증에 실패했다 — Claude Code 에서 `/mcp` 로 figma 를 다시 연결한다")
+
+                raise InputError(f"Figma MCP 요청이 실패했다 (HTTP {error.code})")
+            except (urllib.error.URLError, TimeoutError, OSError):
+                if attempt == 0:
+                    continue
+
+                raise InputError("Figma MCP 응답이 없다 (시간 초과 또는 연결 실패)")
+
+        raise InputError("Figma MCP 요청이 실패했다")
+
+    def _send(self, request, expect_response):
+        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
+            session = response.headers.get("Mcp-Session-Id")
+
+            if session:
+                self.session_id = session
+
+            body = response.read().decode("utf-8", errors="replace")
+
+        parsed = parse_mcp_body(body)
+
+        if expect_response and parsed is None:
+            raise InputError("Figma MCP 응답이 비었다")
+
+        return parsed
+
+    def _next_request_id(self):
+        with self.lock:
+            request_id = self.next_id
+            self.next_id += 1
+
+        return request_id
+
+    def _rpc(self, method, params):
+        payload = {"jsonrpc": "2.0", "id": self._next_request_id(), "method": method, "params": params}
+        response = self._post(payload, True)
+
+        if not isinstance(response, dict):
+            raise InputError("Figma MCP 응답을 읽지 못했다")
+
+        if "error" in response:
+            error = response.get("error") or {}
+            message = error.get("message") if isinstance(error, dict) else str(error)
+            raise InputError(f"Figma MCP 오류: {message or '알 수 없는 오류'}")
+
+        if "result" not in response:
+            raise InputError("Figma MCP 응답에 결과가 없다")
+
+        return response["result"]
+
+    def initialize(self):
+        self._rpc("initialize", {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": "figma-snapshot", "version": "1.0"},
+        })
+        self._post({"jsonrpc": "2.0", "method": "notifications/initialized"}, False)
+
+    def call_tool(self, name, arguments):
+        with self.lock:
+            self.calls[name] += 1
+
+        result = self._rpc("tools/call", {"name": name, "arguments": arguments})
+
+        if not isinstance(result, dict):
+            raise InputError(f"{name}: 결과가 없다")
+
+        if result.get("isError"):
+            text = "\n".join(block.get("text", "") for block in result.get("content") or [] if block.get("type") == "text").strip()
+            raise InputError(text or f"{name} 도구가 오류를 냈다")
+
+        return result
+
+    def create_session(self, file_key):
+        result = self.call_tool("create_session", {"fileKey": file_key, "description": SESSION_DESCRIPTION})
+        text = "\n".join(block.get("text", "") for block in result.get("content") or [] if block.get("type") == "text").strip()
+
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            raise InputError("create_session 응답을 읽지 못했다")
+
+        session_id = data.get("sessionId") if isinstance(data, dict) else None
+
+        if not session_id:
+            raise InputError("Figma MCP 세션을 만들지 못했다")
+
+        return session_id
+
+
+def text_blocks(result):
+    return [block.get("text", "") for block in result.get("content") or [] if block.get("type") == "text"]
+
+
+def image_blocks(result):
+    return [block for block in result.get("content") or [] if block.get("type") == "image" and block.get("data")]
+
+
+def result_text(result):
+    return "\n".join(text_blocks(result))
+
+
+def extract_xml(text):
+    start = text.find("<")
+    end = text.rfind(">")
+
+    if start == -1 or end <= start:
+        raise InputError("get_metadata 결과에 XML 이 없다")
+
+    return text[start:end + 1]
+
+
+def parse_json_text(text, label):
+    stripped = text.strip()
+
+    if stripped.startswith("{"):
+        try:
+            return json.loads(stripped)
+        except json.JSONDecodeError:
+            pass
+
+    start = text.find("{")
+
+    if start != -1:
+        try:
+            parsed, _ = json.JSONDecoder().raw_decode(text[start:])
+            return parsed
+        except json.JSONDecodeError:
+            pass
+
+    raise InputError(f"{label} 응답을 읽지 못했다")
+
+
+def http_get(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "figma-snapshot/1.0"}, method="GET")
+
+    try:
+        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
+            return response.read()
+    except urllib.error.HTTPError as error:
+        raise InputError(f"HTTP {error.code}")
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        raise InputError(type(error).__name__)
+
+
+# ---------- 스냅샷 파일 ----------
+
+def write_bytes(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+
+    with open(path, "wb") as target:
+        target.write(data)
+
+
+def write_text(path, text):
+    write_bytes(path, text.encode("utf-8"))
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+
+    with open(path, "rb") as source:
+        for chunk in iter(lambda: source.read(65536), b""):
+            digest.update(chunk)
+
+    return digest.hexdigest()
+
+
+def snapshot_files(folder):
+    files = {}
+
+    for parent, _, names in os.walk(folder):
+        for name in names:
+            path = os.path.join(parent, name)
+            rel = os.path.relpath(path, folder).replace(os.sep, "/")
+
+            if rel == "manifest.json":
+                continue
+
+            files[rel] = sha256_file(path)
+
+    return {key: files[key] for key in sorted(files)}
+
+
+def write_manifest(folder, manifest):
+    write_text(os.path.join(folder, "manifest.json"), json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+
+
+def read_manifest(folder):
+    path = os.path.join(folder, "manifest.json")
+
+    try:
+        with open(path, encoding="utf-8") as source:
+            manifest = json.load(source)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise InputError(f"{path}: manifest.json 을 읽지 못했다 ({error})")
+
+    if not isinstance(manifest, dict):
+        raise InputError(f"{path}: manifest.json 형식이 틀렸다")
+
+    return manifest
+
+
+def normalize_asset_urls(text):
+    return ASSET_URL.sub("mcp-asset:", text)
+
+
+def asset_references(code):
+    """코드에서 assetPathPrefix 선언과 `${assetPathPrefix}/이름.svg` 참조를 찾는다 → {파일 이름: 받을 주소}"""
+    declaration = ASSET_PREFIX_DECL.search(code)
+
+    if not declaration:
+        return {}
+
+    prefix = declaration.group(1).rstrip("/")
+    references = {}
+
+    for name in ASSET_REF.findall(code):
+        if name.endswith(".svg") and "/" not in name:
+            references.setdefault(name, f"{prefix}/{name}")
+
+    return references
+
+
+def strip_urls(value):
+    if isinstance(value, dict):
+        return {key: strip_urls(item) for key, item in value.items() if key != "url"}
+
+    if isinstance(value, list):
+        return [strip_urls(item) for item in value]
+
+    return value
+
+
+def asset_extension(entry):
+    value = entry.get("format") or ""
+    extension = re.sub(r"[^A-Za-z0-9]+", "", str(value)).lower()
+
+    if extension:
+        return extension
+
+    path = urllib.parse.urlparse(str(entry.get("url") or "")).path
+    suffix = os.path.splitext(path)[1].lstrip(".")
+
+    return re.sub(r"[^A-Za-z0-9]+", "", suffix).lower() or "bin"
+
+
+def downloadable_entries(data):
+    if isinstance(data.get("export"), dict) and data["export"].get("url"):
+        yield data["export"]
+
+    for key in ("rawImages", "svgAssets"):
+        for item in data.get(key) or []:
+            if isinstance(item, dict) and item.get("url"):
+                yield item
+
+
+def fetch_design_context(client, file_key, node, session_id):
+    result = client.call_tool("get_design_context", {
+        "fileKey": file_key,
+        "nodeId": node,
+        "sessionId": session_id,
+        "clientLanguages": "html,css,typescript",
+        "clientFrameworks": "unknown",
+        "skillNames": "figma-design-to-code",
+    })
+    texts = text_blocks(result)
+
+    if not texts:
+        raise InputError(f"노드 {node}: design context 에 코드가 없다")
+
+    return texts[0], texts[1:], image_blocks(result)
+
+
+def fetch_snapshot(url, out, nodes=None, no_vars=False, shots=None, shot_max=DEFAULT_SHOT_MAX, assets=None, quiet=False):
+    file_key, link_node = parse_figma_link(url)
+    node_list = list(nodes) if nodes else ([link_node] if link_node else [])
+
+    if not node_list:
+        raise InputError("노드가 없다 — 노드가 있는 Figma 링크를 주거나 --nodes 로 노드를 지정한다")
+
+    root_node = link_node or node_list[0]
+    shot_nodes = list(shots) if shots else []
+    asset_nodes = list(assets) if assets else []
+    os.makedirs(out, exist_ok=True)
+    url_base, token = load_connection()
+    client = McpClient(url_base, token)
+    client.initialize()
+    session_id = client.create_session(file_key)
+    metadata_result = client.call_tool("get_metadata", {"fileKey": file_key, "nodeId": root_node, "sessionId": session_id})
+    write_text(os.path.join(out, "metadata.xml"), extract_xml(result_text(metadata_result)) + "\n")
+    pending_assets = {}
+
+    for node in node_list:
+        code, notes, images = fetch_design_context(client, file_key, node, session_id)
+
+        for name, address in asset_references(code).items():
+            pending_assets.setdefault(name, address)
+
+        write_text(os.path.join(out, "context", f"{node}.code.tsx"), normalize_asset_urls(code))
+
+        if notes:
+            write_text(os.path.join(out, "context", f"{node}.notes.txt"), "\n\n----\n\n".join(notes))
+
+        if images:
+            try:
+                write_bytes(os.path.join(out, "shots", f"{node}.png"), base64.b64decode(images[0]["data"]))
+            except (ValueError, TypeError):
+                print(f"figma-snapshot: 경고: 노드 {node} 의 스크린샷을 풀지 못했다", file=sys.stderr)
+
+    if not no_vars:
+        for node in node_list:
+            result = client.call_tool("get_variable_defs", {"fileKey": file_key, "nodeId": node, "sessionId": session_id})
+            variables = parse_json_text(result_text(result), "get_variable_defs")
+            write_text(os.path.join(out, "vars", f"{node}.json"),
+                       json.dumps(variables, ensure_ascii=False, sort_keys=True, indent=1) + "\n")
+
+    for node in shot_nodes:
+        result = client.call_tool("get_screenshot", {
+            "fileKey": file_key, "nodeId": node, "sessionId": session_id, "maxDimension": shot_max,
+        })
+        info = parse_json_text(result_text(result), "get_screenshot")
+
+        if not isinstance(info, dict) or not info.get("image_url"):
+            raise InputError(f"노드 {node}: get_screenshot 결과에 image_url 이 없다")
+
+        try:
+            png = http_get(info["image_url"])
+        except InputError as error:
+            raise InputError(f"노드 {node}: 스크린샷을 받지 못했다 ({error})")
+
+        write_bytes(os.path.join(out, "shots", f"{node}.png"), png)
+        meta = {key: info.get(key) for key in ("width", "height", "original_width", "original_height")}
+        meta["maxDimension"] = shot_max
+        write_text(os.path.join(out, "shots", f"{node}.json"),
+                   json.dumps(meta, ensure_ascii=False, sort_keys=True, indent=1) + "\n")
+
+    for node in asset_nodes:
+        result = client.call_tool("download_assets", {"fileKey": file_key, "nodeId": node, "sessionId": session_id})
+        data = parse_json_text(result_text(result), "download_assets")
+
+        if not isinstance(data, dict):
+            raise InputError(f"노드 {node}: download_assets 응답이 객체가 아니다")
+
+        write_text(os.path.join(out, "assets", f"{node}.json"),
+                   json.dumps(strip_urls(data), ensure_ascii=False, sort_keys=True, indent=1) + "\n")
+
+        for index, entry in enumerate(downloadable_entries(data), start=1):
+            extension = asset_extension(entry)
+
+            try:
+                content = http_get(entry["url"])
+            except InputError as error:
+                print(f"figma-snapshot: 경고: 노드 {node} 의 자산 {index} 을 받지 못했다 ({error})", file=sys.stderr)
+                continue
+
+            write_bytes(os.path.join(out, "assets", f"{node}-{index}.{extension}"), content)
+
+    for name, address in pending_assets.items():
+        try:
+            content = http_get(address)
+        except InputError as error:
+            print(f"figma-snapshot: 경고: 자산 {name} 을 받지 못했다 ({error})", file=sys.stderr)
+            continue
+
+        write_bytes(os.path.join(out, "assets", name), content)
+
+    files = snapshot_files(out)
+    manifest = {
+        "version": 1,
+        "fetchedAt": time.strftime("%Y-%m-%d %H:%M", time.localtime()),
+        "url": url,
+        "fileKey": file_key,
+        "nodeId": root_node,
+        "nodes": node_list,
+        "files": files,
+    }
+    write_manifest(out, manifest)
+    summary = {
+        "out": out,
+        "nodes": node_list,
+        "fileCount": len(files),
+        "calls": dict(client.calls),
+        "shotCount": len(glob.glob(os.path.join(out, "shots", "*.png"))),
+    }
+
+    if not quiet:
+        print_fetch_summary(summary)
+
+    return manifest
+
+
+def print_fetch_summary(summary):
+    calls = ", ".join(f"{name} {count}" for name, count in summary["calls"].items())
+    print(f"스냅샷: {summary['out']}")
+    print(f"받은 노드: {', '.join(summary['nodes'])}")
+    print(f"파일: {summary['fileCount']}개")
+    print(f"MCP 호출: {calls or '없음'}")
+    print(f"스크린샷: {summary['shotCount']}개" if summary["shotCount"] else "스크린샷: 없음")
+
+
+def expand_snapshot(folder, node_list):
+    manifest = read_manifest(folder)
+    file_key = manifest.get("fileKey")
+
+    if not file_key:
+        raise InputError(f"{folder}: manifest.json 에 fileKey 가 없다")
+
+    url_base, token = load_connection()
+    client = McpClient(url_base, token)
+    client.initialize()
+    session_id = client.create_session(file_key)
+
+    def fetch_node(node):
+        result = client.call_tool("get_metadata", {"fileKey": file_key, "nodeId": node, "sessionId": session_id})
+        return node, extract_xml(result_text(result))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_EXPAND_WORKERS) as pool:
+        futures = [pool.submit(fetch_node, node) for node in node_list]
+        results = [future.result() for future in futures]
+
+    for node, xml in results:
+        write_text(os.path.join(folder, "expanded", f"{node}.xml"), xml + "\n")
+
+    nodes = list(manifest.get("nodes") or [])
+
+    for node in node_list:
+        if node not in nodes:
+            nodes.append(node)
+
+    manifest["nodes"] = nodes
+    manifest["files"] = snapshot_files(folder)
+    write_manifest(folder, manifest)
+    calls = ", ".join(f"{name} {count}" for name, count in client.calls.items())
+    print(f"펼친 노드: {', '.join(node_list)}")
+    print(f"저장: {', '.join(f'expanded/{node}.xml' for node in node_list)}")
+    print(f"파일: {len(manifest['files'])}개")
+    print(f"MCP 호출: {calls or '없음'}")
+
+
+# ---------- 견주기 ----------
+
+def parse_xml_nodes(text):
+    nodes = {}
+
+    for match in XML_TAG.finditer(text):
+        tag = match.group(1)
+        attrs = {key: value for key, value in TAG_ATTR.findall(match.group(2))}
+        node_id = attrs.get("id")
+
+        if node_id:
+            nodes[node_id] = {"tag": tag, "attrs": attrs}
+
+    return nodes
+
+
+def collect_xml_nodes(folder):
+    paths = []
+
+    metadata = os.path.join(folder, "metadata.xml")
+
+    if os.path.isfile(metadata):
+        paths.append(metadata)
+
+    paths += sorted(glob.glob(os.path.join(folder, "expanded", "*.xml")))
+    nodes = {}
+
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8") as source:
+                text = source.read()
+        except (OSError, UnicodeDecodeError) as error:
+            raise InputError(f"{path}: 읽지 못했다 ({error})")
+
+        nodes.update(parse_xml_nodes(text))
+
+    return nodes
+
+
+def shown_value(value):
+    return value if value != "" else "(없음)"
+
+
+def node_label(node_id, node):
+    return f"{node_id} 「{node['attrs'].get('name', '')}」"
+
+
+def top_list(entries, formatter):
+    labels = [formatter(entry) for entry in entries[:5]]
+
+    if len(entries) > 5:
+        labels.append(f"외 {len(entries) - 5}개")
+
+    return ", ".join(labels)
+
+
+def diff_structure(old_folder, new_folder, changes):
+    old_nodes = collect_xml_nodes(old_folder)
+    new_nodes = collect_xml_nodes(new_folder)
+
+    for node_id, new_node in new_nodes.items():
+        old_node = old_nodes.get(node_id)
+
+        if old_node is None:
+            continue
+
+        parts = []
+
+        for attr in STRUCTURE_ATTRS:
+            old_value = old_node["attrs"].get(attr, "")
+            new_value = new_node["attrs"].get(attr, "")
+
+            if old_value != new_value:
+                parts.append(f"{attr} {shown_value(old_value)} → {shown_value(new_value)}")
+
+        if old_node["tag"] != new_node["tag"]:
+            parts.append(f"태그 {old_node['tag']} → {new_node['tag']}")
+
+        if parts:
+            changes.append(f"노드 {node_id} 「{new_node['attrs'].get('name', '')}」: {', '.join(parts)}")
+
+    added = [(node_id, node) for node_id, node in new_nodes.items() if node_id not in old_nodes]
+    removed = [(node_id, node) for node_id, node in old_nodes.items() if node_id not in new_nodes]
+
+    if added:
+        changes.append(f"구조: 노드 새로 생김 {len(added)}개 — {top_list(added, lambda entry: node_label(*entry))}")
+
+    if removed:
+        changes.append(f"구조: 노드 사라짐 {len(removed)}개 — {top_list(removed, lambda entry: node_label(*entry))}")
+
+
+def parse_code_nodes(text):
+    nodes = {}
+
+    for match in OPEN_TAG.finditer(text):
+        attrs = {key: value for key, value in TAG_ATTR.findall(match.group(0))}
+        node_id = attrs.get("data-node-id")
+
+        if not node_id:
+            continue
+
+        node_id = normalize_node_id(node_id)
+        remainder = text[match.end():]
+        inner_text = remainder.split("<", 1)[0].strip()
+        nodes[node_id] = {
+            "classes": set((attrs.get("className") or "").split()),
+            "name": attrs.get("data-name", ""),
+            "annotations": attrs.get("data-annotations", ""),
+            "text": inner_text,
+        }
+
+    return nodes
+
+
+def node_context_label(node_id, new_node, old_node):
+    name = new_node.get("name") or old_node.get("name") or ""
+    return f"노드 {node_id} 「{name}」"
+
+
+def diff_code_maps(old_map, new_map, changes):
+    for node_id, new_node in new_map.items():
+        old_node = old_map.get(node_id)
+
+        if old_node is None:
+            continue
+
+        label = node_context_label(node_id, new_node, old_node)
+        added_classes = sorted(new_node["classes"] - old_node["classes"])
+        removed_classes = sorted(old_node["classes"] - new_node["classes"])
+
+        if added_classes or removed_classes:
+            tokens = [f"+{token}" for token in added_classes] + [f"-{token}" for token in removed_classes]
+            changes.append(f"{label}: 클래스 {' '.join(tokens)}")
+
+        if old_node["text"] != new_node["text"]:
+            changes.append(f"{label}: 글 「{old_node['text']}」 → 「{new_node['text']}」")
+
+        if old_node["name"] != new_node["name"]:
+            changes.append(f"{label}: data-name 「{old_node['name']}」 → 「{new_node['name']}」")
+
+        if old_node["annotations"] != new_node["annotations"]:
+            changes.append(f"{label}: data-annotations 「{old_node['annotations']}」 → 「{new_node['annotations']}」")
+
+    added = [(node_id, node) for node_id, node in new_map.items() if node_id not in old_map]
+    removed = [(node_id, node) for node_id, node in old_map.items() if node_id not in new_map]
+
+    if added:
+        changes.append(f"컨텍스트: 노드 새로 생김 {len(added)}개 — {top_list(added, context_node_label)}")
+
+    if removed:
+        changes.append(f"컨텍스트: 노드 사라짐 {len(removed)}개 — {top_list(removed, context_node_label)}")
+
+
+def context_node_label(entry):
+    node_id, node = entry
+    return f"{node_id} 「{node.get('name', '')}」"
+
+
+def read_text_file(path):
+    try:
+        with open(path, encoding="utf-8") as source:
+            return source.read()
+    except (OSError, UnicodeDecodeError) as error:
+        raise InputError(f"{path}: 읽지 못했다 ({error})")
+
+
+def file_stem(name, suffix):
+    return name[:-len(suffix)] if name.endswith(suffix) else name
+
+
+def relative_file_names(folder, pattern):
+    return {os.path.relpath(path, folder).replace(os.sep, "/") for path in glob.glob(os.path.join(folder, pattern))}
+
+
+def diff_context(old_folder, new_folder, changes):
+    old_code = relative_file_names(old_folder, "context/*.code.tsx")
+    new_code = relative_file_names(new_folder, "context/*.code.tsx")
+
+    for name in sorted(old_code | new_code):
+        node = file_stem(os.path.basename(name), ".code.tsx")
+
+        if name not in old_code:
+            changes.append(f"컨텍스트: 코드 파일 {node} 새로 생김")
+            continue
+
+        if name not in new_code:
+            changes.append(f"컨텍스트: 코드 파일 {node} 사라짐")
+            continue
+
+        old_text = normalize_asset_urls(read_text_file(os.path.join(old_folder, name)))
+        new_text = normalize_asset_urls(read_text_file(os.path.join(new_folder, name)))
+
+        if old_text == new_text:
+            continue
+
+        diff_code_maps(parse_code_nodes(old_text), parse_code_nodes(new_text), changes)
+
+    old_notes = relative_file_names(old_folder, "context/*.notes.txt")
+    new_notes = relative_file_names(new_folder, "context/*.notes.txt")
+
+    for name in sorted(old_notes | new_notes):
+        node = file_stem(os.path.basename(name), ".notes.txt")
+
+        if name not in old_notes:
+            lines = len(read_text_file(os.path.join(new_folder, name)).splitlines())
+            changes.append(f"안내 글({node}) 새로 생김 — 줄 {lines}개")
+            continue
+
+        if name not in new_notes:
+            lines = len(read_text_file(os.path.join(old_folder, name)).splitlines())
+            changes.append(f"안내 글({node}) 사라짐 — 줄 {lines}개")
+            continue
+
+        old_text = read_text_file(os.path.join(old_folder, name))
+        new_text = read_text_file(os.path.join(new_folder, name))
+
+        if old_text != new_text:
+            changes.append(f"안내 글({node}) 바뀜 — 줄 {len(old_text.splitlines())}개 → {len(new_text.splitlines())}개")
+
+
+def format_variable(value):
+    if isinstance(value, str):
+        return value
+
+    return json.dumps(value, ensure_ascii=False)
+
+
+def read_variables(path):
+    if not os.path.isfile(path):
+        return {}
+
+    try:
+        with open(path, encoding="utf-8") as source:
+            data = json.load(source)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise InputError(f"{path}: 읽지 못했다 ({error})")
+
+    if not isinstance(data, dict):
+        raise InputError(f"{path}: 변수 파일이 객체가 아니다")
+
+    return data
+
+
+def diff_vars(old_folder, new_folder, changes):
+    old_files = relative_file_names(old_folder, "vars/*.json")
+    new_files = relative_file_names(new_folder, "vars/*.json")
+
+    for name in sorted(old_files | new_files):
+        old_vars = read_variables(os.path.join(old_folder, name))
+        new_vars = read_variables(os.path.join(new_folder, name))
+
+        for key in sorted(set(old_vars) | set(new_vars)):
+            if key not in old_vars:
+                changes.append(f"변수 {key} 새로 생김: {format_variable(new_vars[key])}")
+            elif key not in new_vars:
+                changes.append(f"변수 {key} 사라짐: {format_variable(old_vars[key])}")
+            elif old_vars[key] != new_vars[key]:
+                changes.append(f"변수 {key}: {format_variable(old_vars[key])} → {format_variable(new_vars[key])}")
+
+
+def diff_shots(old_folder, new_folder, changes):
+    old_shots = relative_file_names(old_folder, "shots/*.png")
+    new_shots = relative_file_names(new_folder, "shots/*.png")
+
+    for name in sorted(old_shots | new_shots):
+        node = file_stem(os.path.basename(name), ".png")
+
+        if name not in old_shots:
+            changes.append(f"스크린샷 새로 생김: {node}")
+        elif name not in new_shots:
+            changes.append(f"스크린샷 사라짐: {node}")
+        elif sha256_file(os.path.join(old_folder, name)) != sha256_file(os.path.join(new_folder, name)):
+            changes.append(f"스크린샷 바뀜: {node}")
+
+
+def compare_snapshots(old_folder, new_folder):
+    for folder in (old_folder, new_folder):
+        if not os.path.isdir(folder):
+            raise InputError(f"{folder}: 폴더가 아니다")
+
+    changes = []
+    diff_structure(old_folder, new_folder, changes)
+    diff_context(old_folder, new_folder, changes)
+    diff_vars(old_folder, new_folder, changes)
+    diff_shots(old_folder, new_folder, changes)
+
+    for line in dict.fromkeys(changes):
+        print(line)
+
+    unique_count = len(dict.fromkeys(changes))
+
+    if unique_count:
+        print(f"바뀐 것 {unique_count}개")
+        return 1
+
+    print("바뀐 것 없음")
+    return 0
+
+
+# ---------- 명령 ----------
+
+def run_check(folder, out):
+    manifest = read_manifest(folder)
+    url = manifest.get("url")
+
+    if not url:
+        raise InputError(f"{folder}: manifest.json 에 url 이 없다")
+
+    nodes = manifest.get("nodes") or ([manifest["nodeId"]] if manifest.get("nodeId") else [])
+
+    if not out:
+        base = os.path.abspath(folder.rstrip("/"))
+        out = os.path.join(os.path.dirname(base), f"{os.path.basename(base)}-check-{time.strftime('%Y%m%d-%H%M')}")
+
+    fetch_snapshot(url, out, nodes=nodes, quiet=True)
+    print(out)
+
+    return compare_snapshots(folder, out)
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        raise InputError(message)
+
+
+def build_parser():
+    parser = Parser(prog="figma-snapshot", description="Figma MCP 시안 스냅샷을 받고 견주고 다시 확인한다")
+    sub = parser.add_subparsers(dest="command")
+    link = sub.add_parser("link", help="Figma 주소에서 fileKey 와 nodeId 를 뽑는다")
+    link.add_argument("url")
+    fetch = sub.add_parser("fetch", help="Figma 시안을 스냅샷 폴더로 받는다")
+    fetch.add_argument("url")
+    fetch.add_argument("--out", required=True)
+    fetch.add_argument("--nodes")
+    fetch.add_argument("--no-vars", action="store_true")
+    fetch.add_argument("--shots")
+    fetch.add_argument("--shot-max", type=int, default=DEFAULT_SHOT_MAX)
+    fetch.add_argument("--assets")
+    expand = sub.add_parser("expand", help="접힌 노드의 metadata 를 더 받는다")
+    expand.add_argument("folder")
+    expand.add_argument("nodes", nargs="+")
+    diff = sub.add_parser("diff", help="두 스냅샷을 견준다")
+    diff.add_argument("old")
+    diff.add_argument("new")
+    check = sub.add_parser("check", help="다시 받아 견준다")
+    check.add_argument("folder")
+    check.add_argument("--out")
+
+    return parser
+
+
+def run_command(args):
+    if args.command == "link":
+        file_key, node_id = parse_figma_link(args.url)
+        print(f"{file_key}\t{node_id}")
+        return 0
+
+    if args.command == "fetch":
+        fetch_snapshot(
+            args.url,
+            args.out,
+            nodes=split_node_list(args.nodes) or None,
+            no_vars=args.no_vars,
+            shots=split_node_list(args.shots),
+            shot_max=args.shot_max,
+            assets=split_node_list(args.assets),
+        )
+        return 0
+
+    if args.command == "expand":
+        expand_snapshot(args.folder, [normalize_node_id(node) for node in args.nodes])
+        return 0
+
+    if args.command == "diff":
+        return compare_snapshots(args.old, args.new)
+
+    if args.command == "check":
+        return run_check(args.folder, args.out)
+
+    raise InputError("알 수 없는 명령이다")
+
+
+def main(argv=None):
+    arguments = sys.argv[1:] if argv is None else argv
+    parser = build_parser()
+
+    if not arguments:
+        parser.print_usage(sys.stderr)
+        print("figma-snapshot: 명령을 주지 않았다 (link · fetch · expand · diff · check)", file=sys.stderr)
+        return 2
+
+    try:
+        args = parser.parse_args(arguments)
+
+        if not args.command:
+            parser.print_usage(sys.stderr)
+            print("figma-snapshot: 명령을 주지 않았다 (link · fetch · expand · diff · check)", file=sys.stderr)
+            return 2
+
+        return run_command(args)
+    except InputError as error:
+        print(f"figma-snapshot: {error}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("figma-snapshot: 중단됐다", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
