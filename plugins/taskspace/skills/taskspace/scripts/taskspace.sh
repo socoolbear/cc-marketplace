@@ -78,13 +78,14 @@ usage() {
   link [<TASK-ID> [<repo>...]]               .local/<repo>/ 를 worktree 에 상대 심링크 (디렉토리 통째 가능). 인자 없으면 전 태스크
   migrate <repo> <checkout> <rel-path>...    기존 체크아웃의 gitignore 된 파일을 .local/<repo>/ 로 복사 (원본은 그대로)
   sync <TASK-ID> [<repo>...] [--rebase]      worktree 에 origin/<기본 브랜치> 반영 (merge 기본)
-  done <TASK-ID> [--merged] [--discard-untracked] [--delete-branch] [--force]
+  done <TASK-ID> [--merged] [--discard-untracked] [--keep-branch] [--delete-branch] [--force]
                                              worktree 제거. worktree 가 하나도 안 남으면 notes.md 에 완료 기록 후
                                              tasks/<ID> → archive/<ID> 이동. 안전 검사 통과 시에만.
-                                             --delete-branch 는 로컬 브랜치와, 기본 브랜치에 병합이 확인된 경우 원격 브랜치까지 삭제
+                                             기본으로 로컬 브랜치와, 기본 브랜치에 병합이 확인된 경우 원격 브랜치까지 삭제
+                                             --keep-branch 는 브랜치를 남긴다 (--delete-branch 는 호환용으로 같은 뜻)
   hold <TASK-ID> [--reason <사유>] [--discard-untracked] [--force]
                                              보류. worktree 제거 + notes.md 에 보류 기록·보존 브랜치 후 archive/ 로 이동.
-                                             --merged · --delete-branch 는 지원하지 않음 (재개를 위해 브랜치를 남긴다)
+                                             --merged · --delete-branch · --keep-branch 는 지원하지 않음 (재개를 위해 브랜치를 남긴다)
   abandon <TASK-ID> [--reason <사유>] [--discard-untracked] [--delete-branch] [--force]
                                              폐기. hold 와 같되 --delete-branch 로 로컬 브랜치만 삭제 가능 (원격 브랜치는 지우지 않음).
                                              --merged 는 지원하지 않음
@@ -1419,7 +1420,7 @@ cmd_abandon() { run_finish "abandon" "$@"; }
 # 안 남으면 notes.md 에 상태를 기록한 뒤 tasks/<ID> → archive/<ID> 로 옮긴다.
 run_finish() {
   local mode=$1 id task_dir archive_dir notes reason=""
-  local merged=0 discard=0 delete_branch=0 force=0
+  local merged=0 discard=0 delete_branch=0 keep_branch=0 force=0
 
   shift
   [[ $# -ge 1 ]] || usage
@@ -1447,7 +1448,10 @@ run_finish() {
       --discard-untracked) discard=1; shift ;;
       --delete-branch)
         [[ "${mode}" != "hold" ]] || die 1 "hold 는 --delete-branch 를 지원하지 않습니다 — 브랜치를 지우면 재개할 수 없습니다"
-        delete_branch=1; shift ;;
+        delete_branch=1; keep_branch=0; shift ;;
+      --keep-branch)
+        [[ "${mode}" == "done" ]] || die 1 "${mode} 은 --keep-branch 를 지원하지 않습니다"
+        keep_branch=1; delete_branch=0; shift ;;
       --force) force=1; shift ;;
       --reason)
         [[ "${mode}" != "done" ]] || die 1 "done 은 --reason 을 지원하지 않습니다"
@@ -1456,6 +1460,10 @@ run_finish() {
       *) die 1 "알 수 없는 옵션: $1" ;;
     esac
   done
+
+  if [[ "${mode}" == "done" && "${keep_branch}" -eq 0 ]]; then
+    delete_branch=1
+  fi
 
   case "$(pwd)/" in
     "${task_dir}/"*) die 4 "[cwd] 현재 디렉토리가 태스크 안입니다. 밖으로 나간 뒤 실행하세요: cd ${ROOT}" ;;
@@ -1533,7 +1541,7 @@ run_finish() {
   fi
 
   # 2단계: 제거
-  local rc=0 br remove_flags removed=0 is_merged def
+  local rc=0 br remove_flags removed=0 is_merged def has_remote origin_exists
 
   for name in ${names}; do
     case " ${skipped} " in *" ${name} "*) continue ;; esac
@@ -1561,25 +1569,47 @@ run_finish() {
 
     [[ "${delete_branch}" -eq 1 && -n "${br}" ]] || continue
 
+    has_remote=0
+    if git -C "${bare}" branch -r --contains "${br}" | grep -q .; then
+      has_remote=1
+    fi
+
     # 원격에 사본이 하나도 없는 브랜치는 지우면 작업이 사라진다 — done 에서 --merged (병합 확인) 일 때만 예외
-    if ! git -C "${bare}" branch -r --contains "${br}" | grep -q . && [[ "${merged}" -eq 0 ]]; then
+    if [[ "${has_remote}" -eq 0 && "${merged}" -eq 0 ]]; then
       log "ℹ️  [${name}] 브랜치 유지: ${br} (원격에 사본 없음 — 병합 확인 후 --merged 와 함께)"
       continue
     fi
+
+    origin_exists=0
+    if git -C "${bare}" rev-parse --verify --quiet "refs/remotes/origin/${br}" >/dev/null; then
+      origin_exists=1
+    fi
+
+    # 원격 브랜치는 병합이 확인됐을 때만 지운다. 병합 = 기본 브랜치 origin/<def> 가 브랜치 끝 커밋을 포함.
+    # 다른 feature 브랜치가 포함하는 것 (stacked branch) 은 병합이 아니다 — 그 브랜치의 base 를 지우게 된다
+    is_merged=0
+    if [[ "${mode}" == "done" && "${origin_exists}" -eq 1 ]]; then
+      if [[ "${merged}" -eq 1 ]]; then
+        is_merged=1
+      elif def="$(default_branch "${bare}")" && git -C "${bare}" merge-base --is-ancestor "origin/${br}" "origin/${def}" 2>/dev/null; then
+        is_merged=1
+      fi
+    fi
+
+    # done 은 병합이 확인되지 않은 원격 브랜치가 있으면 로컬 브랜치도 남기고 안내한다
+    if [[ "${mode}" == "done" && "${origin_exists}" -eq 1 ]]; then
+      if [[ "${is_merged}" -eq 0 ]]; then
+        log "ℹ️  [${name}] 로컬 · 원격 브랜치 유지: ${br} / origin/${br} (병합 확인 안 됨 — 병합 후 --merged 와 함께)"
+        continue
+      fi
+    fi
+
     git -C "${bare}" branch -D "${br}" >/dev/null && log "🧹 [${name}] 로컬 브랜치 삭제: ${br}"
 
     # abandon 은 원격 브랜치를 절대 지우지 않는다 (로컬만 정리)
     [[ "${mode}" == "done" ]] || continue
+    [[ "${origin_exists}" -eq 1 ]] || continue
 
-    # 원격 브랜치는 병합이 확인됐을 때만 지운다. 병합 = 기본 브랜치 origin/<def> 가 브랜치 끝 커밋을 포함.
-    # 다른 feature 브랜치가 포함하는 것 (stacked branch) 은 병합이 아니다 — 그 브랜치의 base 를 지우게 된다
-    git -C "${bare}" rev-parse --verify --quiet "refs/remotes/origin/${br}" >/dev/null || continue
-    is_merged=0
-    if [[ "${merged}" -eq 1 ]]; then
-      is_merged=1
-    elif def="$(default_branch "${bare}")" && git -C "${bare}" merge-base --is-ancestor "origin/${br}" "origin/${def}" 2>/dev/null; then
-      is_merged=1
-    fi
     if [[ "${is_merged}" -eq 1 ]]; then
       if git -C "${bare}" push --quiet origin --delete "${br}"; then
         log "🧹 [${name}] 원격 브랜치 삭제: origin/${br}"
@@ -1587,8 +1617,6 @@ run_finish() {
         log "⚠️  [${name}] 원격 브랜치 삭제 실패: origin/${br}"
         rc=1
       fi
-    else
-      log "ℹ️  [${name}] 원격 브랜치 유지: origin/${br} (병합 확인 안 됨 — 병합 후 --merged 와 함께)"
     fi
   done
 

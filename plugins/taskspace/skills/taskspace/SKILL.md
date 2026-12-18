@@ -189,7 +189,7 @@ taskspace.sh done <TASK-ID>
 | `[locked]` | worktree 가 잠김 | 그 repo 만 건너뛰고 나머지 보고 |
 | `[offline]` | `fetch --prune` 실패 | 멈춘다 (stale 원격 상태로 판정하지 않는다) |
 
-`--delete-branch` 는 사용자가 말할 때만 붙인다. 로컬 브랜치를 지우고, **병합이 확인된 경우** (브랜치 끝 커밋이 기본 브랜치 `origin/<def>` 에 포함돼 있거나 `--merged`) 원격 브랜치 `origin/<branch>` 도 지운다. 다른 feature 브랜치에만 포함된 경우 (stacked branch) 는 병합으로 보지 않는다. push 만 되고 병합이 안 된 브랜치는 원격에 남기고 그 사실을 알린다 — 지우려면 병합 후 `--merged` 와 함께 다시 실행하거나 사용자가 직접 지운다.
+`done` 은 기본으로 브랜치도 정리한다. 로컬 브랜치를 지우고, **병합이 확인된 경우** (브랜치 끝 커밋이 기본 브랜치 `origin/<def>` 에 포함돼 있거나 `--merged`) 원격 브랜치 `origin/<branch>` 도 지운다. 다른 feature 브랜치에만 포함된 경우 (stacked branch) 는 병합으로 보지 않는다. push 만 되고 병합이 안 된 브랜치는 로컬·원격 모두 남기고 그 사실을 알린다 — 지우려면 병합 후 `--merged` 와 함께 다시 실행하거나 사용자가 직접 지운다. 원격에 사본이 없는 브랜치는 `--merged` 없이는 로컬도 남긴다. 브랜치를 그대로 두려면 `--keep-branch` 를 붙인다 (`--delete-branch` 는 호환을 위해 받으며 기본값과 같다).
 
 태스크에 worktree 가 하나도 안 남으면 (전부 제거했거나, 애초에 worktree 가 없던 레거시 태스크) notes.md 에 `- 상태: 완료`·`- 완료 일시:` 를 기록한 뒤 `tasks/<ID>` 를 `archive/<ID>` 로 옮기고 INDEX.md 를 갱신한다 — 워크스페이스 repo 에 notes.md 이동 + INDEX.md 갱신 diff. `[locked]` 로 건너뛴 repo 가 남으면 옮기지 않고 그 사실을 보고한다. 이동과 INDEX.md 갱신은 바로 커밋·push 한다 (8절 「워크스페이스 repo 커밋」).
 
@@ -212,7 +212,7 @@ taskspace.sh resume  <TASK-ID> [<repo>[=<branch>]...]
 | `archive/` 이동 | 함 | 함 | 함 |
 | `- 보존 브랜치:` 기록 | 안 함 | 함 (제거 전) | 함 (제거 전) |
 | `[unpushed]` 대응 | `--merged` 로 우회 가능 | push 후 재실행 (`--force` 로만 무시) | push 후 재실행 (`--force` 로만 무시) |
-| `--delete-branch` | 됨 (병합 확인 시 원격도) | **거부** (브랜치 지우면 재개 불가) | 됨 — **로컬만**, 원격은 절대 안 지움 |
+| 브랜치 정리 | 기본으로 로컬 · 병합 확인 시 원격까지 삭제 (`--keep-branch` 로 유지) | **거부** (`--delete-branch` · `--keep-branch`; 브랜치 지우면 재개 불가) | `--delete-branch` — **로컬만**, 원격은 절대 안 지움 |
 | `--merged` | 됨 | 거부 | 거부 |
 
 `hold`·`abandon` 이 `[unpushed]` 를 막는 이유는 병합 여부가 아니라 백업이다 — push 하지 않은 채 worktree 를 지우면 그 브랜치는 이 머신의 `.bares/` 안에만 남아서, 다른 머신에서 워크스페이스 repo 를 clone 하면 코드가 통째로 사라진 것처럼 보인다. `[dirty]` 도 마찬가지로 "WIP 커밋 후 push" 를 안내만 한다 — 스킬이 대신 커밋하지 않는다 (사용자가 지시하지 않은 커밋은 하지 않는다는 8절 원칙).

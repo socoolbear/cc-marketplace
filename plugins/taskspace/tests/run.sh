@@ -1461,6 +1461,83 @@ testHandoffCommands() {
   check "list: .bares/ · tasks/ 는 그대로 만듦" "있음" "$([[ -d "${HO}/fresh/.bares" && -d "${HO}/fresh/tasks" ]] && echo 있음 || echo 없음)"
 }
 
+# done 기본 브랜치 정리 — 기본으로 로컬과 병합된 원격 브랜치를 지우고, 병합 확인이 안 된 브랜치는 로컬·원격 모두 남긴다
+testDoneBranch() {
+  local base="${SANDBOX}/done-branch"
+  local remotes="${base}/remotes" ws="${base}/ws" clone="${base}/merge"
+  local wt out rc
+
+  mkdir -p "${remotes}"
+  hoRemote "${remotes}/code.git"
+  git init -q "${ws}"
+  runTs "${ws}" init >/dev/null 2>&1
+  git -C "${ws}" add -A && git -C "${ws}" commit -qm init
+  runTs "${ws}" add "file://${remotes}/code.git" >/dev/null 2>&1
+  git clone -q "file://${remotes}/code.git" "${clone}"
+
+  # mergeToMain <branch> — 원격 feature 브랜치를 원격 main 에 병합
+  mergeToMain() {
+    git -C "${clone}" fetch -q origin
+    git -C "${clone}" checkout -q main
+    git -C "${clone}" reset -q --hard origin/main
+    git -C "${clone}" merge -q --no-ff -m "merge $1" "origin/$1"
+    git -C "${clone}" push -q origin main
+  }
+
+  # 기본 — 병합된 원격 브랜치는 로컬 · 원격 모두 삭제
+  runTs "${ws}" new T-1 code=feature/t1 >/dev/null 2>&1
+  wt="${ws}/tasks/T-1/code"
+  echo "t1" >"${wt}/work.txt"
+  git -C "${wt}" add -A && git -C "${wt}" commit -qm "t1"
+  git -C "${wt}" push -q origin feature/t1
+  mergeToMain feature/t1
+  out="$(runTs "${ws}" done T-1 2>&1)"
+  rc=$?
+  check "done 기본 병합: 종료코드 0" "0" "${rc}"
+  check "done 기본 병합: 로컬 브랜치 삭제" "" "$(git -C "${ws}/.bares/code.git" branch --list feature/t1)"
+  check "done 기본 병합: 원격 브랜치 삭제" "" "$(git -C "${remotes}/code.git" branch --list feature/t1)"
+  checkContains "done 기본 병합: 원격 삭제 안내" "원격 브랜치 삭제: origin/feature/t1" "${out}"
+
+  # 기본 — 병합 안 된 원격 브랜치는 로컬 · 원격 모두 유지하고 안내
+  runTs "${ws}" new T-2 code=feature/t2 >/dev/null 2>&1
+  wt="${ws}/tasks/T-2/code"
+  echo "t2" >"${wt}/work.txt"
+  git -C "${wt}" add -A && git -C "${wt}" commit -qm "t2"
+  git -C "${wt}" push -q origin feature/t2
+  out="$(runTs "${ws}" done T-2 2>&1)"
+  rc=$?
+  check "done 기본 병합 안 됨: 종료코드 0" "0" "${rc}"
+  check "done 기본 병합 안 됨: 로컬 브랜치 유지" "있음" "$([[ -n "$(git -C "${ws}/.bares/code.git" branch --list feature/t2)" ]] && echo 있음 || echo 없음)"
+  check "done 기본 병합 안 됨: 원격 브랜치 유지" "있음" "$([[ -n "$(git -C "${remotes}/code.git" branch --list feature/t2)" ]] && echo 있음 || echo 없음)"
+  checkContains "done 기본 병합 안 됨: 안내" "병합 확인 안 됨" "${out}"
+
+  # --keep-branch — 브랜치를 남긴다
+  runTs "${ws}" new T-3 code=feature/t3 >/dev/null 2>&1
+  wt="${ws}/tasks/T-3/code"
+  echo "t3" >"${wt}/work.txt"
+  git -C "${wt}" add -A && git -C "${wt}" commit -qm "t3"
+  git -C "${wt}" push -q origin feature/t3
+  mergeToMain feature/t3
+  out="$(runTs "${ws}" done T-3 --keep-branch 2>&1)"
+  rc=$?
+  check "done --keep-branch: 종료코드 0" "0" "${rc}"
+  check "done --keep-branch: 로컬 브랜치 유지" "있음" "$([[ -n "$(git -C "${ws}/.bares/code.git" branch --list feature/t3)" ]] && echo 있음 || echo 없음)"
+  check "done --keep-branch: 원격 브랜치 유지" "있음" "$([[ -n "$(git -C "${remotes}/code.git" branch --list feature/t3)" ]] && echo 있음 || echo 없음)"
+  checkLacks "done --keep-branch: 삭제 안내 없음" "브랜치 삭제" "${out}"
+
+  # abandon --delete-branch — 로컬만 지우고 원격은 유지 (기존 동작)
+  runTs "${ws}" new T-4 code=feature/t4 >/dev/null 2>&1
+  wt="${ws}/tasks/T-4/code"
+  echo "t4" >"${wt}/work.txt"
+  git -C "${wt}" add -A && git -C "${wt}" commit -qm "t4"
+  git -C "${wt}" push -q origin feature/t4
+  out="$(runTs "${ws}" abandon T-4 --delete-branch 2>&1)"
+  rc=$?
+  check "abandon --delete-branch: 종료코드 0" "0" "${rc}"
+  check "abandon --delete-branch: 로컬 브랜치 삭제" "" "$(git -C "${ws}/.bares/code.git" branch --list feature/t4)"
+  check "abandon --delete-branch: 원격 브랜치 유지" "있음" "$([[ -n "$(git -C "${remotes}/code.git" branch --list feature/t4)" ]] && echo 있음 || echo 없음)"
+}
+
 setUp
 testNoDeclaration
 testPlugins
@@ -1636,6 +1713,7 @@ testStatuslineLink
 testIntakeModel
 testIntakeCloseWindow
 hoGitConfig
+testDoneBranch
 testHandoffRoundTrip
 testHandoffSameMachine
 testHandoffPushFail
