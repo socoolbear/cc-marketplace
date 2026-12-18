@@ -28,7 +28,7 @@ description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두
 │   └── <TASK-ID>/                # 진행 중
 │       ├── progress.md          # 추적 — 지금 판 (고쳐 씀). 7-1절
 │       ├── notes.md             # 추적 — 머리말 (스크립트가 읽음) · 시간순 기록 (끝에 덧붙임). 영구 보존 (archive 이동 후에도 남음)
-│       ├── _docs/               # 태스크 문서 자리 (새 태스크) — 바로 아래 md 만 추적: <주제>.md · progress-<접미사>.md · child-brief-<접미사>.md · decisions.md. 7-1절
+│       ├── _docs/               # 태스크 문서 자리 (새 태스크) — 바로 아래 md 만 추적: <주제>.md · adr-<NNNN>-<슬러그>.md · progress-<접미사>.md · child-brief-<접미사>.md · decisions.md. 7-1절
 │       ├── <주제>.md · progress-<접미사>.md  # 추적 — 옛 태스크 (문서 자리가 태스크 폴더 바로 아래) 만
 │       ├── CLAUDE.md            # 추적 — 선택. repo 가 둘 이상일 때 규칙 문서 경로 표
 │       ├── .statusline-link     # 추적 — 선택. 원문 주소 한 줄 (status line 링크). 7-1절
@@ -258,7 +258,7 @@ taskspace.sh repos   # .bares/*.git 목록: 이름 · 기본 브랜치 · 열린
 
 ## 7-1. 태스크 문서
 
-태스크 기록은 `progress.md` (지금 판 — 고쳐 쓴다) 와 `notes.md` (시간순 기록 — 끝에 덧붙인다) 로 나눈다. 어디에 무엇을 쓰는지는 지도 `tasks/CLAUDE.md` 와 두 틀 ([`references/progress-template.md`](references/progress-template.md) · [`references/notes-template.md`](references/notes-template.md)) 의 주석이 전부다. 그 밖의 태스크 문서 (주제 문서 · 하위 세션 진행 파일 · 브리프 · 계획 · 끝난 흐름의 결정 `decisions.md`) 는 **문서 자리** 에 둔다 — progress 「문서」 의 `문서 자리:` 줄이 정하고, 새 태스크는 `_docs/` (바로 아래 md 만 추적), 태스크 폴더 바로 아래에 이미 주제 문서 · 진행 파일이 있는 옛 태스크는 그 자리를 끝까지 쓴다. 문서 자리 · 정리 (끝난 결정 묶음을 `decisions.md` 로 옮기기 포함) · 옛 태스크에서 `progress.md` 처음 만들기 · 주제 문서 고르기는 [`references/task-docs.md`](references/task-docs.md).
+태스크 기록은 `progress.md` (지금 판 — 고쳐 쓴다) 와 `notes.md` (시간순 기록 — 끝에 덧붙인다) 로 나눈다. 어디에 무엇을 쓰는지는 지도 `tasks/CLAUDE.md` 와 두 틀 ([`references/progress-template.md`](references/progress-template.md) · [`references/notes-template.md`](references/notes-template.md)) 의 주석이 전부다. 그 밖의 태스크 문서 (주제 문서 · 큰 결정의 ADR (`adr-<NNNN>-<슬러그>.md`) · 하위 세션 진행 파일 · 브리프 · 계획 · 끝난 흐름의 결정 `decisions.md`) 는 **문서 자리** 에 둔다 — progress 「문서」 의 `문서 자리:` 줄이 정하고, 새 태스크는 `_docs/` (바로 아래 md 만 추적), 태스크 폴더 바로 아래에 이미 주제 문서 · 진행 파일이 있는 옛 태스크는 그 자리를 끝까지 쓴다. 문서 자리 · 정리 (끝난 결정 묶음을 `decisions.md` 로 옮기기 포함) · 옛 태스크에서 `progress.md` 처음 만들기 · 주제 문서 고르기 · 큰 결정의 ADR (만드는 때 · 이름 · 상태 · progress 연결) 은 [`references/task-docs.md`](references/task-docs.md).
 
 ```bash
 taskspace.sh docs <TASK-ID>   # 바로 아래와 _docs/ 의 md 마다 크기 · 줄 수 · 가장 긴 줄 (같은 이름이 두 자리에 다 있거나, `문서 자리:` 줄과 다른 자리에 문서가 있거나, 줄 없이 두 자리를 다 쓰면 알림). progress.md 는 상한 (30KB · 한 줄 500자) 초과 여부와 절별 크기. 읽기 전용
