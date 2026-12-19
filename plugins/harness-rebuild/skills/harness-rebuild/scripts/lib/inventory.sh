@@ -329,13 +329,24 @@ scanLiveSkillLayersTsv() {
 }
 
 writeSkillLayersMeta() {
-    local out=$1 temp_file
+    local out=$1 temp_file enriched layer name source path hash orphan description_json
 
     temp_file=$(makeTempFile)
+    enriched=$(makeTempFile)
     scanLiveSkillLayersTsv "${temp_file}"
+    : >"${enriched}"
+    while IFS=$'\t' read -r layer name source path hash orphan; do
+        [[ -n "${layer}" ]] || continue
+        description_json="null"
+        if [[ "${layer}" != "orphan_cache" && -f "${path}/SKILL.md" ]]; then
+            description_json=$(skillFileDescriptionJson "${path}/SKILL.md")
+        fi
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "${layer}" "${name}" "${source}" "${path}" "${hash}" "${orphan}" "${description_json}" >>"${enriched}"
+    done <"${temp_file}"
     mkdir -p "$(dirname "${out}")"
-    cp "${temp_file}" "${out}"
-    rm -f "${temp_file}"
+    cp "${enriched}" "${out}"
+    rm -f "${temp_file}" "${enriched}"
 }
 
 collectSkillsTsv() {

@@ -30,7 +30,10 @@
   "drop_mcp": ["mcp-server-name"],
   "drop_skills": ["skill-name"],
   "post_apply": "command to run after apply",
-  "checks": ["command one", "command two"]
+  "checks": ["command one", "command two"],
+  "usage_scan": false,
+  "usage_days": 30,
+  "usage_max_files": 200
 }
 ```
 
@@ -47,8 +50,21 @@
 | `drop_skills` | 없음 | 사용자 스킬 제거 후보로 정할 이름 · 경로 배열 (`keep` 이 우선) |
 | `post_apply` | 없음 | apply 반영 뒤 실행할 선택 명령 |
 | `checks` | 없음 (`[]`) | apply 뒤 실행할 점검 명령 배열 |
+| `usage_scan` | `false` | `true` 면 analyze · apply 분석에서 최근 세션 기록의 스킬 호출 횟수를 세어 안 씀 후보를 보고한다 (`--usage` 와 같다). apply 기본값은 스캔하지 않는다 |
+| `usage_days` | `30` | 사용 기록을 볼 기간(일). `0` 이면 기간 제한 없음. 수정 시각 기준 |
+| `usage_max_files` | `200` | 읽을 세션 기록 파일 상한(최근 수정 파일부터). 1 이상 정수 |
 
 모든 경로 값은 `~` 를 홈으로 펼친다. 공개 저장소에는 장비 경로를 쓰지 않는다 — 장비별 경로는 이 파일에 둔다.
+
+## 선택 명령줄 선택지 (`analyze` · `apply`)
+
+| 선택지 | 기본값 | 설명 |
+|---|---|---|
+| `--usage` | 꺼짐 | `${CLAUDE_DIR}/projects/**/*.jsonl` 세션 기록에서 `Skill` 도구 호출을 세어 한 번도 쓰이지 않은 플러그인 · 스킬을 “안 씀 후보”로 보고한다. 집계(스킬 이름 · 호출 횟수 · 파일 수)만 저장 · 출력하고 대화 내용 · 세션 경로는 쓰지 않는다. 기록이 없으면 “사용 기록 없음”으로 구분하고 안 씀으로 단정하지 않는다. 보고 · 제안만 하며 자동 삭제하지 않는다 |
+| `--usage-days N` | 설정 값 또는 `30` | 기간(N일, `0`=제한 없음) |
+| `--usage-max-files N` | 설정 값 또는 `200` | 파일 상한(1 이상) |
+
+`--usage-days` · `--usage-max-files` 는 상한 · 기간만 바꾸며 스캔을 켜지 않는다 — `--usage` 또는 `usage_scan: true` 가 필요하다. `backup` · `rollback` 은 이 선택지들을 받지 않는다.
 
 ## 원하는 상태 입력
 
@@ -74,6 +90,7 @@ _meta/manifest.json          host · timestamp · settingsLink · settingsExists
 _meta/settings.json.link     settings.json 이 심링크일 때 가리키는 대상
 _meta/settings.json.content  settings.json 내용 (분석용)
 _meta/skill-layers.tsv       백업 시점 플러그인 제공 · 캐시 · 마켓플레이스 사본 스킬 목록
+                             (7번째 열: SKILL.md description JSON 문자열 또는 null — 이전 archive 는 6열)
 .claude/settings.json
 .claude/settings.local.json
 .claude.json

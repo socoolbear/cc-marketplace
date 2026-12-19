@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# harness-rebuild 시험 — 격리 HOME · 가짜 claude/make/git · fake tar 로 시나리오 1~8 을 돌린다.
+# harness-rebuild 시험 — 격리 HOME · 가짜 claude/make/git · fake tar 로 시나리오 1~10 을 돌린다.
 # 실제 장비 HOME 은 건드리지 않는다.
 #
 # 사용: bash tests/run.sh
@@ -92,6 +92,19 @@ writeSkill() {
 
     mkdir -p "${dir}"
     printf '# %s\n\n%s\n' "$(basename "${dir}")" "${content}" >"${dir}/SKILL.md"
+}
+
+writeSkillFrontmatter() {
+    local dir=$1 description_value=$2
+
+    mkdir -p "${dir}"
+    {
+        printf -- '---\n'
+        printf 'name: %s\n' "$(basename "${dir}")"
+        printf 'description: %s\n' "${description_value}"
+        printf -- '---\n\n'
+        printf '# %s\n\nbody\n' "$(basename "${dir}")"
+    } >"${dir}/SKILL.md"
 }
 
 makeWorldDirs() {
@@ -994,6 +1007,241 @@ testFailures() {
 }
 
 #--------------------------------------------------------------------------
+# 9. 스킬 description 로드 비용 · 트리거 점검 · 플러그인 단위 제안
+#--------------------------------------------------------------------------
+setupSkillCostWorld() {
+    freshHome
+    writeFile "${HOME_DIR}/.dotfiles/claude/settings.json" '{
+      "enabledPlugins": {
+        "alpha@test-marketplace": true,
+        "beta@test-marketplace": true,
+        "unused-plugin@test-marketplace": true
+      },
+      "extraKnownMarketplaces": {"test-marketplace": {"source": {"source": "github", "repo": "owner/test-marketplace"}}}
+    }'
+    writeFile "${HOME_DIR}/.config/claude/harness-rebuild.json" "{
+      \"workspace_dirs\": [\"${HOME_DIR}/workspaces\"],
+      \"sync_command\": \"make -C {dotfiles_dir} sync\"
+    }"
+
+    local alpha_path="${HOME_DIR}/.claude/plugins/cache/test-marketplace/alpha/1.0.0"
+    local beta_path="${HOME_DIR}/.claude/plugins/cache/test-marketplace/beta/1.0.0"
+    local unused_path="${HOME_DIR}/.claude/plugins/cache/test-marketplace/unused-plugin/1.0.0"
+    local duplicate_desc='Use when the user runs the shared demo workflow across plugins and projects with consistent steps and expected results for repeatable checks.'
+
+    writeSkillFrontmatter "${alpha_path}/skills/alpha-skill" '"Use when the user asks for alpha tasks."'
+    writeSkillFrontmatter "${alpha_path}/skills/short-skill" '"Compact helper for demo."'
+    writeSkillFrontmatter "${alpha_path}/skills/dup-skill" "\"${duplicate_desc}\""
+    writeSkill "${alpha_path}/skills/no-desc-skill" "missing description"
+    writeSkillFrontmatter "${beta_path}/skills/beta-skill" "\"${duplicate_desc}\""
+    writeSkillFrontmatter "${unused_path}/skills/unused-skill" '"Use when the user asks for unused plugin tasks."'
+    writeSkillFrontmatter "${HOME_DIR}/.claude/skills/user-skill" '"Use when testing user skill description cost."'
+    writeSkillFrontmatter "${HOME_DIR}/workspaces/app/.claude/skills/ws-skill" '"Use when working with workspace skill descriptions."'
+
+    writeFile "${HOME_DIR}/.claude/plugins/installed_plugins.json" "{
+      \"version\": 2,
+      \"plugins\": {
+        \"alpha@test-marketplace\": [{\"scope\": \"user\", \"version\": \"1.0.0\", \"installPath\": \"${alpha_path}\"}],
+        \"beta@test-marketplace\": [{\"scope\": \"user\", \"version\": \"1.0.0\", \"installPath\": \"${beta_path}\"}],
+        \"unused-plugin@test-marketplace\": [{\"scope\": \"user\", \"version\": \"1.0.0\", \"installPath\": \"${unused_path}\"}]
+      }
+    }"
+    writeFile "${HOME_DIR}/.claude/plugins/known_marketplaces.json" '{"test-marketplace":{"source":{"source":"github","repo":"owner/test-marketplace"}}}'
+    writeFile "${HOME_DIR}/.claude.json" '{"mcpServers":{}}'
+}
+
+testSkillCost() {
+    setupSkillCostWorld
+
+    local alpha_desc='Use when the user asks for alpha tasks.'
+    local user_desc='Use when testing user skill description cost.'
+    local ws_desc='Use when working with workspace skill descriptions.'
+    local alpha_bytes user_bytes ws_bytes alpha_tokens user_tokens ws_tokens
+
+    alpha_bytes=$(printf '%s' "${alpha_desc}" | wc -c | tr -d ' ')
+    user_bytes=$(printf '%s' "${user_desc}" | wc -c | tr -d ' ')
+    ws_bytes=$(printf '%s' "${ws_desc}" | wc -c | tr -d ' ')
+    alpha_tokens=$(( (alpha_bytes + 3) / 4 ))
+    user_tokens=$(( (user_bytes + 3) / 4 ))
+    ws_tokens=$(( (ws_bytes + 3) / 4 ))
+
+    OUT=$(runHR analyze 2>&1)
+    RC=$?
+    checkEq "skill cost: 종료 코드 0" "0" "${RC}"
+    local plan="${HOME_DIR}/.local/state/harness-rebuild/plan.json"
+    local report="${HOME_DIR}/.local/state/harness-rebuild/report.md"
+
+    checkEq "skill cost: 켜진 플러그인 3개" "3" "$(jq '.skillCost.enabledPlugins | length' "${plan}")"
+    checkEq "skill cost: alpha 스킬 수" "4" "$(jq '.skillCost.enabledPlugins[] | select(.id=="alpha@test-marketplace") | .skillCount' "${plan}")"
+    checkEq "skill cost: alpha 항목 스킬 수" "4" "$(jq '.skillCost.enabledPlugins[] | select(.id=="alpha@test-marketplace") | .skills | length' "${plan}")"
+    checkEq "skill cost: 스킬 description 바이트" "${alpha_bytes}" "$(jq '.skillCost.enabledPlugins[] | select(.id=="alpha@test-marketplace") | .skills[] | select(.name=="alpha-skill") | .descriptionBytes' "${plan}")"
+    checkEq "skill cost: 스킬 대략 토큰 (bytes/4 올림)" "${alpha_tokens}" "$(jq '.skillCost.enabledPlugins[] | select(.id=="alpha@test-marketplace") | .skills[] | select(.name=="alpha-skill") | .estimatedTokens' "${plan}")"
+    checkEq "skill cost: alpha 플러그인 합계 바이트" "$((alpha_bytes + $(printf '%s' 'Compact helper for demo.' | wc -c | tr -d ' ') + $(printf '%s' 'Use when the user runs the shared demo workflow across plugins and projects with consistent steps and expected results for repeatable checks.' | wc -c | tr -d ' ')))" "$(jq '.skillCost.enabledPlugins[] | select(.id=="alpha@test-marketplace") | .descriptionBytes' "${plan}")"
+    checkEq "skill cost: 사용자 스킬 바이트/토큰" "${user_bytes}/${user_tokens}" "$(jq -r '.skillCost.totals.user | "\(.descriptionBytes)/\(.estimatedTokens)"' "${plan}")"
+    checkEq "skill cost: workspace 스킬 바이트/토큰" "${ws_bytes}/${ws_tokens}" "$(jq -r '.skillCost.totals.workspace | "\(.descriptionBytes)/\(.estimatedTokens)"' "${plan}")"
+    checkEq "skill cost: 전체 합계 = 스킬별 합" "$(jq '[.skillCost.enabledPlugins[].skills[].descriptionBytes, .skillCost.userSkills[].descriptionBytes, .skillCost.workspaceSkills[].descriptionBytes] | add' "${plan}")" "$(jq '.skillCost.totals.all.descriptionBytes' "${plan}")"
+    checkEq "skill cost: 전체 토큰 합계 = 스킬별 토큰 합" "$(jq '[.skillCost.enabledPlugins[].skills[].estimatedTokens, .skillCost.userSkills[].estimatedTokens, .skillCost.workspaceSkills[].estimatedTokens] | add' "${plan}")" "$(jq '.skillCost.totals.all.estimatedTokens' "${plan}")"
+    checkEq "skill cost: 전체 스킬 수 (플러그인 6 + 사용자 1 + workspace 1)" "8" "$(jq '.skillCost.totals.all.skillCount' "${plan}")"
+
+    local findings
+    findings=$(jq -r '.skillCost.descriptionFindings[] | .kind + ":" + .name' "${plan}")
+    checkContains "skill cost: description 없음 finding" "missing-description:no-desc-skill" "${findings}"
+    checkContains "skill cost: 짧고 트리거 없음 finding" "short-no-trigger:short-skill" "${findings}"
+    checkContains "skill cost: description 중복 finding (alpha)" "duplicate-description:dup-skill" "${findings}"
+    checkContains "skill cost: description 중복 finding (beta)" "duplicate-description:beta-skill" "${findings}"
+    checkNotContains "skill cost: 트리거 있는 description 은 short 아님" "short-no-trigger:alpha-skill" "${findings}"
+
+    checkContains "skill cost: report 비용 절" "## 스킬 description 로드 비용" "$(cat "${report}")"
+    checkContains "skill cost: report 플러그인별 표" "| \`alpha@test-marketplace\` | keep | 4 |" "$(cat "${report}")"
+    checkContains "skill cost: report 스킬별 바이트" "| plugin | \`alpha@test-marketplace\` | alpha-skill | ${alpha_bytes} | ${alpha_tokens} | 있음 |" "$(cat "${report}")"
+    checkContains "skill cost: report 사용자 스킬 합계" "사용자 스킬 1개 (${user_bytes}바이트" "$(cat "${report}")"
+    checkContains "skill cost: report 트리거 절" "### description 트리거 점검" "$(cat "${report}")"
+    checkContains "skill cost: report description 출처 안내" "스킬 description 은 플러그인 소스(cc-marketplace)나 해당 스킬 문서에서 고친다." "$(cat "${report}")"
+    checkContains "skill cost: report 플러그인 단위 제안 절" "## 플러그인 단위 제안" "$(cat "${report}")"
+    checkContains "skill cost: report 사용 기록 미점검 표시" "사용 기록 점검: 미실행" "$(cat "${report}")"
+    checkContains "skill cost: report 플러그인 제안 유지" "| \`alpha@test-marketplace\` | 유지 | 4 |" "$(cat "${report}")"
+
+    checkEq "skill cost: 플러그인 제안 수" "3" "$(jq '.skillCost.pluginSuggestions | length' "${plan}")"
+    checkContains "skill cost: 플러그인 제안 요약" "스킬 4개 · description" "$(jq -r '.skillCost.pluginSuggestions[] | select(.id=="alpha@test-marketplace") | .summary' "${plan}")"
+    checkNotContains "skill cost: 플러그인 스킬은 사용자 제거 후보 아님" "alpha-skill" "$(jq -r '.skills.remove_user_skills[].name' "${plan}")"
+    checkEq "skill cost: 기존 plan 버전 유지" "1" "$(jq '.version' "${plan}")"
+    checkEq "skill cost: 기존 skills.entries 유지" "yes" "$([[ "$(jq '.skills.entries | length' "${plan}")" -gt 0 ]] && echo yes || echo no)"
+
+    # archive 분석에서도 백업 메타의 description 크기를 쓴다
+    OUT=$(runHR backup 2>&1)
+    RC=$?
+    checkEq "skill cost archive: 백업 성공" "0" "${RC}"
+    local archive
+    archive=$(latestArchive)
+    rm -rf "${HOME_DIR}/.claude/plugins"
+    OUT=$(runHR analyze --archive "${archive}" 2>&1)
+    RC=$?
+    checkEq "skill cost archive: 종료 코드 0" "0" "${RC}"
+    checkEq "skill cost archive: alpha description 바이트 유지" "${alpha_bytes}" "$(jq '.skillCost.enabledPlugins[] | select(.id=="alpha@test-marketplace") | .skills[] | select(.name=="alpha-skill") | .descriptionBytes' "${plan}")"
+    checkEq "skill cost archive: alpha description 대략 토큰 유지" "${alpha_tokens}" "$(jq '.skillCost.enabledPlugins[] | select(.id=="alpha@test-marketplace") | .skills[] | select(.name=="alpha-skill") | .estimatedTokens' "${plan}")"
+}
+
+#--------------------------------------------------------------------------
+# 10. 선택 사용 기록 점검 --usage
+#--------------------------------------------------------------------------
+testSkillUsage() {
+    setupSkillCostWorld
+    mkdir -p "${HOME_DIR}/.claude/projects/demo-project"
+    cat >"${HOME_DIR}/.claude/projects/demo-project/session-001.jsonl" <<'EOF'
+{"type":"user","message":{"role":"user","content":"SECRET_CONVERSATION_TEXT"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Skill","input":{"skill":"alpha:alpha-skill"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Skill","input":{"skill":"alpha:alpha-skill"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t3","name":"Skill","input":{"skill":"beta:beta-skill"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t4","name":"Skill","input":{"skill":"ws-skill"}}]}}
+not valid json line
+EOF
+    cat >"${HOME_DIR}/.claude/projects/demo-project/session-002.jsonl" <<'EOF'
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t5","name":"Skill","input":{"skill":"alpha:alpha-skill"}}]}}
+EOF
+
+    OUT=$(runHR analyze --usage 2>&1)
+    RC=$?
+    checkEq "usage: 종료 코드 0" "0" "${RC}"
+    local plan="${HOME_DIR}/.local/state/harness-rebuild/plan.json"
+    local report="${HOME_DIR}/.local/state/harness-rebuild/report.md"
+
+    checkEq "usage: 상태 ok" "ok" "$(jq -r '.skillUsage.status' "${plan}")"
+    checkEq "usage: 스캔 파일 수" "2" "$(jq '.skillUsage.scannedFiles' "${plan}")"
+    checkEq "usage: 호출 합계" "5" "$(jq '.skillUsage.invocationTotal' "${plan}")"
+    checkEq "usage: 스킬별 호출 집계" "alpha:alpha-skill=3,beta:beta-skill=1,ws-skill=1" "$(jq -r '.skillUsage.invocations | map(.skill + "=" + (.calls | tostring)) | join(",")' "${plan}")"
+    checkContains "usage: 안 씀 후보 플러그인" "unused-plugin@test-marketplace" "$(jq -r '.skillUsage.unusedPlugins[].id' "${plan}")"
+    checkNotContains "usage: 사용한 플러그인은 후보 아님 (alpha)" "alpha@test-marketplace" "$(jq -r '.skillUsage.unusedPlugins[].id' "${plan}")"
+    checkNotContains "usage: 사용한 플러그인은 후보 아님 (beta)" "beta@test-marketplace" "$(jq -r '.skillUsage.unusedPlugins[].id' "${plan}")"
+    checkContains "usage: 안 씀 후보 스킬" "unused-skill" "$(jq -r '.skillUsage.unusedSkills[].name' "${plan}")"
+    checkNotContains "usage: 호출된 스킬은 후보 아님 (alpha-skill)" "alpha-skill" "$(jq -r '.skillUsage.unusedSkills[].name' "${plan}")"
+    checkNotContains "usage: 호출된 스킬은 후보 아님 (beta-skill)" "beta-skill" "$(jq -r '.skillUsage.unusedSkills[].name' "${plan}")"
+    checkNotContains "usage: 맨이름 호출 workspace 스킬은 후보 아님" "ws-skill" "$(jq -r '.skillUsage.unusedSkills[].name' "${plan}")"
+
+    checkEq "usage: 안 쓴 플러그인 제안" "review-remove/제거 검토" "$(jq -r '.skillCost.pluginSuggestions[] | select(.id=="unused-plugin@test-marketplace") | .recommendation + "/" + .label' "${plan}")"
+    checkEq "usage: 사용한 플러그인 제안" "keep/유지" "$(jq -r '.skillCost.pluginSuggestions[] | select(.id=="alpha@test-marketplace") | .recommendation + "/" + .label' "${plan}")"
+    checkContains "usage: 플러그인 제안 요약에 호출·안 씀" "호출 3회 · 안 씀 후보 3/4" "$(jq -r '.skillCost.pluginSuggestions[] | select(.id=="alpha@test-marketplace") | .summary' "${plan}")"
+
+    local report_text plan_text
+    report_text=$(cat "${report}")
+    plan_text=$(cat "${plan}")
+    checkContains "usage: report 안 쓰는 후보 절" "## 안 쓰는 후보 (사용 기록 점검)" "${report_text}"
+    checkContains "usage: report 안 씀 후보 플러그인" "unused-plugin@test-marketplace" "${report_text}"
+    checkContains "usage: report 호출 표" "| alpha:alpha-skill | 3 |" "${report_text}"
+    checkContains "usage: 요약에 사용 기록" "스킬 사용 기록: 파일 2개 · 호출 5회" "${OUT}"
+    checkNotContains "usage: 대화 내용 미출력 (출력)" "SECRET_CONVERSATION_TEXT" "${OUT}"
+    checkNotContains "usage: 대화 내용 미출력 (plan)" "SECRET_CONVERSATION_TEXT" "${plan_text}"
+    checkNotContains "usage: 대화 내용 미출력 (report)" "SECRET_CONVERSATION_TEXT" "${report_text}"
+    checkNotContains "usage: 세션 경로 미출력 (plan)" "session-001" "${plan_text}"
+    checkNotContains "usage: 세션 경로 미출력 (report)" "demo-project" "${report_text}"
+
+    # 보고 · 제안만 하고 자동 삭제하지 않는다
+    [[ -f "${HOME_DIR}/.claude/plugins/cache/test-marketplace/alpha/1.0.0/skills/alpha-skill/SKILL.md" && -f "${HOME_DIR}/.claude/plugins/cache/test-marketplace/unused-plugin/1.0.0/skills/unused-skill/SKILL.md" ]]
+    check "usage: analyze 는 스킬 파일을 지우지 않음" "$?"
+    checkEq "usage: 안 쓴 플러그인도 원하는 목록이면 keep" "keep" "$(jq -r '.plugins.all[] | select(.id=="unused-plugin@test-marketplace") | .action' "${plan}")"
+    checkEq "usage: 안 쓴 플러그인도 제거 목록에 안 들어감" "no" "$([[ "$(jq -r '.plugins.remove[].id' "${plan}")" == *"unused-plugin@test-marketplace"* ]] && echo yes || echo no)"
+
+    # apply 기본은 usage 스캔 안 함, --dry-run --usage 는 계획만 보고 무변경
+    OUT=$(runHR apply --dry-run --yes 2>&1)
+    RC=$?
+    checkEq "usage: apply dry-run 기본 종료 코드 0" "0" "${RC}"
+    checkContains "usage: apply 기본은 사용 기록 미점검" "스킬 사용 기록: 미점검" "${OUT}"
+    local before_dry
+    before_dry=$(hashHomeAll)
+    OUT=$(runHR apply --dry-run --yes --usage 2>&1)
+    RC=$?
+    checkEq "usage: apply dry-run --usage 종료 코드 0" "0" "${RC}"
+    checkEq "usage: apply dry-run HOME 무변경" "${before_dry}" "$(hashHomeAll)"
+    checkContains "usage: apply dry-run --usage 요약에 안 씀 후보" "안 씀 후보 플러그인 1개" "${OUT}"
+    [[ -f "${HOME_DIR}/.claude/plugins/cache/test-marketplace/unused-plugin/1.0.0/skills/unused-skill/SKILL.md" ]]
+    check "usage: apply dry-run 은 스킬 파일을 지우지 않음" "$?"
+
+    # 파일 상한 · 기간 옵션
+    touch -t 202001010000 "${HOME_DIR}/.claude/projects/demo-project/session-002.jsonl"
+    OUT=$(runHR analyze --usage --usage-days 30 2>&1)
+    RC=$?
+    checkEq "usage: 기간 옵션 종료 코드 0" "0" "${RC}"
+    checkEq "usage: 기간 옵션으로 오래된 파일 제외" "1" "$(jq '.skillUsage.scannedFiles' "${plan}")"
+    checkEq "usage: 기간 옵션 전체 파일 수" "1" "$(jq '.skillUsage.totalFiles' "${plan}")"
+    OUT=$(runHR analyze --usage --usage-days 0 --usage-max-files 1 2>&1)
+    RC=$?
+    checkEq "usage: 파일 상한 옵션 종료 코드 0" "0" "${RC}"
+    checkEq "usage: 파일 상한으로 1개만 스캔" "1" "$(jq '.skillUsage.scannedFiles' "${plan}")"
+    checkEq "usage: 파일 상한 도달 표시" "true" "$(jq '.skillUsage.capped' "${plan}")"
+    checkEq "usage: 상한 때 전체 파일 수 유지" "2" "$(jq '.skillUsage.totalFiles' "${plan}")"
+
+    # 설정 usage_scan 으로 켜기
+    jq '. + {usage_scan: true, usage_days: 0, usage_max_files: 10}' "${HOME_DIR}/.config/claude/harness-rebuild.json" >"${SANDBOX}/cfg.tmp"
+    mv "${SANDBOX}/cfg.tmp" "${HOME_DIR}/.config/claude/harness-rebuild.json"
+    OUT=$(runHR apply --dry-run --yes 2>&1)
+    RC=$?
+    checkEq "usage: 설정 usage_scan apply dry-run 종료 코드 0" "0" "${RC}"
+    checkContains "usage: 설정 usage_scan 이면 apply 분석에서도 스캔" "스킬 사용 기록: 파일 2개" "${OUT}"
+
+    # 기록이 없으면 모든 걸 안 씀으로 단정하지 않는다
+    setupSkillCostWorld
+    OUT=$(runHR analyze --usage 2>&1)
+    RC=$?
+    checkEq "usage: 기록 없음 종료 코드 0" "0" "${RC}"
+    checkEq "usage: 기록 없음 상태" "no-records" "$(jq -r '.skillUsage.status' "${plan}")"
+    checkEq "usage: 기록 없음 안 씀 플러그인 후보 없음" "0" "$(jq '.skillUsage.unusedPlugins | length' "${plan}")"
+    checkEq "usage: 기록 없음 안 씀 스킬 후보 없음" "0" "$(jq '.skillUsage.unusedSkills | length' "${plan}")"
+    checkContains "usage: 기록 없음 안내 (출력)" "스킬 사용 기록: 사용 기록 없음" "${OUT}"
+    checkContains "usage: 기록 없음 안내 (report)" "사용 기록 없음 — 세션 기록이 없어 어떤 플러그인 · 스킬도 안 씀으로 단정하지 않는다" "$(cat "${HOME_DIR}/.local/state/harness-rebuild/report.md")"
+    checkEq "usage: 기록 없음 때 제안은 유지" "유지" "$(jq -r '.skillCost.pluginSuggestions[] | select(.id=="unused-plugin@test-marketplace") | .label' "${plan}")"
+
+    # 읽을 수 없는 기록 파일은 조용히 건너뛴다
+    mkdir -p "${HOME_DIR}/.claude/projects/demo-project"
+    writeFile "${HOME_DIR}/.claude/projects/demo-project/unreadable.jsonl" '{"type":"assistant"}'
+    chmod 000 "${HOME_DIR}/.claude/projects/demo-project/unreadable.jsonl"
+    OUT=$(runHR analyze --usage 2>&1)
+    RC=$?
+    checkEq "usage: 읽기 실패 파일 건너뛰고 종료 코드 0" "0" "${RC}"
+    checkEq "usage: 읽기 실패 파일 건너뜀 수" "1" "$(jq '.skillUsage.skippedFiles' "${plan}")"
+    checkEq "usage: 읽을 수 있는 기록만 세면 기록 없음" "no-records" "$(jq -r '.skillUsage.status' "${plan}")"
+    chmod 600 "${HOME_DIR}/.claude/projects/demo-project/unreadable.jsonl"
+}
+
+#--------------------------------------------------------------------------
 # 실행
 #--------------------------------------------------------------------------
 writeFakeCommands
@@ -1008,6 +1256,8 @@ testApply
 testRollback
 testSelfCopy
 testFailures
+testSkillCost
+testSkillUsage
 
 echo ""
 echo "통과 ${passed} · 실패 ${failed}"

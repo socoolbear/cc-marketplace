@@ -377,6 +377,7 @@ cleanupRollbackContext() {
 commandRollback() {
     parseCommonOptions "$@"
     [[ -z "${JSON_OUTPUT}" ]] || die "rollback 은 --json 을 지원하지 않습니다"
+    [[ -z "${USAGE_SCAN}" && -z "${USAGE_DAYS_ARG}" && -z "${USAGE_MAX_FILES_ARG}" ]] || die "rollback 은 --usage 계열 선택지를 받지 않습니다"
     [[ -z "${ARCHIVE_ARG}" ]] || die "rollback 은 위치 인자 ARCHIVE 를 받습니다 (--archive 아님)"
     if (( ${#POSITIONAL_ARGS[@]} != 1 )); then
         die "rollback 사용법: harness-rebuild.sh rollback ARCHIVE [--config FILE] [--dry-run] [--yes]"

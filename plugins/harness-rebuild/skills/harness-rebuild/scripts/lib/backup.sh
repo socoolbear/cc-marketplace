@@ -174,7 +174,7 @@ makeBackup() {
 commandBackup() {
     parseCommonOptions "$@"
     rejectPositionals
-    [[ -z "${DRY_RUN}" && -z "${ASSUME_YES}" && -z "${JSON_OUTPUT}" && -z "${ARCHIVE_ARG}" ]] || die "backup 은 [--config FILE] 만 받습니다"
+    [[ -z "${DRY_RUN}" && -z "${ASSUME_YES}" && -z "${JSON_OUTPUT}" && -z "${ARCHIVE_ARG}" && -z "${USAGE_SCAN}" && -z "${USAGE_DAYS_ARG}" && -z "${USAGE_MAX_FILES_ARG}" ]] || die "backup 은 [--config FILE] 만 받습니다"
     requireJq
     loadConfig
     makeBackup

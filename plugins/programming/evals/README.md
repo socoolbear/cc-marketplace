@@ -36,5 +36,6 @@ claude plugin eval plugins/programming --trust-plugin --tag requirement --ablati
 
 - 모델 출력이 확률적이라 `runs: 1` 결과는 흔들릴 수 있다. description 을 고친 뒤에는 `--runs 3` 으로 다시 본다.
 - 스킬을 켠 쪽은 references 를 읽고 답이 길어져 300s 기본 시간 제한에 걸릴 수 있다 (시간 초과 run 은 0점).
+- 채점 모델이 답을 만든 모델과 같은 계열이면 (`--judge-model`) 자기 쪽 답을 높게 볼 수 있다. 가능하면 다른 계열로 고르고 어느 쪽 답인지 가린 채 채점하며, 같으면 기록에 한계를 적는다.
 - LLM 채점이 틀릴 수 있다. 실패 항목은 답변 원문 (`results/*/aggregate-result.json` 의 `evidence`) 을 읽고 확인한다 — 2026-10 측정에서 종료·drain 기준이 요건을 다 갖춘 답을 FAIL 로 판정한 사례가 있었다.
 - 빈 작업 디렉토리에서 돈다. 실제 프로젝트 코드가 있으면 발동률이 달라질 수 있다.

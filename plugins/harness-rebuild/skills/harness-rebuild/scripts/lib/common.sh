@@ -10,6 +10,12 @@ JSON_OUTPUT=""
 CONFIG_FILE_ARG=""
 ARCHIVE_ARG=""
 AN_ARCHIVE=""
+USAGE_SCAN=""
+USAGE_DAYS_ARG=""
+USAGE_MAX_FILES_ARG=""
+CFG_USAGE_SCAN="0"
+CFG_USAGE_DAYS=30
+CFG_USAGE_MAX_FILES=200
 
 WARNINGS=()
 FAILURES=()
@@ -46,15 +52,21 @@ usage() {
 harness-rebuild — 백업 · 최초 설치 상태 초기화 · 분석 · 필요한 것만 반영 · 되돌리기
 
   harness-rebuild.sh analyze [--config FILE] [--json] [--archive FILE]
+                             [--usage] [--usage-days N] [--usage-max-files N]
       현재(또는 --archive 로 준 백업) 상태를 분석해 report.md · plan.json 을 상태 폴더에 쓰고 요약을 낸다.
       아무것도 바꾸지 않는다. --json 이면 plan.json 내용을 표준출력으로 낸다.
+      --usage 는 최근 세션 기록에서 스킬 사용 횟수를 세어 안 씀 후보를 보고한다 (선택 · 기본 꺼짐).
+      --usage-days N 은 기간(N일, 0=제한 없음, 기본 30), --usage-max-files N 은 파일 상한(기본 200).
+      세션 기록은 스킬 이름 · 호출 횟수 집계만 출력하고 대화 내용 · 경로는 출력하지 않는다.
   harness-rebuild.sh backup [--config FILE]
       설정 · 설치 산출물 · 스킬 · MCP 를 archive 로 만든다 (폴더 700 · 파일 600).
   harness-rebuild.sh apply [--config FILE] [--dry-run] [--yes] [--archive FILE]
+                           [--usage] [--usage-days N] [--usage-max-files N]
       백업 → 최초 설치 상태로 초기화 → 백업 분석 → 원하는 상태 반영 → 검증 → 보고서 · 되돌리기 안내.
       --dry-run 이면 계획만 보여 주고 아무것도 바꾸지 않는다.
       --yes 가 없으면 터미널(TTY) 에서만 한 번 묻는다. TTY 가 아니면 계획만 출력하고 끝난다.
       --archive 는 이미 만든 백업을 분석 · 복원 입력으로 쓴다.
+      --usage 계열은 분석 보고에만 쓰고 기본은 꺼져 있다. 안 씀 후보는 보고 · 제안만 하며 자동 삭제하지 않는다.
   harness-rebuild.sh rollback ARCHIVE [--config FILE] [--dry-run] [--yes]
       백업 archive 에서 설정 · 스킬 · agents/commands/rules · MCP · 설치기록을 되돌리고 sync 를 부른다.
       --dry-run 이면 보여 주기만 한다. --yes 가 없으면 터미널(TTY) 에서만 한 번 묻는다.
@@ -124,6 +136,9 @@ initPaths() {
     CFG_DROP_MCP=()
     CFG_DROP_SKILLS=()
     CFG_CHECKS=()
+    CFG_USAGE_SCAN="0"
+    CFG_USAGE_DAYS=30
+    CFG_USAGE_MAX_FILES=200
 }
 
 # 설정 파일을 읽는다 — 없으면 기본값. 명시한 --config 파일이 없으면 오류.
@@ -188,6 +203,18 @@ loadConfig() {
         [[ -n "${line}" ]] && CFG_CHECKS+=("${line}")
     done < <(jq -r '.checks // [] | if type == "array" then .[] else empty end | strings' <<<"${config_json}")
 
+    if [[ "$(jq -r 'if (.usage_scan // false) == true then "1" else "0" end' <<<"${config_json}")" == "1" ]]; then
+        CFG_USAGE_SCAN="1"
+    else
+        CFG_USAGE_SCAN="0"
+    fi
+    value=$(jq -r '.usage_days // 30' <<<"${config_json}")
+    [[ "${value}" =~ ^[0-9]+$ ]] || value=30
+    CFG_USAGE_DAYS="${value}"
+    value=$(jq -r '.usage_max_files // 200' <<<"${config_json}")
+    [[ "${value}" =~ ^[1-9][0-9]*$ ]] || value=200
+    CFG_USAGE_MAX_FILES="${value}"
+
     DOTFILES_SETTINGS="${DOTFILES_DIR}/claude/settings.json"
 }
 
@@ -228,6 +255,19 @@ parseCommonOptions() {
                 [[ -n "${2:-}" ]] || die "--archive 값이 없습니다"
                 ARCHIVE_ARG=$2
                 AN_ARCHIVE=$2
+                shift
+                ;;
+            --usage)
+                USAGE_SCAN=1
+                ;;
+            --usage-days)
+                [[ -n "${2:-}" && "${2}" =~ ^[0-9]+$ ]] || die "--usage-days 는 0 이상의 정수여야 합니다"
+                USAGE_DAYS_ARG=$2
+                shift
+                ;;
+            --usage-max-files)
+                [[ -n "${2:-}" && "${2}" =~ ^[1-9][0-9]*$ ]] || die "--usage-max-files 는 1 이상의 정수여야 합니다"
+                USAGE_MAX_FILES_ARG=$2
                 shift
                 ;;
             -h | --help)

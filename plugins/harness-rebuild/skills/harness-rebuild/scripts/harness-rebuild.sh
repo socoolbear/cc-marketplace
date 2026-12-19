@@ -21,6 +21,8 @@ source "${SCRIPT_DIR}/lib/backup.sh"
 source "${SCRIPT_DIR}/lib/reset.sh"
 # shellcheck source=lib/inventory.sh
 source "${SCRIPT_DIR}/lib/inventory.sh"
+# shellcheck source=lib/skillcost.sh
+source "${SCRIPT_DIR}/lib/skillcost.sh"
 # shellcheck source=lib/analyze.sh
 source "${SCRIPT_DIR}/lib/analyze.sh"
 # shellcheck source=lib/apply.sh

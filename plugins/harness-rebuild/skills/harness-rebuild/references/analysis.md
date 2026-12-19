@@ -50,20 +50,54 @@
 
 `plugins/cache/<마켓>/<플러그인>/<버전>` 디렉터리가 설치 기록의 어떤 `installPath` 에도 속하지 않으면 `orphan_cache` 로 표시한다. 그 안의 스킬은 `orphan_cache` 상태로 남고 `plan.json` 의 `skills.orphan_cache` · 보고서에 정리 후보로 나온다 (`plugin_cache` 의 `marketplace_source` 사본과 함께).
 
-## 4. MCP (`~/.claude.json` `.mcpServers`)
+## 4. 스킬 description 로드 비용 · 트리거 점검
+
+켜진 플러그인(원하는 플러그인 목록의 `keep` · `install` · `restore`, 그리고 현재 또는 백업 설치 기록에 있는 활성 사용자 범위 플러그인)이 제공하는 스킬과 `user` · `workspace` 계층 스킬의 `SKILL.md` frontmatter `description` 을 잰다. 기존 스킬 5계층 대조(`skills.entries` · 중복 · 충돌 · 고아 캐시) 와 겹치지 않는 `skillCost` 필드에만 남긴다.
+
+- **description 바이트**: frontmatter 의 `description` 값에서 앞뒤 공백과 바깥 따옴표를 벗긴 뒤 UTF-8 바이트 수(`wc -c`). description 이 없거나 비면 `descriptionState: "missing"`, 파일을 읽을 수 없으면 `descriptionState: "unavailable"` (0 바이트로 세지 않음).
+- **대략 토큰**: `ceil(descriptionBytes / 4)` (`(bytes + 3) / 4`). 실제 토크나이저와 다를 수 있는 거친 휴리스틱일 뿐이다. 플러그인 · 범위 · 전체 합계는 스킬별 값을 더한 것이다.
+- **트리거 힌트**: description 을 소문자로 바꿔 다음 낱말이 하나라도 있으면 있다고 본다 — `use when`, `used when`, `use this`, `use for`, `when `, `when:`, `whenever`, `trigger`, `사용`, `쓴다`, `쓸 때`, `할 때`, `하면`, `경우`.
+- **트리거 누락 finding**: description 이 비었으면 `missing-description`. description 은 있으나 **120 바이트 미만이고 트리거 힌트가 없으면** `short-no-trigger`. 이 기준은 보수적인 휴리스틱이며 실제 필요 여부를 단정하지 않는다.
+- **description 중복 finding**: 소문자 · 연속 공백 하나로 · 앞뒤 공백 제거로 정규화한 description 이 서로 다른 스킬과 같으면 `duplicate-description` 을 양쪽에 표시하고 상대 스킬의 이름 · 출처만 적는다. description 원문은 `plan.json` · 보고서에 남기지 않는다.
+- 스킬 문구는 고치지 않고 보고만 한다. `plan.json` 의 `skillCost.enabledPlugins[].skills[]` · `userSkills` · `workspaceSkills` · `totals` · `descriptionFindings` 와 보고서의 「스킬 description 로드 비용」 절에 낸다.
+- 플러그인 skill 후보는 `plugin` 계층을 우선 쓰고, 없으면 비고아 `plugin_cache`, 그래도 없으면 `marketplace_source` 에서 그 플러그인 이름 · 마켓플레이스의 스킬을 찾는다. 같은 플러그인 안의 같은 이름 스킬은 한 번만 센다.
+- `--archive` 분석에서 플러그인 스킬 파일은 archive 에 없으므로, 백업 시 `_meta/skill-layers.tsv` 7번째 열에 기록한 description(JSON 문자열 또는 `null`)을 쓴다. 7번째 열이 없는 이전 archive 의 항목은 `unavailable` 로 둔다. 사용자 스킬은 archive 사본에서 읽는다.
+
+## 5. 사용 기록 점검 (선택 옵션 `--usage`)
+
+기본은 꺼져 있다. `analyze --usage` 또는 `apply --usage` · `apply --dry-run --usage`, 또는 설정 `usage_scan: true` 로 켠다. `apply` 기본값은 스캔하지 않는다.
+
+- **스캔 대상**: `${CLAUDE_DIR}/projects/**/*.jsonl` 세션 기록. `--usage-days N` 으로 최근 N일 수정 파일만 본다 (기본 30, `0`=제한 없음, 수정 시각 기준). `--usage-max-files N` 으로 최근 수정 파일부터 N개까지만 읽는다 (기본 200, 넘으면 `capped: true`). 읽을 수 없거나 권한이 없는 파일은 조용히 건너뛰고 `skippedFiles` 만 센다.
+- **호출 추출**: JSON 줄의 assistant 메시지 `content[]` (또는 최상위 `content[]`) 에서 `type: "tool_use"` · `name: "Skill"` 인 항목의 `input.skill` 을 센다. 잘못된 줄은 건너뛴다. 스킬 호출의 `플러그인:스킬` 접두사는 플러그인 이름 또는 플러그인 id 와 맞춰 보고, 접두사가 없으면 스킬 이름으로 맞춘다.
+- **기록 없음**: 켰는데 읽은 파일이 0개면 `status: "no-records"` 이고 “사용 기록 없음”으로 표시한다. 이때는 어떤 플러그인 · 스킬도 안 씀으로 단정하지 않고 `unusedPlugins` · `unusedSkills` 를 비운다. 꺼져 있으면 `status: "disabled"`, 둘 다 아니면 `status: "ok"`.
+- **안 씀 후보**: `status: "ok"` 일 때만, 수집한 플러그인 · 사용자 · workspace 스킬 중 호출 횟수가 0인 스킬을 `skillUsage.unusedSkills` 에, 제공 스킬이 1개 이상이고 모든 스킬 호출이 0인 켜진 플러그인을 `skillUsage.unusedPlugins` 에 넣는다.
+- **출력 제한**: `skillUsage` 와 보고서에는 스킬 이름 · 호출 횟수 · 파일 수 같은 집계만 남긴다. 대화 내용 · 세션 파일 경로 · 프로젝트 경로는 저장하거나 출력하지 않는다.
+- **자동 삭제 없음**: 안 씀 후보는 보고 · 제안만 한다. `apply` 가 바꾸는 대상은 기존처럼 원하는 상태(`harness-rebuild.json` · `machine.json` · `harness-keep` · settings) 와 `keep`/`drop` 목록에서 나온 것뿐이며, 사용 기록은 삭제 · 제거 판정에 쓰지 않는다.
+
+## 6. 플러그인 단위 제안
+
+플러그인이 제공하는 스킬은 개별 삭제 · 수정 대상으로 잡지 않는다. `skillCost.pluginSuggestions` 에 켜진 플러그인마다 규모(스킬 수 · description 바이트 · 대략 토큰), 안 씀 여부, description 문제 스킬 수를 요약하고 유지/제거 제안을 한 줄로 낸다.
+
+- `recommendation: "review-remove"` · `label: "제거 검토"` — 사용 기록 점검 상태가 `ok` 이고 제공 스킬이 1개 이상이며 모든 스킬 호출이 0인 경우.
+- 그 밖에는 `recommendation: "keep"` · `label: "유지"`. 사용 기록을 켜지 않았거나 기록이 없으면 안 씀 여부를 판단하지 않는다.
+- 이 제안은 판단 근거일 뿐 `plan.json` 의 `skills.remove_user_skills` · `plugins.remove` 같은 실행 목록에 넣지 않는다. 보고서에는 스킬 description 은 플러그인 소스(cc-marketplace)나 해당 스킬 문서에서 고친다는 안내를 한 줄 둔다.
+
+## 7. MCP (`~/.claude.json` `.mcpServers`)
 
 - `keep_mcp` 와 `harness-keep` 의 서버 이름이 하나라도 있으면 그 목록만 복원한다 (`drop_mcp` 제외). 없으면 `drop_mcp` 만 빼고 모두 복원한다.
 - 현재와 백업을 견줘 `keep` · `restore` · `remove` 를 정한다.
 - 같은 `command`(인자 포함) 또는 같은 `url` 을 쓰는 다른 이름은 `mcp.duplicates` 에 종류 · 해시 · 이름으로 보고한다. 원문 값은 저장 · 출력하지 않는다.
 - apply 는 선택한 서버를 `~/.claude.json` 에 jq 로 병합하며 다른 키와 파일 mode 를 보존한다.
 
-## 5. 백업에만 있는 복원 후보 · 개선 제안
+## 8. 백업에만 있는 복원 후보 · 개선 제안
 
 백업 archive 에 있고 현재 없는 `agents/` · `commands/` · `rules/` · 사용자 스킬을 복원 후보 (`restoreCandidates`) 로 모은다. 플러그인이 관리하는 규칙 폴더 (안에 `.managed-by-*` 표시 파일이 있는 폴더) 는 제외한다. 사용자 스킬 중 제거 후보 · `synced/` 는 제외하고, 보호된 `keep-protected` 스킬은 포함한다.
 
 각 후보에는 옮길 자리 제안 (`suggestedPlace`) 을 단다 — 스킬은 workspace `.claude/skills` 또는 마켓플레이스 플러그인, 에이전트 · 명령은 마켓플레이스 플러그인 또는 사용자 폴더, 규칙은 dotfiles 또는 `~/.claude/rules`. 보고서의 「개선 · 옮길 자리 제안」 절에 함께 낸다.
 
-## 6. plan.json 구조
+## 9. plan.json 구조
+
+`skillCost` · `skillUsage` 는 추가된 필드이고 기존 키와 `version: 1` 은 그대로 둔다.
 
 ```json
 {
@@ -84,9 +118,30 @@
     "marketplace_source": [],
     "kept_user_skills": []
   },
+  "skillCost": {
+    "heuristic": {"tokensFormula": "ceil(descriptionBytes / 4)", "tokensPerByte": 0.25, "shortDescriptionMaxBytes": 120, "triggerPatterns": [], "duplicateNormalization": ""},
+    "enabledPlugins": [
+      {"id": "", "name": "", "marketplace": "", "action": "keep | install | restore | active", "skillCount": 0, "descriptionBytes": 0, "estimatedTokens": 0,
+       "skills": [{"name": "", "layer": "", "source": "", "path": "", "descriptionState": "ok | missing | unavailable", "descriptionBytes": 0, "estimatedTokens": 0, "hasTriggerHint": true, "descriptionFindings": []}]}
+    ],
+    "userSkills": [],
+    "workspaceSkills": [],
+    "totals": {"plugins": {"skillCount": 0, "descriptionBytes": 0, "estimatedTokens": 0}, "user": {}, "workspace": {}, "all": {}},
+    "descriptionFindings": [{"kind": "missing-description | short-no-trigger | duplicate-description", "detail": "", "name": "", "source": "", "scope": "", "pluginId": null, "path": ""}],
+    "pluginSuggestions": [{"id": "", "name": "", "action": "", "recommendation": "keep | review-remove", "label": "유지 | 제거 검토", "skillCount": 0, "descriptionBytes": 0, "estimatedTokens": 0, "usageStatus": "disabled | no-records | ok", "callCount": null, "unusedSkillCount": null, "descriptionIssueCount": 0, "summary": ""}]
+  },
+  "skillUsage": {
+    "enabled": false,
+    "status": "disabled | no-records | ok",
+    "scannedFiles": 0, "skippedFiles": 0, "totalFiles": 0, "selectedFiles": 0, "capped": false,
+    "windowDays": 30, "maxFiles": 200, "invocationTotal": 0,
+    "invocations": [{"skill": "", "calls": 0}],
+    "unusedPlugins": [{"id": "", "name": "", "skillCount": 0, "calls": 0}],
+    "unusedSkills": [{"name": "", "source": "", "scope": "", "pluginId": null, "calls": 0}]
+  },
   "mcp": {"servers": [], "desired": [], "duplicates": []},
   "restoreCandidates": {"skills": [], "agents": [], "commands": [], "rules": [], "suggestions": []}
 }
 ```
 
-`apply` 는 이 계획을 읽어 마켓플레이스 등록 · 플러그인 설치/업데이트 (`harness-rebuild` 자신은 마지막) · `sync_command` · 선택 복원 · 정리 · 검증을 순서대로 한다.
+`apply` 는 이 계획을 읽어 마켓플레이스 등록 · 플러그인 설치/업데이트 (`harness-rebuild` 자신은 마지막) · `sync_command` · 선택 복원 · 정리 · 검증을 순서대로 한다. `skillCost` · `skillUsage` 는 보고 · 제안용이며 `apply` 의 변경 목록에 쓰지 않는다.

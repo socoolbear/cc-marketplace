@@ -16,6 +16,7 @@ printPlanSummary() {
     say "  사용자 스킬 제거 후보: $(jq -r 'if (.skills.remove_user_skills | length) == 0 then "없음" else (.skills.remove_user_skills | map(.name) | join(", ")) end' "${plan}")"
     say "  스킬 충돌(자동 삭제 안 함): $(jq -r 'if (.skills.conflicts | length) == 0 then "없음" else (.skills.conflicts | map(.name) | unique | join(", ")) end' "${plan}")"
     say "  고아 캐시 정리: $(jq -r 'if (.skills.orphan_cache | length) == 0 then "없음" else (.skills.orphan_cache | join(", ")) end' "${plan}")"
+    printSkillUseSummary "${plan}"
     say "  복원 후보 스킬: $(jq -r 'if (.restoreCandidates.skills | length) == 0 then "없음" else (.restoreCandidates.skills | map(.name) | join(", ")) end' "${plan}")"
     say "  복원 후보 에이전트: $(jq -r 'if (.restoreCandidates.agents | length) == 0 then "없음" else (.restoreCandidates.agents | map(.name) | join(", ")) end' "${plan}")"
     say "  복원 후보 명령: $(jq -r 'if (.restoreCandidates.commands | length) == 0 then "없음" else (.restoreCandidates.commands | map(.name) | join(", ")) end' "${plan}")"

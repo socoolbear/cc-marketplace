@@ -67,6 +67,7 @@ description: "이 마켓플레이스의 플러그인을 외부 신호 (공식 �
    - repo 검증 명령 (`AGENTS.md`) + 플러그인 테스트. 동작을 바꿨으면 eval 을 추가하거나 추가하지 않는 이유를 결정 기록에 남긴다
    - 산출물에 영향이 있으면 `plugin.json`·`marketplace.json` 버전을 함께 올린다. 플러그인에 changelog 가 있으면 항목을 추가한다
    - `docs/evolution/<n>.md` 에 이번 판정 (채택·기각·보류 + 재검토 조건) 을 추가한다
+   - 새 플러그인·스킬을 더했거나 `description` 을 바꿨으면 아래 「상시 로드 비용 · description 트리거」 를 본다
    - 커밋한다. push 는 요청받을 때만
 
 ## sweep — 전체를 얕게
@@ -84,10 +85,19 @@ description: "이 마켓플레이스의 플러그인을 외부 신호 (공식 �
 | 마지막 커밋 (`git log -1 --format=%cs -- plugins/<n> docs/evolution/<n>.md` — 기각만 하고 끝난 회차도 기준이 되도록 기록 파일 포함) 이후 Claude Code CHANGELOG 에 추가된 줄 중 플러그인·스킬·명령 이름이 들어간 줄이 있는가. CHANGELOG 에는 날짜가 없으므로 기간은 git 이력으로 구한다: `git clone --filter=blob:none --no-checkout --shallow-since=<가장 이른 기준일 - 30일> https://github.com/anthropics/claude-code` (기준일 당일로 자르면 기준 커밋이 빠진다) 후 `git log -1 --format=%H --until=<날짜> -- CHANGELOG.md` 로 기준 커밋을 찾아 `git diff <커밋> HEAD -- CHANGELOG.md` 의 추가 줄을 본다 (GitHub API 는 클라우드 루틴에서 막힌다). 이름이 일반 단어 (`resume`·`extract`·`sessions` 등) 면 줄을 읽고 실제로 관련 있을 때만 올린다 | evolve 권장 |
 | `hooks/`·`bin/`·`skills/*/scripts/` 에 코드가 있는데 `tests/run.sh` 가 없는가. 결정 기록에 시험을 두지 않는 이유가 있으면 제외 | 반영 (시험) |
 | `health.sh` 의 검증 명령 · CI 실패 (JSON·버전 일치·링크·임시 폴더 보호·시험), 지워진 플러그인이나 없는 스킬을 가리키는 참조 | 모순 해결 |
+| 마지막 회차 이후 플러그인·스킬을 새로 더했거나 `description` 을 바꿨는가 — 아래 「상시 로드 비용 · description 트리거」 로 본다 | 정리 (비대) · 반영 (트리거) |
 
 보고는 위 표의 순서 (deprecate → 미사용 제거 → 보류 재검토 → eval → CHANGELOG → 시험 없음 → 검증 실패 · 참조) 로 상위 5건을 표로: `플러그인 | 후보 판정 | 근거 | 다음 행동 (evolve <n>)`. 후보가 없으면 "후보 없음" 한 줄.
 
 **무인 실행** (정기 루틴) 이면 질문하지 않는다. 실행 프롬프트가 보고 채널을 지정하면 그곳으로, 지정이 없으면 최종 응답 본문이 보고다. "후보 없음" 도 반드시 보고한다 (루틴이 돌았다는 확인). 세션 도구 목록·auto-memory·대화 기록 (사용 세션 수) 처럼 그 환경에서 볼 수 없는 신호는 "확인 불가" 로 적는다.
+
+## 상시 로드 비용 · description 트리거
+
+플러그인 · 스킬을 새로 더하거나 바꿀 때 (evolve 8단계와 sweep) 켜진 플러그인을 기준으로 본다.
+
+1. 켜진 플러그인의 스킬 수와 각 `SKILL.md` 머리의 `description` 크기 (바이트 · 대략 토큰) 를 잰다. 상시 로드되는 양이 얼마나 늘었는지 본다.
+2. 각 `description` 에 "언제 쓰고 언제 쓰지 않는지" 트리거가 드러나는지 본다 — 다른 스킬과 같은 말로 불리거나 경계가 없으면 고친다.
+3. 중복 · 불필요 스킬 후보를 적는다 — 쓰이지 않거나 다른 스킬 · 공식 기능과 겹치는 것.
 
 ## 하지 않는 것
 

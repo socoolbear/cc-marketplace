@@ -451,7 +451,7 @@ buildRestoreCandidates() {
 }
 
 buildPlan() {
-    local plugin_class=$1 market_class=$2 settings_diff=$3 skills_class=$4 mcp_json=$5 restore_json=$6
+    local plugin_class=$1 market_class=$2 settings_diff=$3 skills_class=$4 mcp_json=$5 restore_json=$6 skill_models=$7
     local config_json="${AN_WORK}/config-meta.json"
     local desired_keep_json="${AN_WORK}/desired-keep.json"
     local keep_names_file="${AN_WORK}/keep-names.txt"
@@ -532,6 +532,7 @@ buildPlan() {
         --slurpfile plugins "${plugin_class}" \
         --slurpfile marketplaces "${market_class}" \
         --slurpfile skills "${skills_class}" \
+        --slurpfile skillModels "${skill_models}" \
         --slurpfile mcp "${mcp_json}" \
         --slurpfile restore "${restore_json}" \
         '{
@@ -553,6 +554,8 @@ buildPlan() {
             plugins: $plugins[0],
             marketplaces: $marketplaces[0],
             skills: $skills[0],
+            skillCost: $skillModels[0].skillCost,
+            skillUsage: $skillModels[0].skillUsage,
             mcp: $mcp[0],
             restoreCandidates: $restore[0]
         }' >"${AN_PLAN_PATH}"
@@ -651,6 +654,89 @@ writeAnalysisReport() {
         fi
         say ""
 
+        say "## 스킬 description 로드 비용"
+        say ""
+        say "- 휴리스틱: 대략 토큰 = description 바이트 ÷ 4 (올림, ceil(바이트/4)). 실제 토크나이저와 다를 수 있다."
+        say "- 합계: 스킬 $(jq '.skillCost.totals.all.skillCount' "${plan}")개 · description $(jq '.skillCost.totals.all.descriptionBytes' "${plan}")바이트 · 대략 $(jq '.skillCost.totals.all.estimatedTokens' "${plan}")토큰"
+        say "- 범위별: 플러그인 스킬 $(jq '.skillCost.totals.plugins.skillCount' "${plan}")개 ($(jq '.skillCost.totals.plugins.descriptionBytes' "${plan}")바이트 · 약 $(jq '.skillCost.totals.plugins.estimatedTokens' "${plan}")토큰) · 사용자 스킬 $(jq '.skillCost.totals.user.skillCount' "${plan}")개 ($(jq '.skillCost.totals.user.descriptionBytes' "${plan}")바이트 · 약 $(jq '.skillCost.totals.user.estimatedTokens' "${plan}")토큰) · workspace 스킬 $(jq '.skillCost.totals.workspace.skillCount' "${plan}")개 ($(jq '.skillCost.totals.workspace.descriptionBytes' "${plan}")바이트 · 약 $(jq '.skillCost.totals.workspace.estimatedTokens' "${plan}")토큰)"
+        if [[ "$(jq '.skillCost.enabledPlugins | length' "${plan}")" == "0" ]]; then
+            say "- 켜진 플러그인 없음"
+        else
+            say ""
+            say "| 플러그인 | 판정 | 스킬 수 | description 바이트 | 대략 토큰 |"
+            say "|---|---|---|---|---|"
+            jq -r '.skillCost.enabledPlugins[] | "| `" + .id + "` | " + .action + " | " + (.skillCount | tostring) + " | " + (.descriptionBytes | tostring) + " | " + (.estimatedTokens | tostring) + " |"' "${plan}"
+        fi
+        if [[ "$(jq '.skillCost.totals.all.skillCount' "${plan}")" != "0" ]]; then
+            say ""
+            say "| 범위 | 플러그인 | 스킬 | description 바이트 | 대략 토큰 | 트리거 힌트 |"
+            say "|---|---|---|---|---|---|"
+            jq -r '
+                ([ .skillCost.enabledPlugins[] as $plugin
+                   | $plugin.skills[] | {scope: "plugin", plugin: $plugin.id, skill: .} ]
+                 + [ .skillCost.userSkills[] | {scope: "user", plugin: "-", skill: .} ]
+                 + [ .skillCost.workspaceSkills[] | {scope: "workspace", plugin: "-", skill: .} ])
+                | .[]
+                | "| " + .scope + " | `" + .plugin + "` | " + .skill.name
+                  + " | " + (if .skill.descriptionState == "unavailable" then "확인 불가" else (.skill.descriptionBytes | tostring) end)
+                  + " | " + (if .skill.descriptionState == "unavailable" then "-" else (.skill.estimatedTokens | tostring) end)
+                  + " | " + (if .skill.hasTriggerHint == true then "있음" elif .skill.hasTriggerHint == false then "없음" else "-" end)
+                  + " |"' "${plan}"
+        fi
+        say ""
+        say "### description 트리거 점검"
+        say ""
+        if [[ "$(jq '.skillCost.descriptionFindings | length' "${plan}")" == "0" ]]; then
+            say "- 없음"
+        else
+            say "| 종류 | 스킬 | 출처 | 설명 |"
+            say "|---|---|---|---|"
+            jq -r '.skillCost.descriptionFindings[] | "| " + .kind + " | " + .name + " | " + .source + " | " + .detail + " |"' "${plan}"
+        fi
+        say ""
+        say "- 판정은 보고만 하며 스킬 문구를 자동으로 고치지 않는다. 스킬 description 은 플러그인 소스(cc-marketplace)나 해당 스킬 문서에서 고친다."
+        say ""
+
+        say "## 안 쓰는 후보 (사용 기록 점검)"
+        say ""
+        local usage_status capped_note
+        usage_status=$(jq -r '.skillUsage.status' "${plan}")
+        case "${usage_status}" in
+            disabled)
+                say "- 사용 기록 점검: 미실행 (선택 옵션 \`--usage\` 또는 설정 \`usage_scan: true\` 로 켠다)"
+                ;;
+            no-records)
+                say "- 사용 기록 없음 — 세션 기록이 없어 어떤 플러그인 · 스킬도 안 씀으로 단정하지 않는다"
+                ;;
+            *)
+                capped_note=""
+                [[ "$(jq -r '.skillUsage.capped' "${plan}")" == "true" ]] && capped_note=" · 상한 도달"
+                say "- 스캔: 파일 $(jq '.skillUsage.scannedFiles' "${plan}")개 (상한 $(jq '.skillUsage.maxFiles' "${plan}")개${capped_note} · 건너뜀 $(jq '.skillUsage.skippedFiles' "${plan}")개) · 기간 $(jq -r 'if .skillUsage.windowDays == null then "제한 없음" else ((.skillUsage.windowDays | tostring) + "일") end' "${plan}") · 호출 $(jq '.skillUsage.invocationTotal' "${plan}")회"
+                say "- 안 씀 후보 플러그인: $(jq -r 'if (.skillUsage.unusedPlugins | length) == 0 then "없음" else (.skillUsage.unusedPlugins | map(.id + " (" + (.skillCount | tostring) + "개 스킬)") | join(", ")) end' "${plan}")"
+                say "- 안 씀 후보 스킬: $(jq -r 'if (.skillUsage.unusedSkills | length) == 0 then "없음" else (.skillUsage.unusedSkills | map(.name + " (" + .source + ")") | join(", ")) end' "${plan}")"
+                if [[ "$(jq '.skillUsage.invocations | length' "${plan}")" != "0" ]]; then
+                    say ""
+                    say "| 호출 스킬 | 횟수 |"
+                    say "|---|---|"
+                    jq -r '.skillUsage.invocations[] | "| " + .skill + " | " + (.calls | tostring) + " |"' "${plan}"
+                fi
+                ;;
+        esac
+        say ""
+
+        say "## 플러그인 단위 제안"
+        say ""
+        say "- 플러그인 제공 스킬은 개별 삭제 · 수정 대상으로 잡지 않고 플러그인 유지/제거 제안으로만 낸다. 안 씀 후보는 보고 · 제안만 하며 자동 삭제하지 않는다."
+        say ""
+        if [[ "$(jq '.skillCost.pluginSuggestions | length' "${plan}")" == "0" ]]; then
+            say "- 켜진 플러그인 없음"
+        else
+            say "| 플러그인 | 제안 | 스킬 수 | description | 요약 |"
+            say "|---|---|---|---|---|"
+            jq -r '.skillCost.pluginSuggestions[] | "| `" + .id + "` | " + .label + " | " + (.skillCount | tostring) + " | " + (.descriptionBytes | tostring) + "바이트 (약 " + (.estimatedTokens | tostring) + "토큰) | " + .summary + " |"' "${plan}"
+        fi
+        say ""
+
         say "## MCP (~/.claude.json .mcpServers)"
         say ""
         if [[ "$(jq '.mcp.servers | length' "${plan}")" == "0" ]]; then
@@ -695,6 +781,7 @@ printAnalysisSummary() {
     say "  스킬: 항목 $(jq '.skills.entries | length' "${plan}") · 중복·충돌 $(jq '.skills.duplicates | length' "${plan}") · 사용자 제거 후보 $(jq '.skills.remove_user_skills | length' "${plan}") · 고아 캐시 $(jq '.skills.orphan_cache | length' "${plan}")"
     say "  MCP: 원하는 $(jq '.mcp.desired | length' "${plan}") · 복원 $(jq '[.mcp.servers[] | select(.action == "restore")] | length' "${plan}") · 제거 $(jq '[.mcp.servers[] | select(.action == "remove")] | length' "${plan}")"
     say "  복원 후보: 스킬 $(jq '.restoreCandidates.skills | length' "${plan}") · 에이전트 $(jq '.restoreCandidates.agents | length' "${plan}") · 명령 $(jq '.restoreCandidates.commands | length' "${plan}") · 규칙 $(jq '.restoreCandidates.rules | length' "${plan}")"
+    printSkillUseSummary "${plan}"
     say "  보고서: ${report}"
     say "  계획: ${plan}"
 }
@@ -706,6 +793,7 @@ runAnalysis() {
     local live_plugins backup_plugins live_known backup_known
     local keep_names_file keep_paths_file drop_names_file drop_paths_file
     local keep_names_json keep_paths_json drop_names_json drop_paths_json
+    local enabled_plugins skill_entries usage_raw skill_models
     local backup_installed_file=""
 
     AN_ARCHIVE="${archive_input}"
@@ -764,6 +852,16 @@ runAnalysis() {
     linesToJsonArray "${drop_paths_file}" "${drop_paths_json}"
     buildSkillsClassification "${AN_SKILLS_TSV}" "${keep_names_json}" "${keep_paths_json}" "${drop_names_json}" "${drop_paths_json}" "${skills_class}"
 
+    # 3b. 스킬 description 비용 · 트리거 점검 · 선택 사용 기록 점검 · 플러그인 단위 제안
+    enabled_plugins="${AN_WORK}/skill-enabled-plugins.json"
+    skill_entries="${AN_WORK}/skill-entries.json"
+    usage_raw="${AN_WORK}/skill-usage-raw.json"
+    skill_models="${AN_WORK}/skill-models.json"
+    buildEnabledPluginList "${plugin_class}" "${enabled_plugins}"
+    buildSkillEntriesJson "${enabled_plugins}" "${skills_class}" "${skill_entries}"
+    scanUsageRawJson "${usage_raw}"
+    buildSkillModelsJson "${enabled_plugins}" "${skill_entries}" "${usage_raw}" "${skill_models}"
+
     # 4. MCP
     collectMcpInventory "${AN_MCP_JSON}"
 
@@ -784,14 +882,14 @@ runAnalysis() {
     AN_PLAN_PATH="${plan_path}"
     AN_REPORT_PATH="${report_path}"
 
-    buildPlan "${plugin_class}" "${market_class}" "${settings_diff}" "${skills_class}" "${AN_MCP_JSON}" "${restore_json}"
+    buildPlan "${plugin_class}" "${market_class}" "${settings_diff}" "${skills_class}" "${AN_MCP_JSON}" "${restore_json}" "${skill_models}"
     writeAnalysisReport "${plan_path}" "${report_path}"
 }
 
 commandAnalyze() {
     parseCommonOptions "$@"
     rejectPositionals
-    [[ -z "${DRY_RUN}" && -z "${ASSUME_YES}" ]] || die "analyze 는 [--config FILE] [--json] [--archive FILE] 만 받습니다"
+    [[ -z "${DRY_RUN}" && -z "${ASSUME_YES}" ]] || die "analyze 는 [--config FILE] [--json] [--archive FILE] [--usage] [--usage-days N] [--usage-max-files N] 만 받습니다"
     requireJq
     requireTar
     loadConfig

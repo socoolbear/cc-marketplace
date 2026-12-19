@@ -16,18 +16,21 @@ description: "하네스 초기화·재구성·백업 분석·중복 스킬 정�
 ```bash
 # 계획만 본다 (변경 없음)
 scripts/harness-rebuild.sh analyze [--config FILE] [--json] [--archive FILE]
+                                    [--usage] [--usage-days N] [--usage-max-files N]
 
 # 설정 · 설치 산출물 · 스킬 · MCP 를 archive 로 백업한다
 scripts/harness-rebuild.sh backup [--config FILE]
 
 # 계획을 보여 주고, --yes 또는 터미널 확인 뒤 백업 → 초기화 → 분석 → 반영한다
 scripts/harness-rebuild.sh apply [--config FILE] [--dry-run] [--yes] [--archive FILE]
+                                 [--usage] [--usage-days N] [--usage-max-files N]
 
 # archive 에서 설정 · 스킬 · MCP · 설치기록을 되돌린다
 scripts/harness-rebuild.sh rollback ARCHIVE [--config FILE] [--dry-run] [--yes]
 ```
 
-- `analyze` 는 `report.md` 와 `plan.json` 을 `${HARNESS_REBUILD_STATE_DIR:-$HOME/.local/state/harness-rebuild}/` 에 쓰고 요약을 출력한다. 아무것도 바꾸지 않는다.
+- `analyze` 는 `report.md` 와 `plan.json` 을 `${HARNESS_REBUILD_STATE_DIR:-$HOME/.local/state/harness-rebuild}/` 에 쓰고 요약을 출력한다. 아무것도 바꾸지 않는다. 켜진 플러그인 · 사용자 · workspace 스킬의 description 바이트 크기와 대략 토큰(`ceil(바이트 / 4)`), 트리거 누락 · 중복을 보고하고 플러그인 유지/제거 제안을 낸다. 스킬 문구는 고치지 않는다.
+- `--usage` 는 최근 세션 기록(`${CLAUDE_DIR}/projects/**/*.jsonl`)에서 스킬 호출 횟수를 세어 안 씀 후보를 보고한다 (선택 · 기본 꺼짐). `--usage-days N` 은 기간(N일, `0`=제한 없음, 기본 30), `--usage-max-files N` 은 파일 상한(기본 200)이다. 기록이 없으면 “사용 기록 없음”으로 구분하고, 출력 · 보고서에는 스킬 이름 · 호출 횟수 집계만 쓴다. 안 씀 후보는 보고 · 제안만 하고 자동 삭제하지 않는다. `apply` 기본값은 스캔하지 않으며 설정 `usage_scan: true` 나 `--usage` 로 켤 수 있다.
 - `backup` 은 `${HARNESS_REBUILD_BACKUP_DIR:-$HOME/backup_dotfiles}/harness-rebuild-<host>-<YYYYmmdd-HHMMSS>.tar.gz` 를 만든다 (폴더 700 · 파일 600).
 - `apply --dry-run` 은 계획만 보여 주고 백업 · 초기화 · 변경을 하지 않는다. `--yes` 없이 TTY 가 아니면 계획만 출력하고 끝낸다.
 - `--archive FILE` 로 이미 만든 백업을 분석 · 복원 입력으로 쓸 수 있다.
@@ -37,7 +40,7 @@ scripts/harness-rebuild.sh rollback ARCHIVE [--config FILE] [--dry-run] [--yes]
 ## 안전 규칙
 
 1. **기본은 계획만** — `apply` · `rollback` 모두 `--dry-run` 으로 먼저 계획을 보여 준다. 삭제 전 목록을 사용자에게 확인시킨 뒤 진행한다.
-2. **삭제 전 목록 확인** — 사용자 스킬 제거 후보 · 불필요한 플러그인 · 마켓플레이스 · 고아 캐시 목록을 report.md / plan.json 에서 보여 주고, 보존할 것은 `keep_skills` · `keep_plugins` · `harness-keep` 으로 지킨다. 플러그인 제공 스킬과 워크스페이스 스킬의 이름 충돌은 자동으로 지우지 않고 충돌로만 보고하며 플러그인 단위로 판단한다.
+2. **삭제 전 목록 확인** — 사용자 스킬 제거 후보 · 불필요한 플러그인 · 마켓플레이스 · 고아 캐시 목록을 report.md / plan.json 에서 보여 주고, 보존할 것은 `keep_skills` · `keep_plugins` · `harness-keep` 으로 지킨다. 플러그인 제공 스킬과 워크스페이스 스킬의 이름 충돌은 자동으로 지우지 않고 충돌로만 보고하며 플러그인 단위로 판단한다. 플러그인 제공 스킬은 개별 삭제 · 수정 대상으로 잡지 않고, `--usage` 안 씀 후보와 description 문제도 보고 · 플러그인 단위 제안만 하며 자동 삭제 · 수정하지 않는다.
 3. **자격증명 · 세션 데이터 보존** — 초기화는 `projects`, `sessions`, `history.jsonl`, `file-history`, `paste-cache`, `stats-cache.json`, `shell-snapshots`, `tasks`, `teams`, 자격증명, `~/.claude.json` 의 나머지 키, `~/.config/claude` 원본, `skills/synced/` 를 건드리지 않는다. `~/.claude.json` 에서는 `.mcpServers` 만 비운다.
 4. **settings.json 심링크 보호** — `~/.claude/settings.json` 이 dotfiles 파일로 가는 심링크일 때 `claude plugin` 명령이 실파일로 덮지 않도록 명령 전후로 링크와 내용을 지키고 되돌린다.
 5. **터미널에서 실행** — 세션 Bash 도구의 시간 제한 때문에 끊김 · settings 되돌리기 누락이 생기지 않도록 터미널이나 `!` 에서 실행한다.
@@ -48,7 +51,7 @@ scripts/harness-rebuild.sh rollback ARCHIVE [--config FILE] [--dry-run] [--yes]
 
 | 경로 | 내용 |
 |---|---|
-| `${HARNESS_REBUILD_STATE_DIR:-$HOME/.local/state/harness-rebuild}/report.md` | 분석 보고서 (설정 키 diff · 플러그인 · 스킬 계층 표 · 중복/충돌 · 정리 후보 · MCP · 복원 후보) |
+| `${HARNESS_REBUILD_STATE_DIR:-$HOME/.local/state/harness-rebuild}/report.md` | 분석 보고서 (설정 키 diff · 플러그인 · 스킬 계층 표 · 중복/충돌 · 정리 후보 · 스킬 description 로드 비용 · 안 쓰는 후보 · 플러그인 단위 제안 · MCP · 복원 후보) |
 | `${HARNESS_REBUILD_STATE_DIR:-$HOME/.local/state/harness-rebuild}/plan.json` | 기계가 읽는 계획 |
 | `${HARNESS_REBUILD_STATE_DIR:-$HOME/.local/state/harness-rebuild}/apply-report.md` | 반영 결과와 되돌리기 안내 |
 | `${HARNESS_REBUILD_STATE_DIR:-$HOME/.local/state/harness-rebuild}/rollback-report.md` | 되돌리기 결과 |

@@ -6,13 +6,20 @@
 
 | 진입점 | 하는 일 |
 |---|---|
-| `skills/harness-rebuild/scripts/harness-rebuild.sh analyze [--config FILE] [--json] [--archive FILE]` | 현재 또는 백업 상태를 분석해 `report.md` · `plan.json` 을 상태 폴더에 쓴다. 변경 없음 |
+| `skills/harness-rebuild/scripts/harness-rebuild.sh analyze [--config FILE] [--json] [--archive FILE] [--usage] [--usage-days N] [--usage-max-files N]` | 현재 또는 백업 상태를 분석해 `report.md` · `plan.json` 을 상태 폴더에 쓴다. 변경 없음. 켜진 플러그인 · 사용자 · workspace 스킬의 description 크기와 트리거 상태를 점검하고, `--usage` 면 최근 세션 기록에서 안 씀 후보를 제안한다 |
 | `skills/harness-rebuild/scripts/harness-rebuild.sh backup [--config FILE]` | 설정 · 설치 산출물 · 스킬 · MCP 를 archive 로 만든다 (폴더 700 · 파일 600) |
-| `skills/harness-rebuild/scripts/harness-rebuild.sh apply [--config FILE] [--dry-run] [--yes] [--archive FILE]` | 백업 → 초기화 → 분석 → 반영 → 검증 → 보고서 · 되돌리기 안내 |
+| `skills/harness-rebuild/scripts/harness-rebuild.sh apply [--config FILE] [--dry-run] [--yes] [--archive FILE] [--usage] [--usage-days N] [--usage-max-files N]` | 백업 → 초기화 → 분석 → 반영 → 검증 → 보고서 · 되돌리기 안내. `--usage` 계열은 분석 보고에만 쓰고 기본은 꺼짐 |
 | `skills/harness-rebuild/scripts/harness-rebuild.sh rollback ARCHIVE [--config FILE] [--dry-run] [--yes]` | archive 에서 설정 · 스킬 · MCP · 설치기록을 되돌리고 sync 로 링크를 다시 만든다 |
 | `/harness-rebuild:harness-rebuild` | 위 명령을 안전 규칙과 함께 안내하는 스킬 |
 
 장비 설정은 `${HARNESS_REBUILD_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/claude/harness-rebuild.json}` 입니다. 스키마는 [skills/harness-rebuild/references/config.md](skills/harness-rebuild/references/config.md), 분석 · 중복 판정 규칙은 [skills/harness-rebuild/references/analysis.md](skills/harness-rebuild/references/analysis.md) 에 있습니다.
+
+## 스킬 description 점검
+
+- 켜진 플러그인(원하는 목록 · 유지 · 활성 설치)이 제공하는 스킬과 사용자 · workspace 스킬의 `SKILL.md` frontmatter `description` 바이트 크기와 대략 토큰(`ceil(바이트 / 4)` 휴리스틱)을 플러그인별 · 범위별 · 전체로 보고한다. 기존 스킬 계층 대조와 겹치지 않는 `plan.json` 의 `skillCost` · `skillUsage` 필드에 남긴다.
+- description 없음 · 짧고 트리거 힌트가 없음 · 다른 스킬과 정규화 description 이 같은 경우를 표시한다. 스킬 문구는 자동으로 고치지 않으며 플러그인 소스나 해당 스킬 문서에서 고친다.
+- 플러그인이 제공하는 스킬은 개별 삭제 · 수정 대상으로 잡지 않고 플러그인 유지/제거 제안(규모 · 안 씀 여부 · 트리거 상태 요약)으로만 낸다.
+- `--usage` (또는 설정 `usage_scan`)는 `${CLAUDE_DIR}/projects/**/*.jsonl` 세션 기록에서 스킬 호출 횟수를 세어 한 번도 쓰이지 않은 플러그인 · 스킬을 “안 씀 후보”로 보고한다. 파일 상한(`--usage-max-files`, 기본 200)과 기간(`--usage-days`, 기본 30일, `0` 이면 제한 없음)을 두고, 읽기 실패 · 기록 없음은 조용히 넘기며 기록이 없으면 “사용 기록 없음”으로 구분해 모든 것을 안 씀으로 단정하지 않는다. 출력 · 보고서에는 스킬 이름과 호출 횟수 집계만 남기고 대화 내용 · 세션 경로는 쓰지 않는다. 안 씀 후보는 보고 · 제안만 하고 자동 삭제하지 않으며, `apply` 기본값은 사용 기록을 스캔하지 않는다.
 
 ## 안전 규칙
 
@@ -28,4 +35,4 @@
 bash tests/run.sh
 ```
 
-격리 HOME · 가짜 `claude` / `make` / `git` · 실패하는 가짜 `tar` 로 백업 · 초기화 · 분석 · dry-run · apply · rollback · 자기 복사본 실행 · 실패 처리를 시험합니다.
+격리 HOME · 가짜 `claude` / `make` / `git` · 실패하는 가짜 `tar` 로 백업 · 초기화 · 분석 · dry-run · apply · rollback · 자기 복사본 실행 · 실패 처리 · 스킬 description 비용 · `--usage` 안 씀 후보를 시험합니다.
