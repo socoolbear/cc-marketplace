@@ -33,6 +33,7 @@
 | catchup | `/catchup:catchup` | 이전 Claude Code 세션의 transcript 를 찾아 요약하고 현재 세션으로 이어받기 (HANDOFF.md 없이 세션 이어가기) | |
 | taskspace | 훅 (자동) · `/taskspace:taskspace` · `/taskspace:task-intake` | bare 중앙 저장소 + tasks/<TASK-ID>/ 격리 worktree + 태스크 기록 (지금 판 progress.md · 시간순 기록 notes.md, 새 태스크의 주제 문서 · 큰 결정의 ADR (adr-<NNNN>-<슬러그>.md) · 하위 세션 진행 파일 · 브리프 · 끝난 결정 decisions.md 는 태스크 문서 자리 `_docs/` — 바로 아래 md 만) 을 워크스페이스 repo 로 추적 (init/add/new/link/migrate/sync/done/hold/abandon/resume/list/index/docs/statusline-link/upgrade/handoff). 태스크의 원문 주소는 태스크 폴더의 `.statusline-link` 에 한 줄로 남아, 손으로 다시 연 세션에서도 status line 링크로 보인다 (status line 스크립트가 이 파일을 읽을 때. 환경변수 `STATUSLINE_LINK_URL` 이 있으면 그것이 먼저). progress.md 가 상한 (30KB · 한 줄 500자) 을 넘으면 commit 과 세션 시작 훅이 알린다. 다른 장비로 옮길 때는 handoff pack/unpack — 커밋 안 한 변경 · 기록을 옮겨 도착 장비의 새 세션이 이어간다. 끝난 태스크는 archive/<TASK-ID>/ 로 이동, 플러그인 업데이트 반영은 upgrade — 세션 시작 훅이 워크스페이스 안에서 반영할 것이 남았으면 알린다. 워크스페이스가 `requires.txt` 로 선언한 필수 플러그인·경로가 장비에 없을 때도 같은 훅이 설치·등록 명령과 함께 알린다 (전체 상태는 requires). task-intake 는 오류·알림 원문과 Slack·Notion·Jira 링크를 맡을 태스크를 찾아 (없으면 새로 열어) 그 태스크의 Claude 세션 (현재 tmux 세션의 window) 에 전달하고, 전달 뒤 인테이크를 부른 창 (첫 요청만 받은 세션) 을 자동으로 닫는다 | |
 | programming | `/programming:server-chassis` | 프로그래밍 기법 스킬 묶음. server-chassis: 프로토콜 서버 (양방향·단방향 통신), 수집 서버·에이전트, 큐 소비자, 워커를 CBD 컴포넌트 (Daemonize · Live Config · CLI · Utility · Backlog · Emergency Notification · Recovery · GC · Plugin Interface · Protocol Handler · Transfer · Storage) 로 조립하고 Contract 로 구간을 잇는 설계·구현·리뷰 | |
+| harness-rebuild | `/harness-rebuild:harness-rebuild` · 스크립트 `analyze` · `backup` · `apply` · `rollback` | 하네스 초기화·재구성·백업 분석·중복 스킬 정리·필요한 것만 재설치 — 현재 설정과 설치 산출물을 백업하고 최초 설치 상태로 되돌린 뒤 백업을 분석해 중복 스킬(사용자 · workspace · 설치 플러그인 · 캐시 · 마켓플레이스 사본), 불필요한 플러그인 · 마켓플레이스, 고아 캐시, MCP 를 정리하고 원하는 상태만 반영. 자격증명 · 세션 데이터 보존, 기본은 계획만, 설정은 장비 파일에서 읽음 | |
 
 ## 플러그인 설치
 
@@ -43,6 +44,7 @@
 /plugin install catchup@socoolbear-cc-marketplace
 /plugin install taskspace@socoolbear-cc-marketplace
 /plugin install programming@socoolbear-cc-marketplace
+/plugin install harness-rebuild@socoolbear-cc-marketplace
 ```
 
 `@` 뒤는 `.claude-plugin/marketplace.json` 의 `name` 값 (`socoolbear-cc-marketplace`) 입니다.
