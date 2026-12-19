@@ -14,6 +14,7 @@
 | 에이전트 `workstyle:impl-dev` | 정해진 구현을 Opus 로 맡기는 통로 — 메인 세션의 수정 (한 줄이라도) · 하위 세션의 파일 둘 이상 · 새 코드 구현 · 파일이 겹치지 않는 병렬 구현. 대량 반복은 호출 때 `model: "sonnet"` |
 | 스킬 `/workstyle:design-qa` | 시안이 있는 화면의 QA — Figma 원본에서 읽은 값과 화면에서 잰 값을 한 표에 적고, 검사를 통과해야 완료. 아래 「디자인 QA」 |
 | 스킬 `/workstyle:design-build` | 시안이 있는 화면의 구현 — 조각마다 시안 원본을 읽어 만들고, 병합 전에 띄워 재고, 정할 수 없는 것을 올린다. 아래 「시안대로 만들기」 |
+| 스킬 `/workstyle:code-conventions` | 코드를 쓰거나 고치거나 리뷰할 때의 공통 기본값 — 보안 · 오류와 로깅 · 테스트 · 프론트 모션 · 커밋과 PR. repo · 팀 문서가 우선. 아래 「공통 코드 컨벤션」 |
 
 ## 필요한 것
 
@@ -86,6 +87,19 @@ python3 <설치본>/bin/decide-report [~/code/워크스페이스 …] [--weeks 8
 | `references/repo-notes.md` | 그 앱의 사실 (띄우는 법 · 부품 기본값 · 토큰 · 시험 대상) 을 저장소 지침에 두는 절의 틀 |
 
 꼭 잴 항목 · 표의 열 · 스크립트는 `design-qa` 의 것을, 프레임 색인 · 옛 화면의 기능 목록 · 결정 목록은 같은 파일을 같이 씁니다. 재는 일은 구현 쪽이 병합 전에, QA 쪽이 병합 뒤에 한 번씩 합니다 — QA 는 구현 쪽 값을 믿지 않으므로 일부러 둔 중복입니다.
+
+## 공통 코드 컨벤션
+
+스킬 `code-conventions` 는 코드를 새로 쓰거나 고치거나 리뷰할 때, repo · 팀 문서 (AGENTS.md · CLAUDE.md · harness/CONVENTIONS.md, workspace · 그룹 문서) 에 없는 공통 기본값입니다. repo · 팀 문서에 규칙이 있으면 그쪽이 우선이고, 린터 · 포매터가 판정하는 것은 도구에 맡깁니다. 해당하는 규칙만 쓰고, 언어 · 스택 고유 규칙은 넣지 않습니다.
+
+| 파일 (`skills/code-conventions/`) | 다루는 것 |
+|---|---|
+| `SKILL.md` | repo · 팀 문서 우선, 공통 기본값의 범위, references 목록 |
+| `references/security.md` | 입력 검증 · 출력 이스케이프 · SQL · 서버 측 권한 검사 · 시크릿 · 파일과 경로 · 주입 |
+| `references/errors-logging.md` | 예외 삼키기 금지 · 오류 분류 · 외부 호출의 타임아웃과 재시도 · 로그 |
+| `references/testing.md` | 외부 서비스 격리 · 빈 테스트 금지 · 완료 전 실행 · 결정적 테스트 · 경계와 오류 경로 |
+| `references/frontend-motion.md` | 모션의 목적 · 시간과 거리 · 줄인 동작 설정 · 바꿀 속성 · SSR |
+| `references/commits.md` | 커밋과 브랜치 · PR 전 검사 · PR 본문 · 리뷰 코멘트 |
 
 ## 안전 훅 실행기 확인
 

@@ -2,6 +2,21 @@
 
 최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절. 이 플러그인은 `version` 이 없어 회차를 날짜로 적는다.
 
+## 2026-12-19 (스물여덟째 회차) — 공통 코드 컨벤션 스킬 code-conventions
+
+자료: 사용자 요청 — 코드 컨벤션을 한군데로 모으고 rule/skill 역할 분리 (2026-12-19).
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | 새 스킬 `code-conventions` 를 더한다 — 짧은 `SKILL.md` 와 주제별 `references/` 다섯 개 (보안 · 오류와 로깅 · 테스트 · 프론트 모션 · 커밋과 PR) | rule 은 짧은 기본값으로 두고 `paths:` 로 코드 파일을 다룰 때만 실으며, 스킬은 필요한 주제의 reference 를 그때그때 읽는다 | reference 가 자주 쓰이지 않거나 SKILL.md 만으로 충분하면 |
+| 반영 | `rules/coding-style.md` 마지막에 한 줄 포인터를 더한다 — 공통 코드 관례는 `code-conventions` 스킬을 보고 repo · 팀 문서가 다르면 그쪽을 우선한다 | 기존 코딩 스타일 규칙과 중복하지 않고, 코드 파일을 다룰 때 스킬을 찾게 한다. `rules/coding-style.md` 는 30줄 이하 · `paths:` 머리를 유지한다 | 포인터 줄이 줄 수 한도에 걸리거나 스킬이 자동으로 불리지 않으면 |
+| 반영 | `plugin.json` description 과 `README.md` 두 곳 (플러그인 · 루트) 의 workstyle 항목에 새 스킬을 반영한다 | 플러그인 설명과 목록에서 새 스킬을 찾을 수 있게 한다 | — |
+| 기록 | 회사 · repo 고유 규칙 (언어 · 스택 고유 문법, 프레임워크 폴더 구조, 파일명 · import 순서 · 린트 설정) 은 공개 저장소에 넣지 않고 각 workspace · repo · 팀 문서의 예외로 남긴다 | 공개 저장소에는 일반화된 규칙만 쓰고, repo 문서가 있으면 그 문서를 우선한다 | — |
+| 기록 | workstyle 은 `version` 이 없어 버전 bump 없음 | AGENTS.md 경계 — plugin.json · marketplace.json 에 version 을 두지 않고 커밋 해시가 버전이다 | — |
+| 기록 | `tests/run.sh` 에 새 스킬 전용 시험은 더하지 않고, 기존 줄 수 · `paths:` 시험과 `verify.sh` 의 스킬 링크 실재 검사를 쓴다 | 글만 더했고 스크립트 · 훅 동작은 바꾸지 않았다 | 스킬 참조가 끊기는 일이 나오면 |
+
+되돌리는 법: 이 회차의 커밋을 되돌린다.
+
 ## 2026-12-17 (스물일곱째 회차) — Figma 시안을 브라우저 대신 Figma MCP 스냅샷으로 읽는다
 
 자료: 사용자 요청 — 시안을 브라우저로 열고 Dev Mode · 복사 이벤트로 받던 것을 Figma MCP 스냅샷으로 받아 QA 와 구현에 쓴다.
