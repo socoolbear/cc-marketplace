@@ -39,3 +39,19 @@
 | 반영 | 문서(`SKILL.md` · `README.md` · `references/analysis.md` · `references/config.md`) · `plugin.json` 0.3.0 · 시험 시나리오 추가 (슬래시 · 세션 · 훅 · 명령 · 서브에이전트 제외) | 버전 · 동작 · 옵션 변경을 같은 회차에 맞춘다 | — |
 
 되돌리는 법: `plugin.json` · `marketplace.json` 을 0.2.0 으로 되돌리고 이 회차의 `usage_scan.py` · `skillcost.sh` · `inventory.sh` · `analyze.sh` · 문서 · 시험 변경을 되돌린다.
+
+## 2026-12-20 — 범위 경계 정리: 중복 스킬 정리는 harness-improve 소유 (0.4.0)
+
+자료: 사용자 요청 (2026-12-20) — `harness-rebuild` 와 `harness-improve` 의 문서 · 설명 겹침 정리.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 모순 해결 | `SKILL.md` frontmatter · `plugin.json` · `marketplace.json` · `README.md` 에서 "중복 스킬 · 불필요한 플러그인을 정리한다"는 자기 일 표현을 "후보를 보고한다"로 바꾸고, 개선 제안 · 중복 스킬 정리 · 일상 개선은 `harness-improve` 소유라는 경계 한 줄을 둔다. 기존 트리거 「하네스 초기화」「하네스 재구성」「처음부터 다시 세팅」「백업 후 필요한 것만 재설치」는 유지 | 0.3.0 기록에는 트리거를 `harness-improve` 로 넘겼다고 적었지만 설명 · 매니페스트에는 정리 표현이 남아 사용자가 트리거를 구분하기 어려웠다. `analyze` 의 진단 보고 · 플러그인 단위 제안은 초기화 계획의 재료이므로 남긴다 | 경계가 실제 사용에서 다시 흐려지거나 `analyze` 보고와 개선 제안을 합칠 필요가 생기면 |
+| 모순 해결 | `unusedSkills` 를 `SKILL.md` · `README.md` · `references/analysis.md` · `references/config.md` 에서 "스킬 단위 검토 후보(개별 삭제 아님)"로 통일 | 필드 이름만 보고 개별 삭제 후보로 오해하지 않게 한다. 플러그인 제공 스킬은 개별 삭제 · 수정 대상이 아니다 | — |
+| 반영 | `plugin.json` · `marketplace.json` 0.4.0 · 루트 `README.md` · 이 결정 기록 | 버전 · 설명 변경을 같은 회차에 맞춘다 | — |
+| 반영 | 회귀 검사 — `plugins/harness-rebuild/tests/run.sh` 의 `testScopeBoundary` 가 `plugin.json` · `marketplace.json` · `README.md` · `SKILL.md` 에 `harness-improve` 소유 경계가 있고 「중복 스킬 정리」 를 자기 트리거로 두지 않았는지 확인하고, `plugins/harness-improve/tests/run.sh` 의 `testScopeBoundary` 가 `SKILL.md` 경계 한 줄 · `checks.md` · `targets.md` 의 rebuild 자료 참조 · `unusedSkills` 표현을 확인한다 | 같은 겹침이 다시 생기지 않게 시험이 실패하도록 한다 | 경계 문구나 참조 구조를 의도적으로 바꿀 때 시험도 함께 고친다 |
+| 반영 | 재발 방지 규칙 — `AGENTS.md` 「문서 유지 규칙」 에 트리거 · 역할 경계 변경 시 `plugin.json` · `marketplace.json` · 루트/플러그인 README · `SKILL.md` · `references` · `docs/evolution` 를 함께 확인하고 `rg` 로 옛 문구가 남았는지 보라는 항목과 진화 기록은 구현 · 시험 · 검증 뒤 실제 diff 로 적는다는 항목을 더한다. `harness-improve` `references/review.md` 적대적 검토 관점에 description · README · SKILL · 매니페스트 문구 모순과 이전 소유 트리거 잔존을 더한다 | 문서 · 설명 겹침이 다시 생기지 않게 작업 규칙과 리뷰 체크에 남긴다 | 규칙이 실제 변경 흐름과 맞지 않게 되면 |
+
+동작 변경은 없다(문서 · 설명만 바꿈) — eval 을 추가하지 않는다.
+
+되돌리는 법: `plugin.json` · `marketplace.json` 을 0.3.0 으로 되돌리고 이 회차의 설명 · 문서 변경을 되돌린다.

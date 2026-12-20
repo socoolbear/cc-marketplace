@@ -60,7 +60,7 @@
 
 | 선택지 | 기본값 | 설명 |
 |---|---|---|
-| `--usage` | 꺼짐 | `${CLAUDE_DIR}/projects/*/*.jsonl` 세션 기록 (서브에이전트 제외) 에서 `Skill` 도구 호출과 슬래시 명령을 세어 한 번도 쓰이지 않은 플러그인 · 스킬을 “안 씀 후보”로 보고한다. `skillUsage.invocations` · `invocationTotal` 은 Skill 도구 호출만, `slashInvocations` · `slashInvocationTotal` 은 슬래시 명령만 센다. `skillUsage.plugins[]` 에 플러그인별 스킬 · 슬래시(`plugin:name` · 이름만) · 세션 수 · 훅 · 명령을 남기고 스킬 이름은 디렉터리 이름과 frontmatter `name` 을 둘 다 인정한다. 훅 · 명령이 있는 플러그인은 플러그인 단위 미사용 후보로 단정하지 않지만, 호출 0 인 스킬은 `unusedSkills` 에 남긴다. 집계(스킬 이름 · 호출 횟수 · 파일 수)만 저장 · 출력하고 대화 내용 · 세션 경로는 쓰지 않는다. 기록이 없으면 “사용 기록 없음”으로 구분하고 안 씀으로 단정하지 않는다. 보고 · 제안만 하며 자동 삭제하지 않는다. 켰을 때만 Python 3 스캐너를 부른다 |
+| `--usage` | 꺼짐 | `${CLAUDE_DIR}/projects/*/*.jsonl` 세션 기록 (서브에이전트 제외) 에서 `Skill` 도구 호출과 슬래시 명령을 세어 한 번도 쓰이지 않은 플러그인 · 스킬을 “안 씀 후보”로 보고한다. `skillUsage.invocations` · `invocationTotal` 은 Skill 도구 호출만, `slashInvocations` · `slashInvocationTotal` 은 슬래시 명령만 센다. `skillUsage.plugins[]` 에 플러그인별 스킬 · 슬래시(`plugin:name` · 이름만) · 세션 수 · 훅 · 명령을 남기고 스킬 이름은 디렉터리 이름과 frontmatter `name` 을 둘 다 인정한다. 훅 · 명령이 있는 플러그인은 플러그인 단위 미사용 후보로 단정하지 않지만, 호출 0 인 스킬은 스킬 단위 검토 후보(개별 삭제 아님)로 `unusedSkills` 에 남긴다. 집계(스킬 이름 · 호출 횟수 · 파일 수)만 저장 · 출력하고 대화 내용 · 세션 경로는 쓰지 않는다. 기록이 없으면 “사용 기록 없음”으로 구분하고 안 씀으로 단정하지 않는다. 보고 · 제안만 하며 자동 삭제하지 않는다. 켰을 때만 Python 3 스캐너를 부른다 |
 | `--usage-days N` | 설정 값 또는 `30` | 기간(N일, `0`=제한 없음) |
 | `--usage-max-files N` | 설정 값 또는 `200` | 파일 상한(1 이상) |
 

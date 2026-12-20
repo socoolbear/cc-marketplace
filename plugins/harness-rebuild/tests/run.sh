@@ -1551,6 +1551,35 @@ testWorkspaceWorktreeRepresentativeOutside() {
 }
 
 #--------------------------------------------------------------------------
+# 13. 경계 — harness-rebuild 는 초기화 · 재구성 · 백업 분석 · 원하는 상태만 재설치
+#--------------------------------------------------------------------------
+testScopeBoundary() {
+    local repo_root
+    repo_root="$(cd "${PLUGIN_ROOT}/../.." && pwd -P)"
+    local files=(
+        "${PLUGIN_ROOT}/.claude-plugin/plugin.json"
+        "${PLUGIN_ROOT}/README.md"
+        "${SKILL_ROOT}/SKILL.md"
+    )
+    local marketplace="${repo_root}/.claude-plugin/marketplace.json"
+
+    if [[ -f "${marketplace}" ]]; then
+        files+=("${marketplace}")
+    fi
+
+    local file content relative
+
+    for file in "${files[@]}"; do
+        content="$(cat "${file}")"
+        relative="${file#"${repo_root}/"}"
+        checkContains "경계: ${relative} 에 harness-improve 소유 경계" "일상 개선은" "${content}"
+        checkContains "경계: ${relative} 에 harness-improve 안내" "harness-improve" "${content}"
+        checkNotContains "경계: ${relative} 에 「중복 스킬 정리」 트리거 없음" "「중복 스킬 정리」" "${content}"
+        checkNotContains "경계: ${relative} 에 중복 스킬을 정리한다는 문구 없음" "고아 캐시 · MCP 를 정리" "${content}"
+    done
+}
+
+#--------------------------------------------------------------------------
 # 실행
 #--------------------------------------------------------------------------
 writeFakeCommands
@@ -1572,6 +1601,7 @@ testSkillFrontmatterAlias
 testUsageDisabledSkipsPython
 testWorkspaceWorktreeDedupe
 testWorkspaceWorktreeRepresentativeOutside
+testScopeBoundary
 
 echo ""
 echo "통과 ${passed} · 실패 ${failed}"

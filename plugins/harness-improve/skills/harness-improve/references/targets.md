@@ -11,7 +11,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/skills/harness-improve/scripts/discover.py [--scop
 - `--scan DIR`: 이번 실행에만 `workspace_dirs` 처럼 포함한다. **별도 `scan_roots` 설정은 없다** — 계속 쓸 경로면 기존 설정의 `workspace_dirs` 에 추가한다.
 - 탐색 깊이 4, 제외 이름 `.git` `.bares` `node_modules` `archive` `.venv` `dist` `build`.
 - mtime 캐시는 두지 않는다.
-- worktree 는 `git rev-parse --path-format=absolute --git-common-dir` 를 realpath 로 정규화한 common dir 를 키로 repo 단위로 합친다. 대표 worktree 는 **cwd · 지정 repo → 기본 브랜치 worktree → 최신 mtime** 순으로 고른다. `harness-rebuild` 의 workspace 스킬 스캔도 같은 규칙으로 중복 worktree 를 합친다.
+- worktree 는 repo 단위로 합쳐 대표 하나만 본다. 합치는 키 · 대표 선택 규칙은 `harness-rebuild` 플러그인의 `skills/harness-rebuild/references/analysis.md`「3. 스킬 전 계층 대조」가 원본이다 (workspace 스킬 스캔도 같은 규칙).
 
 ## 대상 분류
 

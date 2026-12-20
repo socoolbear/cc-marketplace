@@ -44,3 +44,5 @@ socoolbear 의 개인용 Claude Code 플러그인 마켓플레이스. 플러그�
 
 - 플러그인의 모드·산출물 구조를 바꾸는 변경은 같은 커밋에서 해당 플러그인의 규약 문서와 README 표를 갱신
 - 작업 중 거짓으로 판명된 문서 문장은 같은 커밋에서 수정
+- 트리거 · 역할 경계를 바꾸면 `plugin.json` · `marketplace.json` · 루트/플러그인 README · `SKILL.md` · `references` · `docs/evolution` 를 함께 확인하고, 옛 문구가 남지 않았는지 `rg` 로 확인한다
+- 진화 기록 (`docs/evolution/<플러그인>.md`) 은 구현 · 시험 · 검증이 끝난 뒤 실제 diff 를 기준으로 적는다

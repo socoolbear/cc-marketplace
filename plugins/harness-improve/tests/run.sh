@@ -409,6 +409,49 @@ testPublicGuard() {
 }
 
 #--------------------------------------------------------------------------
+# 5. 경계 — 재료 수집은 harness-rebuild analyze, 판정 · 제안 · 반영은 harness-improve
+#--------------------------------------------------------------------------
+testScopeBoundary() {
+    local skill="${PLUGIN_ROOT}/skills/harness-improve/SKILL.md"
+    local checks="${PLUGIN_ROOT}/skills/harness-improve/references/checks.md"
+    local targets="${PLUGIN_ROOT}/skills/harness-improve/references/targets.md"
+    local review="${PLUGIN_ROOT}/skills/harness-improve/references/review.md"
+    local plugin_json="${PLUGIN_ROOT}/.claude-plugin/plugin.json"
+    local marketplace="${PLUGIN_ROOT}/../../.claude-plugin/marketplace.json"
+    local content
+
+    content="$(cat "${skill}")"
+    checkContains "경계: SKILL.md 첫머리 경계 표시" "**경계**" "${content}"
+    checkContains "경계: SKILL.md 재료 수집은 harness-rebuild analyze" "재료 수집(중복 · 상시 로드 비용 · 사용 기록 분석)은" "${content}"
+    checkContains "경계: SKILL.md 판정 · 제안 · 승인 · 반영 · 진화 기록 소유" "판정 · 제안 · 승인 · 반영 · 진화 기록" "${content}"
+
+    content="$(cat "${checks}")"
+    checkContains "경계: checks.md 가 rebuild analysis.md 를 원본으로 가리킴" "skills/harness-rebuild/references/analysis.md" "${content}"
+    checkContains "경계: checks.md 가 rebuild config.md 를 원본으로 가리킴" "skills/harness-rebuild/references/config.md" "${content}"
+    checkContains "경계: checks.md unusedSkills 표현 통일" "unusedSkills" "${content}"
+    checkContains "경계: checks.md 스킬 단위 검토 후보(개별 삭제 아님) 표현" "스킬 단위 검토 후보(개별 삭제 아님)" "${content}"
+    checkNotContains "경계: checks.md 스킬 제거 후보 표현 없음" "스킬 제거 후보" "${content}"
+
+    content="$(cat "${targets}")"
+    checkContains "경계: targets.md 가 rebuild analysis.md 를 원본으로 가리킴" "skills/harness-rebuild/references/analysis.md" "${content}"
+    checkNotContains "경계: targets.md 에 worktree 규칙 재서술 없음" "git rev-parse --path-format=absolute --git-common-dir" "${content}"
+
+    content="$(cat "${review}")"
+    checkContains "경계: review.md 에 설명 문구 모순 검토 항목" "description · README · SKILL · 매니페스트 문구" "${content}"
+    checkContains "경계: review.md 에 이전 소유 트리거 잔존 검토 항목" "이전 소유의 트리거 문구" "${content}"
+
+    content="$(cat "${plugin_json}")"
+    checkContains "경계: plugin.json 설명에 rebuild analyze 경계" "harness-rebuild analyze" "${content}"
+    checkContains "경계: plugin.json 설명에 harness-improve 판정 경계" "판정 · 제안 · 승인 · 반영 · 진화 기록" "${content}"
+
+    if [[ -f "${marketplace}" ]]; then
+        content="$(cat "${marketplace}")"
+        checkContains "경계: marketplace.json 설명에 rebuild analyze 경계" "harness-rebuild analyze" "${content}"
+        checkContains "경계: marketplace.json 설명에 harness-improve 판정 경계" "판정 · 제안 · 승인 · 반영 · 진화 기록" "${content}"
+    fi
+}
+
+#--------------------------------------------------------------------------
 # 실행
 #--------------------------------------------------------------------------
 testPolicyCheck
@@ -417,6 +460,7 @@ testDiscoverWorktree
 testDiscoverRepoScope
 testDiscoverLatestMtime
 testPublicGuard
+testScopeBoundary
 
 echo ""
 echo "통과 ${passed} · 실패 ${failed}"

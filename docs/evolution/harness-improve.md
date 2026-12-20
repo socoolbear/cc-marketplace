@@ -2,6 +2,23 @@
 
 최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 흐름과 결정 기록 규칙. 판정마다 근거와 재검토 조건을 단다.
 
+## 2026-12-20 — 경계 정리: 재료 수집은 rebuild analyze, 판정 · 제안 · 반영은 harness-improve (0.2.0)
+
+자료: 사용자 요청 (2026-12-20) — `harness-rebuild` 와 `harness-improve` 의 문서 · 설명 겹침 정리.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 모순 해결 | `SKILL.md` 첫머리에 경계 한 줄 — 재료 수집(중복 · 상시 로드 비용 · 사용 기록 분석)은 `harness-rebuild` 의 `analyze`, 판정 · 제안 · 승인 · 반영 · 진화 기록은 `harness-improve`. `plugin.json` · `marketplace.json` · `README.md` 설명에도 같은 경계를 반영 | 두 스킬의 설명이 "중복 스킬 정리"를 함께 내세워 사용자가 트리거를 헷갈렸다. 의도적 공유(analyze · skillCost · skillUsage · 설정 파일 재사용)는 유지 | 경계가 실제 사용에서 다시 흐려지면 |
+| 정리 | `references/checks.md` 의 `skillUsage` 필드 · 옵션 규칙 재서술과 `references/targets.md` 의 worktree 규칙 재서술을 `harness-rebuild` 플러그인의 `references/analysis.md` · `references/config.md` 를 가리키는 짧은 참조로 줄인다. 다른 플러그인 자료를 상대 링크로 연결하지 않고 경로만 글로 가리킨다 | 같은 규칙을 두 곳에서 고치면 어긋난다. 스킬 자료는 스킬 디렉토리 안에 두고 링크는 실재해야 한다(AGENTS.md) | 두 스킬의 자료 구조가 합쳐지거나 한 플러그인으로 옮기면 |
+| 모순 해결 | `unusedSkills` 를 `references/checks.md` 에서 "스킬 단위 검토 후보(개별 삭제 아님)"로 통일 (전체 점검 항목 포함) | `harness-rebuild` 쪽 표현과 맞춘다. 개별 삭제가 아니라 판정 · 제안의 재료다 | — |
+| 반영 | `plugin.json` · `marketplace.json` 0.2.0 · `README.md` · 루트 `README.md` · 이 결정 기록 | 버전 · 설명 변경을 같은 회차에 맞춘다 | — |
+| 반영 | 회귀 검사 — `plugins/harness-improve/tests/run.sh` 의 `testScopeBoundary` 가 `SKILL.md` 첫머리 경계 한 줄, `checks.md` · `targets.md` 의 rebuild 자료 참조와 `unusedSkills` 표현, `plugin.json` · `marketplace.json` 설명의 경계를 확인하고, `plugins/harness-rebuild/tests/run.sh` 의 `testScopeBoundary` 가 rebuild 문서에 `harness-improve` 소유 경계가 있는지 확인한다 | 같은 겹침이 다시 생기지 않게 시험이 실패하도록 한다 | 경계 문구나 참조 구조를 의도적으로 바꿀 때 시험도 함께 고친다 |
+| 반영 | 재발 방지 규칙 — `AGENTS.md` 「문서 유지 규칙」 에 트리거 · 역할 경계 변경 시 `plugin.json` · `marketplace.json` · 루트/플러그인 README · `SKILL.md` · `references` · `docs/evolution` 를 함께 확인하고 `rg` 로 옛 문구가 남았는지 보라는 항목과 진화 기록은 구현 · 시험 · 검증 뒤 실제 diff 로 적는다는 항목을 더한다. `references/review.md` 적대적 검토 관점에 description · README · SKILL · 매니페스트 문구 모순과 이전 소유 트리거 잔존을 더한다 | 문서 · 설명 겹침이 다시 생기지 않게 작업 규칙과 리뷰 체크에 남긴다 | 규칙이 실제 변경 흐름과 맞지 않게 되면 |
+
+동작 변경은 없다(문서 · 설명만 바꿈) — eval 을 추가하지 않는다.
+
+되돌리는 법: `plugin.json` · `marketplace.json` 을 0.1.0 으로 되돌리고 이 회차의 설명 · 문서 변경을 되돌린다.
+
 ## 2026-12-20 — 첫 구현: 하네스 개선 단일 흐름 플러그인 (0.1.0)
 
 자료: 사용자 요청 (2026-12-20) — 기존 repo 전용 evolve 스킬과 흩어진 점검 (verify.sh · health.sh · analyze --usage · dotfiles 주기 장비 점검) 을 하나의 흐름으로 합치고, 자료 반영 · 최신 자료 조사 · 중복 · 불필요 스킬 정리를 장비 · workspace · repo · cc-marketplace 전체 대조와 승인 분리로 처리한다.

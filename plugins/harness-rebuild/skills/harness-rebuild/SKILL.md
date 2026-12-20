@@ -1,11 +1,13 @@
 ---
 name: harness-rebuild
-description: "하네스 초기화·재구성·백업 분석·필요한 것만 재설치. 현재 설정과 설치 산출물을 백업하고 Claude Code 를 최초 설치 상태로 되돌린 뒤, 백업을 분석해 중복 스킬 · 불필요한 플러그인 · 고아 캐시 · MCP 를 정리하고 원하는 상태만 반영한다. 사용자가 「하네스 초기화」「하네스 재구성」「처음부터 다시 세팅」「백업 후 필요한 것만 재설치」라고 하면 이 스킬을 사용한다."
+description: "하네스 초기화·재구성·백업 분석·원하는 상태만 재설치. 현재 설정과 설치 산출물을 백업하고 Claude Code 를 최초 설치 상태로 되돌린 뒤, 백업을 분석해 중복 스킬 · 불필요한 플러그인 · 고아 캐시 · MCP 후보를 보고하고 원하는 상태만 반영한다. 사용자가 「하네스 초기화」「하네스 재구성」「처음부터 다시 세팅」「백업 후 필요한 것만 재설치」라고 하면 이 스킬을 사용한다. 개선 제안 · 중복 스킬 정리 · 일상 개선은 harness-improve 가 맡는다."
 ---
 
 # harness-rebuild — 백업 · 초기화 · 재구성
 
-설정과 설치 산출물을 백업하고, Claude Code 를 최초 설치 상태로 되돌린 뒤, 백업을 분석해 필요한 것만 다시 설치·복원한다.
+설정과 설치 산출물을 백업하고, Claude Code 를 최초 설치 상태로 되돌린 뒤, 백업을 분석해 원하는 상태만 다시 설치·복원한다.
+
+**경계**: 초기화 · 재구성 · 백업 분석 · 원하는 상태만 재설치가 이 스킬의 일이다. 개선 제안 · 중복 스킬 정리 · 일상 개선은 `harness-improve` 가 맡는다. `analyze` 는 중복 · 불필요 후보를 보고만 한다.
 
 ## 사용법
 
@@ -30,7 +32,7 @@ ${CLAUDE_PLUGIN_ROOT}/skills/harness-rebuild/scripts/harness-rebuild.sh rollback
 ```
 
 - `analyze` 는 `report.md` 와 `plan.json` 을 `${HARNESS_REBUILD_STATE_DIR:-$HOME/.local/state/harness-rebuild}/` 에 쓰고 요약을 출력한다. 아무것도 바꾸지 않는다. 켜진 플러그인 · 사용자 · workspace 스킬의 description 바이트 크기와 대략 토큰(`ceil(바이트 / 4)`), 트리거 누락 · 중복을 보고하고 플러그인 유지/제거 제안을 낸다. 스킬 문구는 고치지 않는다.
-- `--usage` 는 최근 세션 기록(`${CLAUDE_DIR}/projects/*/*.jsonl`, 서브에이전트 제외)에서 Skill 도구 호출과 슬래시 명령을 세어 안 씀 후보를 보고한다 (선택 · 기본 꺼짐, 켤 때만 Python 3 스캐너 실행). `skillUsage.invocations` · `invocationTotal` 은 Skill 도구 호출만, `slashInvocations` · `slashInvocationTotal` 은 슬래시 명령만 센다. `skillUsage.plugins[]` 에 플러그인별 스킬 호출 · 슬래시(플러그인:이름 · 이름만) · 세션 수 · 훅 · 명령을 남기고 스킬 이름은 디렉터리 이름과 frontmatter `name` 을 둘 다 인정한다. 훅 · 명령이 있는 플러그인은 플러그인 단위 미사용 후보로 단정하지 않지만, 호출 0 인 스킬은 스킬 단위 후보(`unusedSkills`)로 남는다. `--usage-days N` 은 기간(N일, `0`=제한 없음, 기본 30), `--usage-max-files N` 은 파일 상한(기본 200)이다. 기록이 없으면 “사용 기록 없음”으로 구분하고, 출력 · 보고서에는 스킬 이름 · 호출 횟수 집계만 쓴다. 안 씀 후보는 보고 · 제안만 하고 자동 삭제하지 않는다. `apply` 기본값은 스캔하지 않으며 설정 `usage_scan: true` 나 `--usage` 로 켤 수 있다.
+- `--usage` 는 최근 세션 기록(`${CLAUDE_DIR}/projects/*/*.jsonl`, 서브에이전트 제외)에서 Skill 도구 호출과 슬래시 명령을 세어 안 씀 후보를 보고한다 (선택 · 기본 꺼짐, 켤 때만 Python 3 스캐너 실행). `skillUsage.invocations` · `invocationTotal` 은 Skill 도구 호출만, `slashInvocations` · `slashInvocationTotal` 은 슬래시 명령만 센다. `skillUsage.plugins[]` 에 플러그인별 스킬 호출 · 슬래시(플러그인:이름 · 이름만) · 세션 수 · 훅 · 명령을 남기고 스킬 이름은 디렉터리 이름과 frontmatter `name` 을 둘 다 인정한다. 훅 · 명령이 있는 플러그인은 플러그인 단위 미사용 후보로 단정하지 않지만, 호출 0 인 스킬은 스킬 단위 검토 후보(개별 삭제 아님)로 `unusedSkills` 에 남는다. `--usage-days N` 은 기간(N일, `0`=제한 없음, 기본 30), `--usage-max-files N` 은 파일 상한(기본 200)이다. 기록이 없으면 “사용 기록 없음”으로 구분하고, 출력 · 보고서에는 스킬 이름 · 호출 횟수 집계만 쓴다. 안 씀 후보는 보고 · 제안만 하고 자동 삭제하지 않는다. `apply` 기본값은 스캔하지 않으며 설정 `usage_scan: true` 나 `--usage` 로 켤 수 있다.
 - `backup` 은 `${HARNESS_REBUILD_BACKUP_DIR:-$HOME/backup_dotfiles}/harness-rebuild-<host>-<YYYYmmdd-HHMMSS>.tar.gz` 를 만든다 (폴더 700 · 파일 600).
 - `apply --dry-run` 은 계획만 보여 주고 백업 · 초기화 · 변경을 하지 않는다. `--yes` 없이 TTY 가 아니면 계획만 출력하고 끝낸다.
 - `--archive FILE` 로 이미 만든 백업을 분석 · 복원 입력으로 쓸 수 있다.
@@ -51,7 +53,7 @@ ${CLAUDE_PLUGIN_ROOT}/skills/harness-rebuild/scripts/harness-rebuild.sh rollback
 
 | 경로 | 내용 |
 |---|---|
-| `${HARNESS_REBUILD_STATE_DIR:-$HOME/.local/state/harness-rebuild}/report.md` | 분석 보고서 (설정 키 diff · 플러그인 · 스킬 계층 표 · 중복/충돌 · 정리 후보 · 스킬 description 로드 비용 · 안 쓰는 후보 · 플러그인 단위 제안 · MCP · 복원 후보) |
+| `${HARNESS_REBUILD_STATE_DIR:-$HOME/.local/state/harness-rebuild}/report.md` | 분석 보고서 (설정 키 diff · 플러그인 · 스킬 계층 표 · 중복/충돌 · 제거 후보 · 스킬 description 로드 비용 · 안 쓰는 후보 · 플러그인 단위 제안 · MCP · 복원 후보) |
 | `${HARNESS_REBUILD_STATE_DIR:-$HOME/.local/state/harness-rebuild}/plan.json` | 기계가 읽는 계획 |
 | `${HARNESS_REBUILD_STATE_DIR:-$HOME/.local/state/harness-rebuild}/apply-report.md` | 반영 결과와 되돌리기 안내 |
 | `${HARNESS_REBUILD_STATE_DIR:-$HOME/.local/state/harness-rebuild}/rollback-report.md` | 되돌리기 결과 |
