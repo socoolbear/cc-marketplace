@@ -1,6 +1,6 @@
 # catchup 진화 기록
 
-최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절.
+최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절.
 
 ## 2026-11-02 — 공식 "이전 대화 조회" 문구 검토 (1.0.0, 변경 없음)
 

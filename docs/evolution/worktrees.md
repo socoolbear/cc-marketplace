@@ -1,6 +1,6 @@
 # worktrees 진화 기록
 
-최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절.
+최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절.
 
 ## 2026-12-03 — 플러그인 삭제
 

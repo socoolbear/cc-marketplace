@@ -159,12 +159,12 @@ extractSkillCandidates() {
               | $rows
               | unique_by(.name)
               | .[]
-              | ["plugin", $plugin.id, $plugin.name, $plugin.action, .name, .layer, .source, .path]
+              | ["plugin", $plugin.id, $plugin.name, $plugin.action, .name, .layer, .source, .path, (.frontmatterName // "")]
             ]
             + [ $entries[] | select(.layer == "user")
-                | ["user", "-", "-", "-", .name, .layer, .source, .path] ]
+                | ["user", "-", "-", "-", .name, .layer, .source, .path, (.frontmatterName // "")] ]
             + [ $entries[] | select(.layer == "workspace")
-                | ["workspace", "-", "-", "-", .name, .layer, .source, .path] ]
+                | ["workspace", "-", "-", "-", .name, .layer, .source, .path, (.frontmatterName // "")] ]
         )
         | .[]
         | @tsv
@@ -195,13 +195,13 @@ buildSkillEntriesJson() {
     local enabled_plugins=$1 skills_class=$2 out=$3
     local candidates="${AN_WORK}/skill-candidates.tsv"
     local entries_ndjson="${AN_WORK}/skill-entries.ndjson"
-    local scope plugin_id plugin_name plugin_action name layer source path
+    local scope plugin_id plugin_name plugin_action name layer source path frontmatter_name
     local skill_file description description_json state bytes tokens trigger_json
 
     extractSkillCandidates "${enabled_plugins}" "${skills_class}" "${candidates}"
     : >"${entries_ndjson}"
 
-    while IFS=$'\t' read -r scope plugin_id plugin_name plugin_action name layer source path; do
+    while IFS=$'\t' read -r scope plugin_id plugin_name plugin_action name layer source path frontmatter_name; do
         [[ -n "${name}" && -n "${path}" ]] || continue
         [[ "${plugin_id}" == "-" ]] && plugin_id=""
         [[ "${plugin_name}" == "-" ]] && plugin_name=""
@@ -213,6 +213,9 @@ buildSkillEntriesJson() {
         if [[ -r "${skill_file}" && -f "${skill_file}" ]]; then
             description=$(skillFileDescription "${skill_file}")
             state="ok"
+            if [[ -z "${frontmatter_name}" ]]; then
+                frontmatter_name=$(skillFileFrontmatterName "${skill_file}") || true
+            fi
             if [[ -z "${description}" ]]; then
                 state="missing"
             fi
@@ -243,6 +246,7 @@ buildSkillEntriesJson() {
             --arg pluginName "${plugin_name}" \
             --arg pluginAction "${plugin_action}" \
             --arg name "${name}" \
+            --arg frontmatterName "${frontmatter_name}" \
             --arg layer "${layer}" \
             --arg source "${source}" \
             --arg path "${path}" \
@@ -258,6 +262,7 @@ buildSkillEntriesJson() {
                 pluginName: (if $pluginName == "" then null else $pluginName end),
                 pluginAction: (if $pluginAction == "" then null else $pluginAction end),
                 name: $name,
+                frontmatterName: (if $frontmatterName == "" then null else $frontmatterName end),
                 layer: $layer,
                 source: $source,
                 path: $path,
@@ -301,95 +306,76 @@ buildSkillEntriesJson() {
     rm -f "${candidates}" "${entries_ndjson}" 2>/dev/null || true
 }
 
+installedPluginInstallPath() {
+    local id=$1
+
+    [[ -f "${INSTALLED}" ]] || return 0
+    jq -r --arg id "${id}" '
+        [ .plugins[$id][]? | select((.scope // "user") == "user") | .installPath // empty ] | last // empty
+    ' "${INSTALLED}" 2>/dev/null || true
+}
+
+buildUsagePluginMeta() {
+    local enabled_plugins=$1 entries=$2 out=$3
+    local ndjson="${AN_WORK}/usage-plugin-meta.ndjson"
+    local id name root skills_json commands_json has_hooks command_md command_name
+
+    : >"${ndjson}"
+    while IFS=$'\t' read -r id name; do
+        [[ -n "${id}" ]] || continue
+        skills_json=$(jq -c --arg id "${id}" '
+            [ .[] | select(.scope == "plugin" and .pluginId == $id)
+              | (.name, .frontmatterName)
+              | select(type == "string" and length > 0) ]
+            | unique
+        ' "${entries}")
+        root=$(installedPluginInstallPath "${id}")
+        if [[ -z "${root}" || ! -d "${root}" ]]; then
+            root=$(jq -r --arg id "${id}" '[.[] | select(.scope == "plugin" and .pluginId == $id and ((.path // "") | length > 0)) | .path] | first // ""' "${entries}")
+            if [[ -n "${root}" ]]; then
+                root="${root%/skills/*}"
+            fi
+        fi
+
+        commands_json="[]"
+        if [[ -n "${root}" && -d "${root}/commands" ]]; then
+            commands_json=$(
+                for command_md in "${root}"/commands/*.md; do
+                    [[ -f "${command_md}" ]] || continue
+                    command_name=$(basename "${command_md}" .md)
+                    printf '%s\n' "${command_name}"
+                done | LC_ALL=C sort | jq -R -s 'split("\n") | map(select(length > 0))'
+            )
+        fi
+
+        has_hooks=false
+        if [[ -n "${root}" && -f "${root}/hooks/hooks.json" ]]; then
+            has_hooks=true
+        fi
+
+        jq -cn \
+            --arg id "${id}" \
+            --arg name "${name}" \
+            --argjson skills "${skills_json}" \
+            --argjson commands "${commands_json}" \
+            --argjson hasHooks "${has_hooks}" \
+            '{id: $id, name: $name, skills: $skills, commands: $commands, hasHooks: $hasHooks}' >>"${ndjson}"
+    done < <(jq -r '.[] | [.id, .name] | @tsv' "${enabled_plugins}")
+
+    jq -s '.' "${ndjson}" >"${out}"
+    rm -f "${ndjson}" 2>/dev/null || true
+}
+
 scanUsageRawJson() {
-    local out=$1
-    local projects_dir="${CLAUDE_DIR}/projects"
-    local enabled=false days max_files days_json
-    local files_all="${AN_WORK}/usage-files-all.txt"
-    local files_sorted="${AN_WORK}/usage-files-sorted.txt"
-    local files_selected="${AN_WORK}/usage-files-selected.txt"
-    local invocations_raw="${AN_WORK}/usage-invocations-raw.txt"
-    local counts_ndjson="${AN_WORK}/usage-counts.ndjson"
-    local total_files=0 selected_count=0 scanned=0 skipped=0 capped=false
-    local file skill calls status
+    local enabled_plugins=$1 entries=$2 out=$3
+    local days max_files days_json
+    local plugin_meta="${AN_WORK}/usage-plugin-meta.json"
+    local scan_args=(--projects "${CLAUDE_DIR}/projects")
 
     days="${USAGE_DAYS_ARG:-${CFG_USAGE_DAYS}}"
     [[ "${days}" =~ ^[0-9]+$ ]] || days=30
     max_files="${USAGE_MAX_FILES_ARG:-${CFG_USAGE_MAX_FILES}}"
     [[ "${max_files}" =~ ^[1-9][0-9]*$ ]] || max_files=200
-
-    if [[ -n "${USAGE_SCAN}" || "${CFG_USAGE_SCAN}" == "1" ]]; then
-        enabled=true
-    fi
-
-    : >"${files_all}"
-    : >"${files_sorted}"
-    : >"${files_selected}"
-    : >"${invocations_raw}"
-    : >"${counts_ndjson}"
-
-    if [[ "${enabled}" == "true" && -d "${projects_dir}" ]]; then
-        if (( days > 0 )); then
-            find "${projects_dir}" -type f -name '*.jsonl' -mtime "-${days}" 2>/dev/null | LC_ALL=C sort >"${files_all}" || true
-        else
-            find "${projects_dir}" -type f -name '*.jsonl' 2>/dev/null | LC_ALL=C sort >"${files_all}" || true
-        fi
-    fi
-
-    if [[ -s "${files_all}" ]]; then
-        while IFS= read -r file; do
-            [[ -n "${file}" ]] || continue
-            printf '%s\t%s\n' "$(fileMtimeSeconds "${file}")" "${file}"
-        done <"${files_all}" | sort -rn -k1,1 >"${files_sorted}"
-        total_files=$(wc -l <"${files_sorted}" | tr -d ' ')
-        if (( total_files > max_files )); then
-            capped=true
-            head -n "${max_files}" "${files_sorted}" | cut -f2- >"${files_selected}"
-        else
-            cut -f2- "${files_sorted}" >"${files_selected}"
-        fi
-        selected_count=$(wc -l <"${files_selected}" | tr -d ' ')
-
-        while IFS= read -r file; do
-            [[ -n "${file}" ]] || continue
-            if [[ ! -r "${file}" || ! -f "${file}" ]]; then
-                skipped=$((skipped + 1))
-                continue
-            fi
-            if jq -R -r '
-                    fromjson?
-                    | . as $event
-                    | (
-                        (($event.message? | if type == "object" then .content[]? else empty end)),
-                        (($event.content? | if type == "array" then .[] else empty end))
-                      )
-                    | select(type == "object" and .type == "tool_use" and .name == "Skill")
-                    | (.input? | if type == "object" then (.skill // .name // empty) else empty end)
-                    | select(type == "string" and length > 0)
-                ' "${file}" 2>/dev/null >>"${invocations_raw}"; then
-                scanned=$((scanned + 1))
-            else
-                skipped=$((skipped + 1))
-            fi
-        done <"${files_selected}"
-    fi
-
-    if [[ -s "${invocations_raw}" ]]; then
-        while IFS=$'\t' read -r skill calls; do
-            [[ -n "${skill}" ]] || continue
-            jq -cn --arg skill "${skill}" --argjson calls "${calls}" '{skill: $skill, calls: $calls}' >>"${counts_ndjson}"
-        done < <(LC_ALL=C sort "${invocations_raw}" | uniq -c \
-            | awk '{ count = $1; $1 = ""; sub(/^[[:space:]]+/, ""); printf "%s\t%s\n", $0, count }' \
-            | LC_ALL=C sort -t$'\t' -k2,2nr -k1,1)
-    fi
-
-    if [[ "${enabled}" != "true" ]]; then
-        status="disabled"
-    elif (( scanned == 0 )); then
-        status="no-records"
-    else
-        status="ok"
-    fi
 
     if (( days > 0 )); then
         days_json="${days}"
@@ -397,31 +383,37 @@ scanUsageRawJson() {
         days_json="null"
     fi
 
-    jq -n \
-        --arg status "${status}" \
-        --argjson enabled "${enabled}" \
-        --argjson scanned "${scanned}" \
-        --argjson skipped "${skipped}" \
-        --argjson total "${total_files}" \
-        --argjson selected "${selected_count}" \
-        --argjson capped "${capped}" \
-        --argjson days "${days_json}" \
-        --argjson maxFiles "${max_files}" \
-        --slurpfile invocations "${counts_ndjson}" \
-        '{
-            enabled: $enabled,
-            status: $status,
-            scannedFiles: $scanned,
-            skippedFiles: $skipped,
-            totalFiles: $total,
-            selectedFiles: $selected,
-            capped: $capped,
-            windowDays: $days,
-            maxFiles: $maxFiles,
-            invocations: ($invocations | sort_by([(-.calls), .skill]))
-        }' >"${out}"
+    buildUsagePluginMeta "${enabled_plugins}" "${entries}" "${plugin_meta}"
 
-    rm -f "${files_all}" "${files_sorted}" "${files_selected}" "${invocations_raw}" "${counts_ndjson}" 2>/dev/null || true
+    if [[ -z "${USAGE_SCAN}" && "${CFG_USAGE_SCAN}" != "1" ]]; then
+        jq -n --argjson days "${days_json}" --argjson maxFiles "${max_files}" --slurpfile plugins "${plugin_meta}" '
+            {
+                enabled: false,
+                status: "disabled",
+                scannedFiles: 0,
+                skippedFiles: 0,
+                totalFiles: 0,
+                selectedFiles: 0,
+                capped: false,
+                windowDays: $days,
+                maxFiles: $maxFiles,
+                invocations: [],
+                slashInvocations: [],
+                plugins: $plugins[0]
+            }' >"${out}"
+        rm -f "${plugin_meta}" 2>/dev/null || true
+        return 0
+    fi
+
+    if ! command -v python3 >/dev/null 2>&1; then
+        die "python3 가 필요합니다 — 사용 기록 스캔(--usage)에 필요합니다"
+    fi
+
+    scan_args+=(--days "${days}" --max-files "${max_files}" --plugin-meta "${plugin_meta}" --enabled)
+    PYTHONDONTWRITEBYTECODE=1 python3 "${SCRIPT_DIR}/usage_scan.py" "${scan_args[@]}" >"${out}" \
+        || die "사용 기록 스캔(usage_scan.py)에 실패했습니다"
+    jq -e 'type == "object"' "${out}" >/dev/null 2>&1 || die "사용 기록 스캔 결과를 JSON 객체로 읽지 못했습니다"
+    rm -f "${plugin_meta}" 2>/dev/null || true
 }
 
 buildSkillModelsJson() {
@@ -435,9 +427,11 @@ buildSkillModelsJson() {
         def planSkill:
             {
                 name: .name,
+                frontmatterName: (.frontmatterName // null),
                 layer: .layer,
                 source: .source,
                 path: .path,
+                calls: (.calls // 0),
                 descriptionState: .descriptionState,
                 descriptionBytes: .descriptionBytes,
                 estimatedTokens: .estimatedTokens,
@@ -453,21 +447,39 @@ buildSkillModelsJson() {
                 {prefix: "", name: $parts[0]}
               end;
 
+        def entryNames($entry):
+            [ $entry.name, ($entry.frontmatterName // "") ]
+            | map(select(type == "string" and length > 0))
+            | unique;
+
+        def entryHasName($entry; $name):
+            (entryNames($entry) | index($name)) != null;
+
+        def prefixMatchesPlugin($entry; $prefix):
+            ($entry.scope == "plugin")
+            and ($entry.pluginName == $prefix or $entry.pluginId == $prefix);
+
+        def matchesEntry($entry; $invocation):
+            if $invocation.prefix != "" then
+                prefixMatchesPlugin($entry; $invocation.prefix)
+                and entryHasName($entry; $invocation.name)
+              else
+                entryHasName($entry; $invocation.name)
+              end;
+
+        def usageOf($usage; $id):
+            (($usage.plugins // []) | map(select(.plugin == $id)) | first // null)
+            | if . == null then
+                {plugin: $id, skillCalls: 0, slashCalls: 0, slashBareCalls: 0, sessionCount: 0, hasHooks: false, commands: []}
+              else . end;
+
         $plugins[0] as $P
         | $entries[0] as $E
         | $usageRaw[0] as $U
-        | ($U.invocations | map(. + splitInvocation)) as $I
+        | (($U.invocations // []) | map(. + splitInvocation)) as $I
         | [ $E[] as $entry
             | ($I
-               | map(select(
-                   if .prefix != "" then
-                       ($entry.scope == "plugin"
-                        and ($entry.pluginName == .prefix or $entry.pluginId == .prefix)
-                        and $entry.name == .name)
-                   else
-                       $entry.name == .name
-                   end
-                 ))
+               | map(select(matchesEntry($entry; .)))
                | map(.calls)
                | add // 0) as $calls
             | $entry + {calls: $calls}
@@ -481,7 +493,10 @@ buildSkillModelsJson() {
               | ($skills | map(.calls) | add // 0) as $calls
               | ($skills | map(select(.descriptionFindings | length > 0)) | length) as $issueSkills
               | ($skills | map(select(.calls == 0)) | length) as $unusedCount
-              | ($usageOk and ($skills | length) > 0 and $calls == 0) as $unused
+              | usageOf($U; $plugin.id) as $usageStats
+              | ($usageStats.skillCalls + $usageStats.slashCalls + $usageStats.slashBareCalls) as $totalCalls
+              | (($usageStats.hasHooks == true) or (($usageStats.commands // []) | length > 0)) as $hasEntry
+              | ($usageOk and ($skills | length) > 0 and $totalCalls == 0 and ($hasEntry | not)) as $unused
               | ($skills | length) as $skillCount
               | {
                   id: $plugin.id,
@@ -493,16 +508,20 @@ buildSkillModelsJson() {
                   descriptionBytes: $bytes,
                   estimatedTokens: $tokens,
                   usageStatus: $U.status,
-                  callCount: (if $usageOk then $calls else null end),
+                  callCount: (if $usageOk then $totalCalls else null end),
                   unusedSkillCount: (if $usageOk then $unusedCount else null end),
                   descriptionIssueCount: $issueSkills,
+                  hasHooks: $usageStats.hasHooks,
+                  commands: ($usageStats.commands // []),
                   summary: (
                       "스킬 \($skillCount)개 · description \($bytes)바이트(약 \($tokens)토큰)"
                       + (if $usageOk then
-                            " · 호출 \($calls)회 · 안 씀 후보 \($unusedCount)/\($skillCount)"
+                            " · 호출 \($totalCalls)회 · 안 씀 후보 \($unusedCount)/\($skillCount)"
                          elif $U.status == "no-records" then " · 사용 기록 없음"
                          else " · 사용 기록 미점검" end)
                       + (if $issueSkills > 0 then " · description 문제 \($issueSkills)개 스킬" else "" end)
+                      + (if $usageStats.hasHooks then " · 훅 있음" else "" end)
+                      + (if (($usageStats.commands // []) | length) > 0 then " · 명령 \(($usageStats.commands | length))개" else "" end)
                   )
                 }
             ]
@@ -579,12 +598,18 @@ buildSkillModelsJson() {
                 capped: $U.capped,
                 windowDays: $U.windowDays,
                 maxFiles: $U.maxFiles,
-                invocationTotal: ($U.invocations | map(.calls) | add // 0),
-                invocations: $U.invocations,
+                invocationTotal: (($U.invocations // []) | map(.calls) | add // 0),
+                invocations: ($U.invocations // []),
+                slashInvocationTotal: (($U.slashInvocations // []) | map(.calls) | add // 0),
+                slashInvocations: ($U.slashInvocations // []),
+                plugins: [ $P[] | usageOf($U; .id) ],
                 unusedPlugins: (if $usageOk then
                     [ $P[] as $plugin
                       | ($S | map(select(.scope == "plugin" and .pluginId == $plugin.id))) as $skills
-                      | select(($skills | length) > 0 and (($skills | map(.calls) | add // 0) == 0))
+                      | usageOf($U; $plugin.id) as $usageStats
+                      | ($usageStats.skillCalls + $usageStats.slashCalls + $usageStats.slashBareCalls) as $totalCalls
+                      | select(($skills | length) > 0 and $totalCalls == 0)
+                      | select(($usageStats.hasHooks == true or (($usageStats.commands // []) | length > 0)) | not)
                       | {id: $plugin.id, name: $plugin.name, skillCount: ($skills | length), calls: 0}
                     ]
                   else [] end),
@@ -611,7 +636,7 @@ printSkillUseSummary() {
             say "  스킬 사용 기록: 사용 기록 없음 — 안 씀 판단 안 함"
             ;;
         *)
-            say "  스킬 사용 기록: 파일 $(jq '.skillUsage.scannedFiles' "${plan}")개 · 호출 $(jq '.skillUsage.invocationTotal' "${plan}")회 · 안 씀 후보 플러그인 $(jq '.skillUsage.unusedPlugins | length' "${plan}")개 · 스킬 $(jq '.skillUsage.unusedSkills | length' "${plan}")개"
+            say "  스킬 사용 기록: 파일 $(jq '.skillUsage.scannedFiles' "${plan}")개 · 호출 $(jq '.skillUsage.invocationTotal' "${plan}")회 · 슬래시 $(jq '.skillUsage.slashInvocationTotal' "${plan}")회 · 안 씀 후보 플러그인 $(jq '.skillUsage.unusedPlugins | length' "${plan}")개 · 스킬 $(jq '.skillUsage.unusedSkills | length' "${plan}")개"
             ;;
     esac
 }

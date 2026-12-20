@@ -1,6 +1,6 @@
 # sessions 진화 기록
 
-최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절.
+최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절.
 
 ## 2026-12-19 — child-session `[시작]` 에 목표·문제 한 줄, 서브에이전트 쓰는 법에 Workflow 도구 (2.26.0)
 

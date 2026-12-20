@@ -36,9 +36,9 @@ socoolbear 의 개인용 Claude Code 플러그인 마켓플레이스. 플러그�
 
 ## 진화
 
-플러그인 개선·deprecate·정기 점검은 repo 전용 스킬 `/evolve` (`.claude/skills/evolve/`) 로 한다. 판정 이력은 `docs/evolution/<플러그인>.md` — 플러그인을 고치기 전에 읽는다.
+플러그인 개선·자료 반영·deprecate·중복 스킬 정리·정기 점검은 플러그인 `harness-improve` 의 스킬 `/harness-improve:harness-improve` 로 한다 (`plugins/harness-improve/`). 판정 이력은 `docs/evolution/<플러그인>.md` — 플러그인을 고치기 전에 읽는다. cc-marketplace 를 고치기 전에는 `policy-check.py cc-marketplace` 와 `public-guard.py` 를 지나야 한다.
 
-저장소 상태 점검은 `bash scripts/health.sh` (최근 CI · 지워진 이름 참조, 읽기 전용) 이고 `--verify` 를 주면 검증 명령도 돈다. 출력은 `[FAIL]`·`[WARN]`·`[INFO]` 줄과 마지막 `FAIL n건` 이다 — 다른 저장소의 점검이 이 형식으로 불러 쓰므로 형식을 바꾸면 그쪽도 함께 본다.
+저장소 상태 점검은 수동 · 온디맨드로 `bash scripts/health.sh` (최근 CI · 지워진 이름 참조, 읽기 전용) 를 돌리고 `--verify` 를 주면 검증 명령도 돈다. 출력은 `[FAIL]`·`[WARN]`·`[INFO]` 줄과 마지막 `FAIL n건` 이다 — 다른 저장소의 점검이 이 형식으로 불러 쓰므로 형식을 바꾸면 그쪽도 함께 본다. 저장소 검사는 CI, 장비 점검은 내 dotfiles 관리 장비의 로컬 주 1회 예약이 맡는다.
 
 ## 문서 유지 규칙
 

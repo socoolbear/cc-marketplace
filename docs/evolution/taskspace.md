@@ -1,6 +1,6 @@
 # taskspace 진화 기록
 
-최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절.
+최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절.
 
 ## 2026-12-18 — 큰 결정을 태스크 문서 자리의 ADR 파일로 남긴다 (2.31.0)
 

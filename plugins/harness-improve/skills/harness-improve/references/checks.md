@@ -1,0 +1,100 @@
+# 점검 소유표 · 호출 방법 · 전체 점검 항목
+
+점검은 한 곳에 몰지 않고 소유를 나눈다. harness-improve 는 점검 결과를 **제안의 재료**로 모으고, 같은 점검을 매번 새로 만들지 않는다.
+
+## 소유표
+
+| 점검 | 소유자 | 언제 도나 | 부르는 법 |
+|---|---|---|---|
+| 저장소 검사 (매니페스트 JSON · 버전 일치 · 스킬 링크 · 임시 폴더 지우기 보호 · 플러그인 시험) | `dotfiles` · `cc-marketplace` 저장소의 CI | push · PR, 주 1회 예약, 손 실행 | CI (`.github/workflows/verify.yml`), 손으로는 각 repo 에서 `bash scripts/verify.sh` |
+| 저장소 상태 점검 (최근 CI · 지워진 이름 참조 · `--verify`) | 사람 또는 harness-improve | **수동 · 온디맨드** — 주기 실행에 연결하지 않는다 | `bash scripts/health.sh` (`--verify` 를 주면 `verify.sh` 도 돈다) |
+| 로컬 주기 장비 점검 (`machine.sh` + 기존 자동 수리 + `doctor.sh --device-only` + analyze 진단) | 내 dotfiles 가 관리하는 장비의 로컬 예약 (launchd, 주 1회) | 주 1회 예약만 (`machine-check-scheduled.sh`) | 보고서 `~/.local/state/dotfiles-machine-check/report.json` · `report.md` 를 읽는다 |
+| 세션 훅 (배포 확인 · 규칙 복사 · session start 알림 등) | 훅이 설치된 세션 | 세션 안 즉시 — 주기 점검이 아니다 | 직접 점검 대상으로 돌리지 않는다 |
+| 스킬 비용 · 사용 기록 진단 (`analyze --usage`) | `harness-rebuild` `analyze` | 진단 데이터로만 | 아래 호출 방법 |
+| cc-marketplace 원본의 로컬 주기 검사 | 없음 | 두지 않는다 (저장소 검사는 CI) | — |
+| 다른 사람 장비의 주기 점검 예약 | 없음 | **심지 않는다** — 이 플러그인을 설치한 제3자에게 launchd · cron 을 만들지 않는다 | 이 스킬을 부를 때만 실행 |
+
+- `health.sh` 는 **수동 · 온디맨드** 도구다. 주기 실행에 연결하지 않는다.
+- `analyze` 결과는 **진단 데이터로만** 쓴다. 미사용 후보 · 짧은 description 같은 휴리스틱은 `[FAIL]` · `[WARN]` 으로 올리지 않고 메일 트리거가 아니다.
+- 로컬 주기 점검 보고서에는 analyze 상태가 `ok` · `missing` · `error` 로 붙을 수 있다. `missing` 이어도 계속 진행하고 "확인 불가" 로 다룬다.
+
+## 호출 방법
+
+### `analyze --usage --json`
+
+설치본을 `~/.claude/plugins/installed_plugins.json` 의 `installPath` 로 찾아 부른다.
+
+```bash
+python3 - <<'PY'
+import json, os
+data = json.load(open(os.path.expanduser("~/.claude/plugins/installed_plugins.json")))
+for plugin_id, entries in data.get("plugins", {}).items():
+    if plugin_id.startswith("harness-rebuild@"):
+        for entry in entries:
+            if entry.get("scope", "user") == "user" and entry.get("installPath"):
+                print(entry["installPath"])
+                raise SystemExit
+PY
+```
+
+찾은 `installPath` 로:
+
+```bash
+"${install_path}/skills/harness-rebuild/scripts/harness-rebuild.sh" analyze --usage --json
+```
+
+- `--scope repo` 로 cc-marketplace 저장소 안에서 실행할 때는 **현재 체크아웃 원본**을 기준으로 읽는다. 설치본은 진입점으로만 쓰고, installed/cache 의 사본을 기준으로 판정하지 않는다 (닭-달걀 방지).
+- 설치돼 있지 않으면 "확인 불가" (또는 `missing`) 로 적고 계속한다.
+- 출력에는 스킬 이름 · 호출 횟수 · 플러그인별 통계 같은 집계만 쓴다. 대화 내용 · 세션 경로는 저장 · 출력하지 않는다.
+- `skillUsage.plugins[]` 에는 `plugin`, `skillCalls`, `slashCalls`, `slashBareCalls`, `sessionCount`, `hasHooks`, `commands` 가 있다. `skillUsage.invocations` · `invocationTotal` 은 Skill 도구 호출만, `slashInvocations` · `slashInvocationTotal` 은 슬래시 명령만 센다. `hasHooks` · `commands` 가 있는 플러그인은 플러그인 단위 미사용 후보 · 제거 검토 제안으로 단정하지 않는다. 다만 호출 0 인 스킬은 스킬 단위 검토 후보(`unusedSkills`)로 남는다.
+
+### `verify.sh` · `health.sh`
+
+```bash
+bash scripts/verify.sh        # cc-marketplace 또는 dotfiles repo 루트에서
+bash scripts/health.sh        # 수동 · 온디맨드
+bash scripts/health.sh --verify
+```
+
+### 최신 장비 보고서
+
+`~/.local/state/dotfiles-machine-check/report.json` 이 있으면 `sources.machine` · `sources.doctor` · `sources.analyze` 와 `summary` 를 읽는다. 비밀 값 · 토큰은 들어 있지 않다. 필요하면 `doctor.sh --device-only` · `machine.sh` 를 직접 부른다.
+
+## 전체 점검 항목 (전체 훑기 · 주기 점검)
+
+전체를 얕게 훑을 때는 플러그인마다 아래를 보고 **후보만** 보고한다. 이 목록은 이전 evolve sweep 점검 항목을 빠짐없이 옮긴 것이다. 파일은 승인 전에 쓰지 않는다.
+
+얕은 clone (`git rev-parse --is-shallow-repository` 가 `true`) 이면 먼저 `git fetch --unshallow` 하고, 안 되면 커밋 날짜를 쓰는 점검은 확인 불가로 적는다.
+
+| 점검 | 후보 판정 |
+|---|---|
+| 공식 기능과 겹치는가 ([`sources.md`](sources.md) 공식 기능). 결정 기록에 같은 항목이 기각 · 보류로 있으면 제외 | deprecate |
+| 최근 30일 사용 세션 수가 0 인가 — `harness-rebuild analyze --usage --json` 의 `skillUsage.plugins[]`. 스킬 호출 (`skillCalls`) 과 슬래시 명령 (`slashCalls` · `slashBareCalls`) 을 함께 본다 (스킬 호출만 세어 슬래시로 쓰는 플러그인을 "사용 0" 으로 잘못 보고한 일이 있다). `hooks/hooks.json` 이나 `commands/*.md` 가 있는 플러그인은 플러그인 단위 미사용 후보로 단정하지 않고 켜짐 여부로 본다. 다만 스킬 하나의 호출이 0 이면 그 스킬은 스킬 단위 후보로 적는다 (플러그인 제거 제안은 하지 않는다) | 스킬 제거 · 플러그인 제거 검토 |
+| 결정 기록의 보류 건 중 재검토 조건이 충족됐는가 | 그 보류 건 |
+| 결정 기록이 있는 플러그인에서, 마지막 회차 이후 동작을 바꾼 커밋이 있는데 eval 이 없고 기록에 생략 사유도 없는가 (기록이 없으면 이 점검은 건너뛴다) | 반영 (eval) |
+| 마지막 커밋 (`git log -1 --format=%cs -- plugins/<n> docs/evolution/<n>.md` — 기각만 하고 끝난 회차도 기준이 되도록 기록 파일 포함) 이후 Claude Code CHANGELOG 에 추가된 줄 중 플러그인 · 스킬 · 명령 이름이 들어간 줄이 있는가. CHANGELOG 에는 날짜가 없으므로 기간은 git 이력으로 구한다: `git clone --filter=blob:none --no-checkout --shallow-since=<가장 이른 기준일 - 30일> https://github.com/anthropics/claude-code` (기준일 당일로 자르면 기준 커밋이 빠진다) 후 `git log -1 --format=%H --until=<날짜> -- CHANGELOG.md` 로 기준 커밋을 찾아 `git diff <커밋> HEAD -- CHANGELOG.md` 의 추가 줄을 본다 (GitHub API 는 클라우드 루틴에서 막힌다). 이름이 일반 단어 (`resume` · `extract` · `sessions` 등) 면 줄을 읽고 실제로 관련 있을 때만 올린다 | evolve 권장 → harness-improve 권장 |
+| `hooks/` · `bin/` · `skills/*/scripts/` 에 코드가 있는데 `tests/run.sh` 가 없는가. 결정 기록에 시험을 두지 않는 이유가 있으면 제외 | 반영 (시험) |
+| `health.sh` 의 검증 명령 · CI 실패 (JSON · 버전 일치 · 링크 · 임시 폴더 보호 · 시험), 지워진 플러그인이나 없는 스킬을 가리키는 참조 | 모순 해결 |
+| 마지막 회차 이후 플러그인 · 스킬을 새로 더했거나 `description` 을 바꿨는가 — 아래 「상시 로드 비용 · description 트리거」 로 본다 | 정리 (비대) · 반영 (트리거) |
+
+보고는 위 표의 순서 (deprecate → 미사용 제거 → 보류 재검토 → eval → CHANGELOG → 시험 없음 → 검증 실패 · 참조) 로 상위 5건을 표로: `플러그인 | 후보 판정 | 근거 | 다음 행동 (harness-improve <n>)`. 후보가 없으면 "후보 없음" 한 줄.
+
+반영 회차에서 동작을 바꿨으면 eval 을 추가하거나 추가하지 않는 이유를 결정 기록(`docs/evolution/<플러그인>.md`)에 남긴다.
+
+**무인 실행** (주기 점검으로 불렸을 때) 이면 질문하지 않는다. 실행 프롬프트가 보고 채널을 지정하면 그곳으로, 지정이 없으면 최종 응답 본문이 보고다. "후보 없음" 도 반드시 보고한다 (루틴이 돌았다는 확인). 세션 도구 목록 · auto-memory · 대화 기록처럼 그 환경에서 볼 수 없는 신호는 "확인 불가" 로 적는다. harness-improve 자체는 다른 사람 장비에 예약을 만들지 않는다.
+
+## 상시 로드 비용 · description 트리거
+
+플러그인 · 스킬을 새로 더하거나 바꿀 때 (반영 · 검증 · 전체 점검) 켜진 플러그인을 기준으로 본다.
+
+1. 켜진 플러그인의 스킬 수와 각 `SKILL.md` 머리의 `description` 크기 (바이트 · 대략 토큰) 를 잰다. `analyze` 의 `skillCost` 를 쓰거나 직접 잰다. 상시 로드되는 양이 얼마나 늘었는지 본다.
+2. 각 `description` 에 "언제 쓰고 언제 쓰지 않는지" 트리거가 드러나는지 본다 — 다른 스킬과 같은 말로 불리거나 경계가 없으면 고친다.
+3. 중복 · 불필요 스킬 후보를 적는다 — 쓰이지 않거나 다른 스킬 · 공식 기능과 겹치는 것.
+
+## 적대적 검증 루프
+
+설계 검증 (승인 전 판정 표) 과 구현 검증 (반영 뒤 diff) 에 [`review.md`](review.md) 의 리뷰어 프롬프트 틀과 라운드 규칙을 쓴다. 변경 파일 3개 이상 · 구조적 결정 · 되돌리기 어려움 중 하나면 수행하고, BLOCKER 0건인 라운드에서 멈춘다 (최대 5라운드). 리뷰어의 사실 주장은 반영 전에 직접 확인한다.
+
+## 점검 결과를 제안 표로
+
+점검 후보는 승인 없이 파일을 바꾸지 않는다. 제안 표 (`판정 | 대상 | 분류 | 근거 | 제안 | 승인 단위`) 에 옮기고 장비 · cc-marketplace 승인 묶음을 나눠 받는다. `docs/evolution/<플러그인>.md` 에 기각 · 보류를 남긴다.

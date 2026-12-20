@@ -235,7 +235,8 @@ buildSkillsClassification() {
             (($entries | map(.hash) | unique | length) > 1);
 
         [ split("\n")[] | select(length > 0) | split("\t")
-          | {layer: .[0], name: .[1], source: .[2], path: .[3], hash: .[4], orphan: (.[5] == "1")}
+          | {layer: .[0], name: .[1], source: .[2], path: .[3], hash: .[4], orphan: (.[5] == "1"),
+             frontmatterName: ((.[7] // "") | if . == "" then null else . end)}
         ] as $all
         | ($all | map(select(.layer == "orphan_cache") | .path)) as $markerOrphans
         | ($all | map(select(.layer == "plugin_cache" and .orphan) | (.path | sub("/skills/[^/]+$"; "")))) as $skillOrphans
@@ -711,7 +712,7 @@ writeAnalysisReport() {
             *)
                 capped_note=""
                 [[ "$(jq -r '.skillUsage.capped' "${plan}")" == "true" ]] && capped_note=" · 상한 도달"
-                say "- 스캔: 파일 $(jq '.skillUsage.scannedFiles' "${plan}")개 (상한 $(jq '.skillUsage.maxFiles' "${plan}")개${capped_note} · 건너뜀 $(jq '.skillUsage.skippedFiles' "${plan}")개) · 기간 $(jq -r 'if .skillUsage.windowDays == null then "제한 없음" else ((.skillUsage.windowDays | tostring) + "일") end' "${plan}") · 호출 $(jq '.skillUsage.invocationTotal' "${plan}")회"
+                say "- 스캔: 파일 $(jq '.skillUsage.scannedFiles' "${plan}")개 (상한 $(jq '.skillUsage.maxFiles' "${plan}")개${capped_note} · 건너뜀 $(jq '.skillUsage.skippedFiles' "${plan}")개) · 기간 $(jq -r 'if .skillUsage.windowDays == null then "제한 없음" else ((.skillUsage.windowDays | tostring) + "일") end' "${plan}") · 호출 $(jq '.skillUsage.invocationTotal' "${plan}")회 · 슬래시 $(jq '.skillUsage.slashInvocationTotal' "${plan}")회"
                 say "- 안 씀 후보 플러그인: $(jq -r 'if (.skillUsage.unusedPlugins | length) == 0 then "없음" else (.skillUsage.unusedPlugins | map(.id + " (" + (.skillCount | tostring) + "개 스킬)") | join(", ")) end' "${plan}")"
                 say "- 안 씀 후보 스킬: $(jq -r 'if (.skillUsage.unusedSkills | length) == 0 then "없음" else (.skillUsage.unusedSkills | map(.name + " (" + .source + ")") | join(", ")) end' "${plan}")"
                 if [[ "$(jq '.skillUsage.invocations | length' "${plan}")" != "0" ]]; then
@@ -719,6 +720,18 @@ writeAnalysisReport() {
                     say "| 호출 스킬 | 횟수 |"
                     say "|---|---|"
                     jq -r '.skillUsage.invocations[] | "| " + .skill + " | " + (.calls | tostring) + " |"' "${plan}"
+                fi
+                if [[ "$(jq '.skillUsage.slashInvocations | length' "${plan}")" != "0" ]]; then
+                    say ""
+                    say "| 호출 슬래시 명령 | 횟수 |"
+                    say "|---|---|"
+                    jq -r '.skillUsage.slashInvocations[] | "| " + .command + " | " + (.calls | tostring) + " |"' "${plan}"
+                fi
+                if [[ "$(jq '.skillUsage.plugins | length' "${plan}")" != "0" ]]; then
+                    say ""
+                    say "| 플러그인 | 스킬 호출 | 슬래시 (플러그인:이름) | 슬래시 (이름만) | 세션 | 훅 | 명령 |"
+                    say "|---|---|---|---|---|---|---|"
+                    jq -r '.skillUsage.plugins[] | "| `" + .plugin + "` | " + (.skillCalls | tostring) + " | " + (.slashCalls | tostring) + " | " + (.slashBareCalls | tostring) + " | " + (.sessionCount | tostring) + " | " + (if .hasHooks then "있음" else "-" end) + " | " + ((.commands // []) | if length == 0 then "-" else join(", ") end) + " |"' "${plan}"
                 fi
                 ;;
         esac
@@ -859,7 +872,7 @@ runAnalysis() {
     skill_models="${AN_WORK}/skill-models.json"
     buildEnabledPluginList "${plugin_class}" "${enabled_plugins}"
     buildSkillEntriesJson "${enabled_plugins}" "${skills_class}" "${skill_entries}"
-    scanUsageRawJson "${usage_raw}"
+    scanUsageRawJson "${enabled_plugins}" "${skill_entries}" "${usage_raw}"
     buildSkillModelsJson "${enabled_plugins}" "${skill_entries}" "${usage_raw}" "${skill_models}"
 
     # 4. MCP

@@ -1,6 +1,6 @@
 # workstyle 진화 기록
 
-최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절. 이 플러그인은 `version` 이 없어 회차를 날짜로 적는다.
+최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절. 이 플러그인은 `version` 이 없어 회차를 날짜로 적는다.
 
 ## 2026-12-19 (스물아홉째 회차) — 요구 해석은 묻지 않고, 실패한 전제는 먼저 적어 시험하고, 커밋·테스트 규칙 한 줄씩
 

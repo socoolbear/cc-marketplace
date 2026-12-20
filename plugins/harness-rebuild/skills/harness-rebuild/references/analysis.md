@@ -24,12 +24,12 @@
 | 계층 | 찾는 곳 | 출처 표기 |
 |---|---|---|
 | `user` | `${CLAUDE_DIR}/skills/*/SKILL.md` (`synced/` 제외) | `user` |
-| `workspace` | `workspace_dirs` 아래 2단계 깊이의 `.claude/skills/*/SKILL.md` | `workspace:<경로>` |
+| `workspace` | `workspace_dirs` 아래 2단계 깊이의 `.claude/skills/*/SKILL.md`. worktree 는 `git rev-parse --path-format=absolute --git-common-dir` realpath 로 묶어 repo 단위 대표 하나만 쓴다 (대표: cwd → 기본 브랜치 worktree → 최신 mtime). workspace 안에서 찾은 worktree 의 대표가 workspace 밖이어도 그 대표 경로의 스킬을 포함한다 | `workspace:<경로>` |
 | `plugin` | 설치 플러그인 `installPath/skills/*/SKILL.md` | `plugin:<id>` |
 | `plugin_cache` | `${CLAUDE_DIR}/plugins/cache/*/*/*/skills/*/SKILL.md` | `plugin:<이름>@<마켓>` |
 | `marketplace_source` | `${CLAUDE_DIR}/plugins/marketplaces/*/plugins/*/skills/*/SKILL.md` | `marketplace:<마켓>/<플러그인>` |
 
-각 항목은 이름 · 계층 · 출처 · 경로 · 내용 해시 (`SKILL.md` 의 SHA-256) 를 남긴다. `--archive` 분석은 백업의 `_meta/skill-layers.tsv` 와 사용자 스킬 사본을 쓴다.
+각 항목은 이름 · 계층 · 출처 · 경로 · 내용 해시 (`SKILL.md` 의 SHA-256) 를 남긴다. `SKILL.md` frontmatter 의 `name` 이 디렉터리 이름과 다르면 `frontmatterName` 필드에도 남긴다 (같으면 같은 값, 없으면 `null`). `--archive` 분석은 백업의 `_meta/skill-layers.tsv` 와 사용자 스킬 사본을 쓴다.
 
 ### 중복 · 충돌 판정
 
@@ -61,16 +61,18 @@
 - **description 중복 finding**: 소문자 · 연속 공백 하나로 · 앞뒤 공백 제거로 정규화한 description 이 서로 다른 스킬과 같으면 `duplicate-description` 을 양쪽에 표시하고 상대 스킬의 이름 · 출처만 적는다. description 원문은 `plan.json` · 보고서에 남기지 않는다.
 - 스킬 문구는 고치지 않고 보고만 한다. `plan.json` 의 `skillCost.enabledPlugins[].skills[]` · `userSkills` · `workspaceSkills` · `totals` · `descriptionFindings` 와 보고서의 「스킬 description 로드 비용」 절에 낸다.
 - 플러그인 skill 후보는 `plugin` 계층을 우선 쓰고, 없으면 비고아 `plugin_cache`, 그래도 없으면 `marketplace_source` 에서 그 플러그인 이름 · 마켓플레이스의 스킬을 찾는다. 같은 플러그인 안의 같은 이름 스킬은 한 번만 센다.
-- `--archive` 분석에서 플러그인 스킬 파일은 archive 에 없으므로, 백업 시 `_meta/skill-layers.tsv` 7번째 열에 기록한 description(JSON 문자열 또는 `null`)을 쓴다. 7번째 열이 없는 이전 archive 의 항목은 `unavailable` 로 둔다. 사용자 스킬은 archive 사본에서 읽는다.
+- `--archive` 분석에서 플러그인 스킬 파일은 archive 에 없으므로, 백업 시 `_meta/skill-layers.tsv` 7번째 열에 기록한 description(JSON 문자열 또는 `null`)을 쓴다. 8번째 열은 frontmatter `name` 이다 (이전 archive 는 6~7열이라 `frontmatterName` 이 없다). 7번째 열이 없는 이전 archive 의 항목은 `unavailable` 로 둔다. 사용자 스킬은 archive 사본에서 읽는다.
 
 ## 5. 사용 기록 점검 (선택 옵션 `--usage`)
 
 기본은 꺼져 있다. `analyze --usage` 또는 `apply --usage` · `apply --dry-run --usage`, 또는 설정 `usage_scan: true` 로 켠다. `apply` 기본값은 스캔하지 않는다.
 
-- **스캔 대상**: `${CLAUDE_DIR}/projects/**/*.jsonl` 세션 기록. `--usage-days N` 으로 최근 N일 수정 파일만 본다 (기본 30, `0`=제한 없음, 수정 시각 기준). `--usage-max-files N` 으로 최근 수정 파일부터 N개까지만 읽는다 (기본 200, 넘으면 `capped: true`). 읽을 수 없거나 권한이 없는 파일은 조용히 건너뛰고 `skippedFiles` 만 센다.
-- **호출 추출**: JSON 줄의 assistant 메시지 `content[]` (또는 최상위 `content[]`) 에서 `type: "tool_use"` · `name: "Skill"` 인 항목의 `input.skill` 을 센다. 잘못된 줄은 건너뛴다. 스킬 호출의 `플러그인:스킬` 접두사는 플러그인 이름 또는 플러그인 id 와 맞춰 보고, 접두사가 없으면 스킬 이름으로 맞춘다.
+- **스캐너**: `skills/harness-rebuild/scripts/usage_scan.py` (Python 3) 가 한 번에 센다. 꺼져 있으면 `python3` · 스캐너를 부르지 않는다.
+- **스캔 대상**: `${CLAUDE_DIR}/projects/*/*.jsonl` 세션 기록만 본다. `subagents/*.jsonl` (서브에이전트 기록) 은 제외한다. `--usage-days N` 으로 최근 N일 수정 파일만 본다 (기본 30, `0`=제한 없음, 수정 시각 기준). `--usage-max-files N` 으로 최근 수정 파일부터 N개까지만 읽는다 (기본 200, 넘으면 `capped: true`). 읽을 수 없거나 권한이 없는 파일은 조용히 건너뛰고 `skippedFiles` 만 센다.
+- **호출 추출**: JSON 줄의 assistant 메시지 `content[]` (또는 최상위 `content[]`) 에서 `type: "tool_use"` · `name: "Skill"` 인 항목의 `input.skill` 을 `invocations` 에 센다. 슬래시 명령 (`<command-name>`) 은 따로 `slashInvocations` (`command` · `calls`) 에 센다. 잘못된 줄은 건너뛴다. `invocationTotal` 은 Skill 도구 호출 합계, `slashInvocationTotal` 은 슬래시 명령 합계다.
+- **플러그인별 통계**: `skillUsage.plugins[]` 에 `plugin` (플러그인 id), `skillCalls` (Skill 도구 호출), `slashCalls` (슬래시 `plugin:name`), `slashBareCalls` (슬래시 이름만), `sessionCount` (그 플러그인을 한 번 이상 쓴 세션 수), `hasHooks` (`hooks/hooks.json` 존재), `commands` (`commands/*.md` 이름 목록) 를 남긴다. 스킬 호출의 `플러그인:스킬` 접두사는 플러그인 이름 또는 플러그인 id 와 맞추고, 스킬 이름은 디렉터리 이름과 SKILL.md frontmatter `name` 을 **둘 다** 인정한다 (prefixed · 맨이름 호출과 스킬별 `calls` 계산에 공통).
 - **기록 없음**: 켰는데 읽은 파일이 0개면 `status: "no-records"` 이고 “사용 기록 없음”으로 표시한다. 이때는 어떤 플러그인 · 스킬도 안 씀으로 단정하지 않고 `unusedPlugins` · `unusedSkills` 를 비운다. 꺼져 있으면 `status: "disabled"`, 둘 다 아니면 `status: "ok"`.
-- **안 씀 후보**: `status: "ok"` 일 때만, 수집한 플러그인 · 사용자 · workspace 스킬 중 호출 횟수가 0인 스킬을 `skillUsage.unusedSkills` 에, 제공 스킬이 1개 이상이고 모든 스킬 호출이 0인 켜진 플러그인을 `skillUsage.unusedPlugins` 에 넣는다.
+- **안 씀 후보**: `status: "ok"` 일 때만, 제공 스킬이 1개 이상이고 모든 호출 (`skillCalls + slashCalls + slashBareCalls`) 이 0인 켜진 플러그인을 `skillUsage.unusedPlugins` 에 넣는다. 단 **`hasHooks` 이거나 `commands` 가 있는 플러그인은 플러그인 단위 미사용 후보로 단정하지 않는다**. 다만 그런 플러그인이라도 호출 횟수가 0 인 스킬은 `skillUsage.unusedSkills` 에 남긴다 (스킬 단위 검토 후보이며 플러그인 제거 제안은 하지 않는다). 그 밖에 Skill 도구 호출이 0 인 스킬도 `unusedSkills` 에 넣는다.
 - **출력 제한**: `skillUsage` 와 보고서에는 스킬 이름 · 호출 횟수 · 파일 수 같은 집계만 남긴다. 대화 내용 · 세션 파일 경로 · 프로젝트 경로는 저장하거나 출력하지 않는다.
 - **자동 삭제 없음**: 안 씀 후보는 보고 · 제안만 한다. `apply` 가 바꾸는 대상은 기존처럼 원하는 상태(`harness-rebuild.json` · `machine.json` · `harness-keep` · settings) 와 `keep`/`drop` 목록에서 나온 것뿐이며, 사용 기록은 삭제 · 제거 판정에 쓰지 않는다.
 
@@ -78,8 +80,8 @@
 
 플러그인이 제공하는 스킬은 개별 삭제 · 수정 대상으로 잡지 않는다. `skillCost.pluginSuggestions` 에 켜진 플러그인마다 규모(스킬 수 · description 바이트 · 대략 토큰), 안 씀 여부, description 문제 스킬 수를 요약하고 유지/제거 제안을 한 줄로 낸다.
 
-- `recommendation: "review-remove"` · `label: "제거 검토"` — 사용 기록 점검 상태가 `ok` 이고 제공 스킬이 1개 이상이며 모든 스킬 호출이 0인 경우.
-- 그 밖에는 `recommendation: "keep"` · `label: "유지"`. 사용 기록을 켜지 않았거나 기록이 없으면 안 씀 여부를 판단하지 않는다.
+- `recommendation: "review-remove"` · `label: "제거 검토"` — 사용 기록 점검 상태가 `ok` 이고 제공 스킬이 1개 이상이며 모든 호출이 0이고, `hasHooks`·`commands` 가 없는 경우.
+- 그 밖에는 `recommendation: "keep"` · `label: "유지"`. 사용 기록을 켜지 않았거나 기록이 없으면 안 씀 여부를 판단하지 않는다. `hasHooks`·`commands` 가 있는 플러그인은 호출 0 인 스킬이 `unusedSkills` 에 있어도 플러그인 제거 검토로 올리지 않는다.
 - 이 제안은 판단 근거일 뿐 `plan.json` 의 `skills.remove_user_skills` · `plugins.remove` 같은 실행 목록에 넣지 않는다. 보고서에는 스킬 description 은 플러그인 소스(cc-marketplace)나 해당 스킬 문서에서 고친다는 안내를 한 줄 둔다.
 
 ## 7. MCP (`~/.claude.json` `.mcpServers`)
@@ -122,13 +124,13 @@
     "heuristic": {"tokensFormula": "ceil(descriptionBytes / 4)", "tokensPerByte": 0.25, "shortDescriptionMaxBytes": 120, "triggerPatterns": [], "duplicateNormalization": ""},
     "enabledPlugins": [
       {"id": "", "name": "", "marketplace": "", "action": "keep | install | restore | active", "skillCount": 0, "descriptionBytes": 0, "estimatedTokens": 0,
-       "skills": [{"name": "", "layer": "", "source": "", "path": "", "descriptionState": "ok | missing | unavailable", "descriptionBytes": 0, "estimatedTokens": 0, "hasTriggerHint": true, "descriptionFindings": []}]}
+       "skills": [{"name": "", "frontmatterName": null, "layer": "", "source": "", "path": "", "calls": 0, "descriptionState": "ok | missing | unavailable", "descriptionBytes": 0, "estimatedTokens": 0, "hasTriggerHint": true, "descriptionFindings": []}]}
     ],
     "userSkills": [],
     "workspaceSkills": [],
     "totals": {"plugins": {"skillCount": 0, "descriptionBytes": 0, "estimatedTokens": 0}, "user": {}, "workspace": {}, "all": {}},
     "descriptionFindings": [{"kind": "missing-description | short-no-trigger | duplicate-description", "detail": "", "name": "", "source": "", "scope": "", "pluginId": null, "path": ""}],
-    "pluginSuggestions": [{"id": "", "name": "", "action": "", "recommendation": "keep | review-remove", "label": "유지 | 제거 검토", "skillCount": 0, "descriptionBytes": 0, "estimatedTokens": 0, "usageStatus": "disabled | no-records | ok", "callCount": null, "unusedSkillCount": null, "descriptionIssueCount": 0, "summary": ""}]
+    "pluginSuggestions": [{"id": "", "name": "", "action": "", "recommendation": "keep | review-remove", "label": "유지 | 제거 검토", "skillCount": 0, "descriptionBytes": 0, "estimatedTokens": 0, "usageStatus": "disabled | no-records | ok", "callCount": null, "unusedSkillCount": null, "descriptionIssueCount": 0, "hasHooks": false, "commands": [], "summary": ""}]
   },
   "skillUsage": {
     "enabled": false,
@@ -136,6 +138,9 @@
     "scannedFiles": 0, "skippedFiles": 0, "totalFiles": 0, "selectedFiles": 0, "capped": false,
     "windowDays": 30, "maxFiles": 200, "invocationTotal": 0,
     "invocations": [{"skill": "", "calls": 0}],
+    "slashInvocationTotal": 0,
+    "slashInvocations": [{"command": "", "calls": 0}],
+    "plugins": [{"plugin": "", "skillCalls": 0, "slashCalls": 0, "slashBareCalls": 0, "sessionCount": 0, "hasHooks": false, "commands": []}],
     "unusedPlugins": [{"id": "", "name": "", "skillCount": 0, "calls": 0}],
     "unusedSkills": [{"name": "", "source": "", "scope": "", "pluginId": null, "calls": 0}]
   },

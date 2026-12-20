@@ -25,3 +25,17 @@
 | 반영 | 문서(`README.md` · `SKILL.md` · `references/analysis.md` · `references/config.md`) · `plugin.json` 0.2.0 · 격리 시험 시나리오 추가 | 버전 · 동작 · 옵션 변경을 같은 회차에 맞춘다 | — |
 
 되돌리는 법: `plugin.json` 을 0.1.0 으로 되돌리고 이 회차의 `skillcost.sh` · analyze · backup · 문서 · 시험 변경을 되돌린다.
+
+## 2026-12-20 — 사용 기록 단일 스캐너 · worktree 중복 합치기 · 트리거 이관 (0.3.0)
+
+자료: 사용자 요청 (2026-12-20) — 하네스 개선 흐름 정리와 사용 기록 점검 개선. 중복 스킬 정리 트리거는 새 플러그인 `harness-improve` 로 넘긴다.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | `--usage` 스캔을 Python 3 단일 스캐너 (`skills/harness-rebuild/scripts/usage_scan.py`) 로 옮겼다 — `${CLAUDE_DIR}/projects/*/*.jsonl` 만 보고 `subagents/*.jsonl` 은 제외. Skill 도구 호출(`invocations` · `invocationTotal`)과 슬래시 명령(`slashInvocations` · `slashInvocationTotal`)을 따로 세고, 슬래시는 `plugin:name` (`slashCalls`) 과 이름만 (`slashBareCalls`) 을 나눈다. 스킬 이름은 디렉터리 이름과 SKILL.md frontmatter `name` 을 둘 다 인정한다. 플러그인별 세션 수(`sessionCount`) · `hooks/hooks.json`(`hasHooks`) · `commands/*.md`(`commands`) 를 안다 | 기존 `invocations` · `invocationTotal` 의 “Skill 호출 횟수” 의미를 지키고 슬래시 집계는 새 필드로만 더한다. 기존 bash·jq 스캔은 Skill 호출만 세어 슬래시로만 쓰는 플러그인을 안 씀으로 잘못 볼 수 있었다 | 세션 기록 형식이 바뀌거나 새 호출 종류를 세야 하면 |
+| 반영 | `analyze --usage` JSON · 보고서에 `skillUsage.plugins[]` (`plugin`, `skillCalls`, `slashCalls`, `slashBareCalls`, `sessionCount`, `hasHooks`, `commands`) 추가. 기존 필드와 `plan.json` `version: 1` 은 유지. `hasHooks`·`commands` 플러그인은 `unusedPlugins` · `pluginSuggestions` 의 플러그인 제거 검토에서 빼되, 호출 0 인 스킬은 `unusedSkills` 에 스킬 단위 후보로 남긴다. `--usage` 가 꺼져 있으면 `python3` · 스캐너를 부르지 않는다 | 기존 호환을 깨지 않고 진단 정보만 더한다. 훅 · 명령은 대화 기록에 스킬 호출로 남지 않지만 스킬 하나가 0 인 것은 검토 가치가 있다 | 훅 · 명령 플러그인도 미사용 판단이 필요해지면 |
+| 반영 | workspace 스킬 스캔(`inventory.sh`) 도 worktree 를 `git rev-parse --path-format=absolute --git-common-dir` realpath 로 묶어 repo 단위로 중복을 합친다. 대표는 cwd → 기본 브랜치 worktree → 최신 mtime. workspace 안에서 찾은 worktree 의 대표가 workspace 밖이어도 그 대표 경로의 스킬을 포함한다. 스킬 TSV · `skills.entries` 에 `frontmatterName` 을 남기고 백업 meta 8번째 열로도 기록한다 | 같은 repo 의 여러 worktree 에 같은 스킬이 있어 중복 · 충돌 판정이 부풀려지지 않게 하고, 대표가 workspace 밖이어도 repo 스킬이 빠지지 않게 한다 | worktree 대표 규칙을 바꿀 때 |
+| 반영 | 스킬 설명 · marketplace · README 트리거에서 「중복 스킬 정리」 를 빼고 초기화 · 재구성 · 백업 분석으로 정리. SKILL.md 에 실제 스크립트 경로 (`skills/harness-rebuild/scripts/harness-rebuild.sh`) 를 적는다 | 중복 · 불필요 스킬 정리는 `harness-improve` 의 일이다. 문서의 상대 경로가 실제 위치와 달랐다 | — |
+| 반영 | 문서(`SKILL.md` · `README.md` · `references/analysis.md` · `references/config.md`) · `plugin.json` 0.3.0 · 시험 시나리오 추가 (슬래시 · 세션 · 훅 · 명령 · 서브에이전트 제외) | 버전 · 동작 · 옵션 변경을 같은 회차에 맞춘다 | — |
+
+되돌리는 법: `plugin.json` · `marketplace.json` 을 0.2.0 으로 되돌리고 이 회차의 `usage_scan.py` · `skillcost.sh` · `inventory.sh` · `analyze.sh` · 문서 · 시험 변경을 되돌린다.

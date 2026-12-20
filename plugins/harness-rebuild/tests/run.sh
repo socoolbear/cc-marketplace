@@ -107,6 +107,19 @@ writeSkillFrontmatter() {
     } >"${dir}/SKILL.md"
 }
 
+writeSkillFrontmatterNamed() {
+    local dir=$1 name_value=$2 description_value=$3
+
+    mkdir -p "${dir}"
+    {
+        printf -- '---\n'
+        printf 'name: %s\n' "${name_value}"
+        printf 'description: %s\n' "${description_value}"
+        printf -- '---\n\n'
+        printf '# %s\n\nbody\n' "$(basename "${dir}")"
+    } >"${dir}/SKILL.md"
+}
+
 makeWorldDirs() {
     mkdir -p "${HOME_DIR}" "${HOME_DIR}/.claude" "${HOME_DIR}/.config/claude" \
         "${HOME_DIR}/.dotfiles/claude" "${TMP_DIR}"
@@ -1149,6 +1162,8 @@ EOF
     checkEq "usage: 스캔 파일 수" "2" "$(jq '.skillUsage.scannedFiles' "${plan}")"
     checkEq "usage: 호출 합계" "5" "$(jq '.skillUsage.invocationTotal' "${plan}")"
     checkEq "usage: 스킬별 호출 집계" "alpha:alpha-skill=3,beta:beta-skill=1,ws-skill=1" "$(jq -r '.skillUsage.invocations | map(.skill + "=" + (.calls | tostring)) | join(",")' "${plan}")"
+    checkEq "usage: 슬래시 호출 합계 0" "0" "$(jq '.skillUsage.slashInvocationTotal' "${plan}")"
+    checkEq "usage: 슬래시별 집계 비어 있음" "0" "$(jq '.skillUsage.slashInvocations | length' "${plan}")"
     checkContains "usage: 안 씀 후보 플러그인" "unused-plugin@test-marketplace" "$(jq -r '.skillUsage.unusedPlugins[].id' "${plan}")"
     checkNotContains "usage: 사용한 플러그인은 후보 아님 (alpha)" "alpha@test-marketplace" "$(jq -r '.skillUsage.unusedPlugins[].id' "${plan}")"
     checkNotContains "usage: 사용한 플러그인은 후보 아님 (beta)" "beta@test-marketplace" "$(jq -r '.skillUsage.unusedPlugins[].id' "${plan}")"
@@ -1242,6 +1257,300 @@ EOF
 }
 
 #--------------------------------------------------------------------------
+# 11. 사용 기록 확장 — 슬래시 · 세션 · 훅 · 명령 · 서브에이전트 제외
+#--------------------------------------------------------------------------
+setupUsageExtendedWorld() {
+    freshHome
+    writeFile "${HOME_DIR}/.dotfiles/claude/settings.json" '{
+      "enabledPlugins": {
+        "alpha@test-marketplace": true,
+        "hooks-plugin@test-marketplace": true,
+        "cmd-plugin@test-marketplace": true
+      },
+      "extraKnownMarketplaces": {"test-marketplace": {"source": {"source": "github", "repo": "owner/test-marketplace"}}}
+    }'
+    writeFile "${HOME_DIR}/.config/claude/harness-rebuild.json" "{
+      \"sync_command\": \"make -C {dotfiles_dir} sync\"
+    }"
+
+    local alpha_path="${HOME_DIR}/.claude/plugins/cache/test-marketplace/alpha/1.0.0"
+    local hooks_path="${HOME_DIR}/.claude/plugins/cache/test-marketplace/hooks-plugin/1.0.0"
+    local cmd_path="${HOME_DIR}/.claude/plugins/cache/test-marketplace/cmd-plugin/1.0.0"
+
+    writeSkillFrontmatter "${alpha_path}/skills/alpha-skill" '"Use when the user asks for alpha tasks."'
+    writeSkillFrontmatter "${hooks_path}/skills/hooks-skill" '"Use when the user asks for hook plugin tasks."'
+    writeFile "${hooks_path}/hooks/hooks.json" '{"hooks":{}}'
+    writeSkillFrontmatter "${cmd_path}/skills/cmd-skill" '"Use when the user asks for command plugin tasks."'
+    writeFile "${cmd_path}/commands/setup.md" "setup command"
+
+    writeFile "${HOME_DIR}/.claude/plugins/installed_plugins.json" "{
+      \"version\": 2,
+      \"plugins\": {
+        \"alpha@test-marketplace\": [{\"scope\": \"user\", \"version\": \"1.0.0\", \"installPath\": \"${alpha_path}\"}],
+        \"hooks-plugin@test-marketplace\": [{\"scope\": \"user\", \"version\": \"1.0.0\", \"installPath\": \"${hooks_path}\"}],
+        \"cmd-plugin@test-marketplace\": [{\"scope\": \"user\", \"version\": \"1.0.0\", \"installPath\": \"${cmd_path}\"}]
+      }
+    }"
+    writeFile "${HOME_DIR}/.claude/plugins/known_marketplaces.json" '{"test-marketplace":{"source":{"source":"github","repo":"owner/test-marketplace"}}}'
+    writeFile "${HOME_DIR}/.claude.json" '{"mcpServers":{}}'
+}
+
+testSkillUsageExtended() {
+    setupUsageExtendedWorld
+    mkdir -p "${HOME_DIR}/.claude/projects/demo/subagents" "${HOME_DIR}/.claude/projects/demo/session-001/subagents"
+    cat >"${HOME_DIR}/.claude/projects/demo/session-001.jsonl" <<'EOF'
+{"type":"user","message":{"role":"user","content":"SECRET_CONVERSATION_TEXT"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Skill","input":{"skill":"alpha:alpha-skill"}}]}}
+{"type":"user","message":{"role":"user","content":"<command-name>/cmd-plugin:setup</command-name>"}}
+EOF
+    cat >"${HOME_DIR}/.claude/projects/demo/session-002.jsonl" <<'EOF'
+{"type":"user","message":{"role":"user","content":"<command-name>/cmd-plugin:setup</command-name>"}}
+{"type":"user","message":{"role":"user","content":"<command-name>/setup</command-name>"}}
+EOF
+    cat >"${HOME_DIR}/.claude/projects/demo/subagents/sub-001.jsonl" <<'EOF'
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"s1","name":"Skill","input":{"skill":"hooks-plugin:hooks-skill"}}]}}
+{"type":"user","message":{"role":"user","content":"<command-name>/hooks-plugin:hooks-skill</command-name>"}}
+EOF
+    cat >"${HOME_DIR}/.claude/projects/demo/session-001/subagents/sub-002.jsonl" <<'EOF'
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"s2","name":"Skill","input":{"skill":"alpha:alpha-skill"}}]}}
+EOF
+
+    OUT=$(runHR analyze --usage 2>&1)
+    RC=$?
+    checkEq "usage ext: 종료 코드 0" "0" "${RC}"
+    local plan="${HOME_DIR}/.local/state/harness-rebuild/plan.json"
+    local report="${HOME_DIR}/.local/state/harness-rebuild/report.md"
+
+    checkEq "usage ext: 스캔 파일 수 (서브에이전트 제외)" "2" "$(jq '.skillUsage.scannedFiles' "${plan}")"
+    checkEq "usage ext: 전체 파일 수 (서브에이전트 제외)" "2" "$(jq '.skillUsage.totalFiles' "${plan}")"
+    checkEq "usage ext: 스킬 호출 합계 (Skill 도구만)" "1" "$(jq '.skillUsage.invocationTotal' "${plan}")"
+    checkEq "usage ext: 스킬별 호출 집계" "alpha:alpha-skill=1" "$(jq -r '.skillUsage.invocations | map(.skill + "=" + (.calls | tostring)) | join(",")' "${plan}")"
+    checkEq "usage ext: 슬래시 호출 합계" "3" "$(jq '.skillUsage.slashInvocationTotal' "${plan}")"
+    checkEq "usage ext: 슬래시별 집계" "cmd-plugin:setup=2,setup=1" "$(jq -r '.skillUsage.slashInvocations | map(.command + "=" + (.calls | tostring)) | join(",")' "${plan}")"
+    checkNotContains "usage ext: 서브에이전트 호출 미포함" "hooks-plugin:hooks-skill" "$(jq -r '.skillUsage.invocations[].skill' "${plan}")"
+
+    checkEq "usage ext: plugins 항목 수" "3" "$(jq '.skillUsage.plugins | length' "${plan}")"
+    checkEq "usage ext: alpha 통계" "1/0/0/1/false/[]" "$(jq -r '.skillUsage.plugins[] | select(.plugin=="alpha@test-marketplace") | "\(.skillCalls)/\(.slashCalls)/\(.slashBareCalls)/\(.sessionCount)/\(.hasHooks)/\(.commands)"' "${plan}")"
+    checkEq "usage ext: cmd-plugin 통계" "0/2/1/2/false/[\"setup\"]" "$(jq -r '.skillUsage.plugins[] | select(.plugin=="cmd-plugin@test-marketplace") | "\(.skillCalls)/\(.slashCalls)/\(.slashBareCalls)/\(.sessionCount)/\(.hasHooks)/\(.commands)"' "${plan}")"
+    checkEq "usage ext: hooks-plugin 통계" "0/0/0/0/true/[]" "$(jq -r '.skillUsage.plugins[] | select(.plugin=="hooks-plugin@test-marketplace") | "\(.skillCalls)/\(.slashCalls)/\(.slashBareCalls)/\(.sessionCount)/\(.hasHooks)/\(.commands)"' "${plan}")"
+
+    checkEq "usage ext: 훅·명령 플러그인은 미사용 플러그인 후보 아님" "0" "$(jq '.skillUsage.unusedPlugins | length' "${plan}")"
+    checkEq "usage ext: 훅·명령 플러그인 스킬도 스킬 단위 후보로 남음" "2" "$(jq '.skillUsage.unusedSkills | length' "${plan}")"
+    checkContains "usage ext: 훅 플러그인 스킬 스킬 단위 후보" "hooks-skill" "$(jq -r '.skillUsage.unusedSkills | map(.name) | join(",")' "${plan}")"
+    checkContains "usage ext: 명령 플러그인 스킬 스킬 단위 후보" "cmd-skill" "$(jq -r '.skillUsage.unusedSkills | map(.name) | join(",")' "${plan}")"
+    checkNotContains "usage ext: 호출된 플러그인 스킬은 후보 아님" "alpha-skill" "$(jq -r '.skillUsage.unusedSkills | map(.name) | join(",")' "${plan}")"
+    checkEq "usage ext: 훅 플러그인 제안 유지" "keep/유지" "$(jq -r '.skillCost.pluginSuggestions[] | select(.id=="hooks-plugin@test-marketplace") | .recommendation + "/" + .label' "${plan}")"
+    checkEq "usage ext: 명령 플러그인 제안 유지" "keep/유지" "$(jq -r '.skillCost.pluginSuggestions[] | select(.id=="cmd-plugin@test-marketplace") | .recommendation + "/" + .label' "${plan}")"
+    checkContains "usage ext: 훅 플러그인 요약" "훅 있음" "$(jq -r '.skillCost.pluginSuggestions[] | select(.id=="hooks-plugin@test-marketplace") | .summary' "${plan}")"
+    checkContains "usage ext: 명령 플러그인 요약" "명령 1개" "$(jq -r '.skillCost.pluginSuggestions[] | select(.id=="cmd-plugin@test-marketplace") | .summary' "${plan}")"
+    checkEq "usage ext: cmd-plugin 호출 합계" "3" "$(jq '.skillCost.pluginSuggestions[] | select(.id=="cmd-plugin@test-marketplace") | .callCount' "${plan}")"
+    checkEq "usage ext: 기존 plan 버전 유지" "1" "$(jq '.version' "${plan}")"
+    checkContains "usage ext: 요약에 스킬·슬래시 구분" "스킬 사용 기록: 파일 2개 · 호출 1회 · 슬래시 3회" "${OUT}"
+
+    local report_text
+    report_text=$(cat "${report}")
+    checkContains "usage ext: report 플러그인별 사용 표" "| 플러그인 | 스킬 호출 | 슬래시 (플러그인:이름) | 슬래시 (이름만) | 세션 | 훅 | 명령 |" "${report_text}"
+    checkContains "usage ext: report cmd-plugin 행" "| \`cmd-plugin@test-marketplace\` | 0 | 2 | 1 | 2 | - | setup |" "${report_text}"
+    checkContains "usage ext: report hooks-plugin 행" "| \`hooks-plugin@test-marketplace\` | 0 | 0 | 0 | 0 | 있음 | - |" "${report_text}"
+    checkContains "usage ext: report 호출 표" "| alpha:alpha-skill | 1 |" "${report_text}"
+    checkContains "usage ext: report 슬래시 호출 표" "| 호출 슬래시 명령 | 횟수 |" "${report_text}"
+    checkContains "usage ext: report 호출 표 슬래시" "| cmd-plugin:setup | 2 |" "${report_text}"
+    checkContains "usage ext: report 호출 표 슬래시 이름만" "| setup | 1 |" "${report_text}"
+    checkContains "usage ext: report 스킬 단위 후보" "hooks-skill" "${report_text}"
+    checkNotContains "usage ext: report 대화 내용 미출력" "SECRET_CONVERSATION_TEXT" "${report_text}"
+    checkNotContains "usage ext: report 서브에이전트 경로 미출력" "sub-001" "${report_text}"
+}
+
+#--------------------------------------------------------------------------
+# 11b. 스킬 디렉터리 이름 ≠ frontmatter name 매칭
+#--------------------------------------------------------------------------
+testSkillFrontmatterAlias() {
+    freshHome
+    writeFile "${HOME_DIR}/dotfiles/claude/settings.json" '{
+      "enabledPlugins": {"front@test-marketplace": true},
+      "extraKnownMarketplaces": {"test-marketplace": {"source": {"source": "github", "repo": "owner/test-marketplace"}}}
+    }'
+    writeFile "${HOME_DIR}/.config/claude/harness-rebuild.json" "{
+      \"sync_command\": \"make -C {dotfiles_dir} sync\"
+    }"
+
+    local front_path="${HOME_DIR}/.claude/plugins/cache/test-marketplace/front/1.0.0"
+    writeSkillFrontmatterNamed "${front_path}/skills/resume" "writing-career-resume" '"Use when the user asks for resume tasks."'
+    writeSkillFrontmatterNamed "${front_path}/skills/cover" "cover-letter" '"Use when the user asks for cover letter tasks."'
+    writeSkillFrontmatterNamed "${front_path}/skills/letter" "motivation-letter" '"Use when the user asks for motivation letter tasks."'
+
+    writeFile "${HOME_DIR}/.claude/plugins/installed_plugins.json" "{
+      \"version\": 2,
+      \"plugins\": {
+        \"front@test-marketplace\": [{\"scope\": \"user\", \"version\": \"1.0.0\", \"installPath\": \"${front_path}\"}]
+      }
+    }"
+    writeFile "${HOME_DIR}/.claude/plugins/known_marketplaces.json" '{"test-marketplace":{"source":{"source":"github","repo":"owner/test-marketplace"}}}'
+    writeFile "${HOME_DIR}/.claude.json" '{"mcpServers":{}}'
+
+    mkdir -p "${HOME_DIR}/.claude/projects/demo"
+    cat >"${HOME_DIR}/.claude/projects/demo/session-001.jsonl" <<'EOF'
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Skill","input":{"skill":"front:writing-career-resume"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Skill","input":{"skill":"front:resume"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t3","name":"Skill","input":{"skill":"front:motivation-letter"}}]}}
+{"type":"user","message":{"role":"user","content":"<command-name>/front:cover-letter</command-name>"}}
+EOF
+    cat >"${HOME_DIR}/.claude/projects/demo/session-002.jsonl" <<'EOF'
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t4","name":"Skill","input":{"skill":"resume"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t5","name":"Skill","input":{"skill":"cover-letter"}}]}}
+{"type":"user","message":{"role":"user","content":"<command-name>/motivation-letter</command-name>"}}
+{"type":"user","message":{"role":"user","content":"<command-name>/resume</command-name>"}}
+EOF
+
+    OUT=$(runHR analyze --usage 2>&1)
+    RC=$?
+    checkEq "frontmatter: 종료 코드 0" "0" "${RC}"
+    local plan="${HOME_DIR}/.local/state/harness-rebuild/plan.json"
+    local report="${HOME_DIR}/.local/state/harness-rebuild/report.md"
+
+    checkEq "frontmatter: 스킬 엔트리 이름은 디렉터리 이름" "resume" "$(jq -r '.skills.entries[] | select(.layer=="plugin" and .source=="plugin:front@test-marketplace" and .name=="resume") | .name' "${plan}")"
+    checkEq "frontmatter: 스킬 엔트리 frontmatterName" "writing-career-resume" "$(jq -r '.skills.entries[] | select(.layer=="plugin" and .name=="resume") | .frontmatterName' "${plan}")"
+    checkEq "frontmatter: skillCost 스킬 frontmatterName" "writing-career-resume" "$(jq -r '.skillCost.enabledPlugins[] | select(.id=="front@test-marketplace") | .skills[] | select(.name=="resume") | .frontmatterName' "${plan}")"
+
+    checkEq "frontmatter: Skill 도구 호출 합계 (frontmatter·디렉터리 합)" "5" "$(jq '.skillUsage.invocationTotal' "${plan}")"
+    checkEq "frontmatter: 슬래시 호출 합계" "3" "$(jq '.skillUsage.slashInvocationTotal' "${plan}")"
+    checkEq "frontmatter: 플러그인 skillCalls (prefixed·맨이름)" "5" "$(jq '.skillUsage.plugins[] | select(.plugin=="front@test-marketplace") | .skillCalls' "${plan}")"
+    checkEq "frontmatter: resume 엔트리 calls (prefixed·맨이름·디렉터리명)" "3" "$(jq '.skillCost.enabledPlugins[] | select(.id=="front@test-marketplace") | .skills[] | select(.name=="resume") | .calls' "${plan}")"
+    checkEq "frontmatter: cover 엔트리 calls (맨이름 frontmatter)" "1" "$(jq '.skillCost.enabledPlugins[] | select(.id=="front@test-marketplace") | .skills[] | select(.name=="cover") | .calls' "${plan}")"
+    checkEq "frontmatter: letter 엔트리 calls (prefixed frontmatter)" "1" "$(jq '.skillCost.enabledPlugins[] | select(.id=="front@test-marketplace") | .skills[] | select(.name=="letter") | .calls' "${plan}")"
+    checkEq "frontmatter: 플러그인 슬래시 통계" "1/2/2" "$(jq -r '.skillUsage.plugins[] | select(.plugin=="front@test-marketplace") | "\(.slashCalls)/\(.slashBareCalls)/\(.sessionCount)"' "${plan}")"
+    checkEq "frontmatter: frontmatter name 으로 부른 스킬 엔트리도 사용됨" "0" "$(jq '.skillUsage.unusedSkills | length' "${plan}")"
+    checkContains "frontmatter: 플러그인 제안 안 씀 후보 0/3" "안 씀 후보 0/3" "$(jq -r '.skillCost.pluginSuggestions[] | select(.id=="front@test-marketplace") | .summary' "${plan}")"
+    checkContains "frontmatter: report frontmatter 호출 포함" "| front:writing-career-resume | 1 |" "$(cat "${report}")"
+    checkContains "frontmatter: report 슬래시 이름만 frontmatter" "| motivation-letter | 1 |" "$(cat "${report}")"
+}
+
+#--------------------------------------------------------------------------
+# 11c. --usage 꺼짐이면 python3 를 부르지 않는다
+#--------------------------------------------------------------------------
+testUsageDisabledSkipsPython() {
+    setupSkillCostWorld
+    local probe="${SANDBOX}/python-probe-bin"
+    local log="${SANDBOX}/python-probe.log"
+
+    mkdir -p "${probe}"
+    : >"${log}"
+    cat >"${probe}/python3" <<EOF
+#!/bin/bash
+printf 'called %s\n' "\$*" >>"${log}"
+exit 97
+EOF
+    chmod +x "${probe}/python3"
+
+    local saved_prefix="${HR_PATH_PREFIX}"
+    HR_PATH_PREFIX="${probe}:${BIN}:/usr/bin:/bin:/usr/sbin:/sbin"
+    OUT=$(runHR analyze 2>&1)
+    RC=$?
+    local plan="${HOME_DIR}/.local/state/harness-rebuild/plan.json"
+    checkEq "usage disabled: python3 없이 analyze 성공" "0" "${RC}"
+    checkEq "usage disabled: python3 미호출" "" "$(cat "${log}")"
+    checkEq "usage disabled: 상태 disabled" "disabled" "$(jq -r '.skillUsage.status' "${plan}")"
+    checkEq "usage disabled: 호출 합계 0" "0" "$(jq '.skillUsage.invocationTotal' "${plan}")"
+    checkEq "usage disabled: 슬래시 호출 합계 0" "0" "$(jq '.skillUsage.slashInvocationTotal' "${plan}")"
+    checkEq "usage disabled: 기존 필드 유지" "[]" "$(jq -c '.skillUsage.invocations' "${plan}")"
+    checkEq "usage disabled: 새 필드 유지" "[]" "$(jq -c '.skillUsage.slashInvocations' "${plan}")"
+
+    OUT=$(runHR analyze --usage 2>&1)
+    RC=$?
+    HR_PATH_PREFIX="${saved_prefix}"
+    [[ "${RC}" -ne 0 ]]; check "usage enabled: python3 실패는 오류" "$?"
+    checkContains "usage enabled: 스캔 실패 오류 문구" "사용 기록 스캔(usage_scan.py)에 실패했습니다" "${OUT}"
+    checkContains "usage enabled: python3 호출됨" "called" "$(cat "${log}")"
+}
+
+#--------------------------------------------------------------------------
+# 12. workspace 스킬 스캔 — worktree repo 단위 중복 제거
+#--------------------------------------------------------------------------
+testWorkspaceWorktreeDedupe() {
+    freshHome
+    writeFile "${HOME_DIR}/.dotfiles/claude/settings.json" '{"enabledPlugins": {}, "extraKnownMarketplaces": {}}'
+    writeFile "${HOME_DIR}/.config/claude/harness-rebuild.json" "{
+      \"workspace_dirs\": [\"${HOME_DIR}/workspaces\"],
+      \"sync_command\": \"make -C {dotfiles_dir} sync\"
+    }"
+    writeFile "${HOME_DIR}/.claude/plugins/installed_plugins.json" '{"version":2,"plugins":{}}'
+    writeFile "${HOME_DIR}/.claude/plugins/known_marketplaces.json" '{}'
+    writeFile "${HOME_DIR}/.claude.json" '{"mcpServers":{}}'
+
+    local main_repo="${HOME_DIR}/workspaces/proj"
+    local worktree="${HOME_DIR}/workspaces/proj-wt"
+    mkdir -p "${main_repo}"
+    git -C "${main_repo}" init -q -b main
+    git -C "${main_repo}" config user.email "tester@example.invalid"
+    git -C "${main_repo}" config user.name "tester"
+    writeSkill "${main_repo}/.claude/skills/main-skill" "main"
+    git -C "${main_repo}" add -A
+    git -C "${main_repo}" commit -q -m "initial"
+    git -C "${main_repo}" worktree add -q -b feature "${worktree}"
+    rm -rf "${worktree}/.claude/skills/main-skill"
+    writeSkill "${worktree}/.claude/skills/wt-skill" "worktree"
+
+    local saved_prefix="${HR_PATH_PREFIX}"
+    HR_PATH_PREFIX="/usr/bin:/bin:/usr/sbin:/sbin"
+    OUT=$(runHR analyze 2>&1)
+    RC=$?
+    local plan="${HOME_DIR}/.local/state/harness-rebuild/plan.json"
+    checkEq "worktree dedupe: 종료 코드 0" "0" "${RC}"
+    checkContains "worktree dedupe: 대표 스킬 포함" "main-skill" "$(jq -r '.skills.entries[] | select(.layer=="workspace") | .name' "${plan}")"
+    checkNotContains "worktree dedupe: 중복 worktree 스킬 제외" "wt-skill" "$(jq -r '.skills.entries[] | select(.layer=="workspace") | .name' "${plan}")"
+    checkEq "worktree dedupe: workspace 스킬 항목 수" "1" "$(jq '[.skills.entries[] | select(.layer=="workspace")] | length' "${plan}")"
+
+    (
+        cd "${worktree}" || exit 1
+        HR_PATH_PREFIX="/usr/bin:/bin:/usr/sbin:/sbin"
+        OUT=$(runHR analyze 2>&1)
+        printf '%s\n' "$?" >"${SANDBOX}/wt-analyze.rc"
+    )
+    checkEq "worktree dedupe: cwd worktree 종료 코드 0" "0" "$(cat "${SANDBOX}/wt-analyze.rc")"
+    checkContains "worktree dedupe: cwd worktree 스킬 포함" "wt-skill" "$(jq -r '.skills.entries[] | select(.layer=="workspace") | .name' "${plan}")"
+    checkNotContains "worktree dedupe: cwd 아닌 worktree 스킬 제외" "main-skill" "$(jq -r '.skills.entries[] | select(.layer=="workspace") | .name' "${plan}")"
+    HR_PATH_PREFIX="${saved_prefix}"
+}
+
+testWorkspaceWorktreeRepresentativeOutside() {
+    freshHome
+    writeFile "${HOME_DIR}/dotfiles/claude/settings.json" '{"enabledPlugins": {}, "extraKnownMarketplaces": {}}'
+    writeFile "${HOME_DIR}/.config/claude/harness-rebuild.json" "{
+      \"workspace_dirs\": [\"${HOME_DIR}/workspaces\"],
+      \"sync_command\": \"make -C {dotfiles_dir} sync\"
+    }"
+    writeFile "${HOME_DIR}/.claude/plugins/installed_plugins.json" '{"version":2,"plugins":{}}'
+    writeFile "${HOME_DIR}/.claude/plugins/known_marketplaces.json" '{}'
+    writeFile "${HOME_DIR}/.claude.json" '{"mcpServers":{}}'
+
+    local main_repo="${HOME_DIR}/outside/proj"
+    local worktree="${HOME_DIR}/workspaces/proj-wt"
+    mkdir -p "${main_repo}"
+    git -C "${main_repo}" init -q -b main
+    git -C "${main_repo}" config user.email "tester@example.invalid"
+    git -C "${main_repo}" config user.name "tester"
+    writeSkill "${main_repo}/.claude/skills/main-skill" "main outside workspace"
+    git -C "${main_repo}" add -A
+    git -C "${main_repo}" commit -q -m "initial"
+    git -C "${main_repo}" worktree add -q -b feature "${worktree}"
+    rm -rf "${worktree}/.claude/skills/main-skill"
+    writeSkill "${worktree}/.claude/skills/wt-skill" "worktree inside workspace"
+
+    local saved_prefix="${HR_PATH_PREFIX}"
+    HR_PATH_PREFIX="/usr/bin:/bin:/usr/sbin:/sbin"
+    OUT=$(runHR analyze 2>&1)
+    RC=$?
+    HR_PATH_PREFIX="${saved_prefix}"
+    local plan="${HOME_DIR}/.local/state/harness-rebuild/plan.json"
+    checkEq "worktree outside: 종료 코드 0" "0" "${RC}"
+    checkContains "worktree outside: workspace 밖 대표 스킬 포함" "main-skill" "$(jq -r '.skills.entries[] | select(.layer=="workspace") | .name' "${plan}")"
+    checkNotContains "worktree outside: 비대표 worktree 스킬 제외" "wt-skill" "$(jq -r '.skills.entries[] | select(.layer=="workspace") | .name' "${plan}")"
+    checkEq "worktree outside: workspace 스킬 항목 수" "1" "$(jq '[.skills.entries[] | select(.layer=="workspace")] | length' "${plan}")"
+    checkEq "worktree outside: 대표 경로" "${main_repo}/.claude/skills/main-skill" "$(jq -r '.skills.entries[] | select(.layer=="workspace" and .name=="main-skill") | .path' "${plan}")"
+    checkEq "worktree outside: 출처 표시" "workspace:${main_repo}" "$(jq -r '.skills.entries[] | select(.layer=="workspace" and .name=="main-skill") | .source' "${plan}")"
+}
+
+#--------------------------------------------------------------------------
 # 실행
 #--------------------------------------------------------------------------
 writeFakeCommands
@@ -1258,6 +1567,11 @@ testSelfCopy
 testFailures
 testSkillCost
 testSkillUsage
+testSkillUsageExtended
+testSkillFrontmatterAlias
+testUsageDisabledSkipsPython
+testWorkspaceWorktreeDedupe
+testWorkspaceWorktreeRepresentativeOutside
 
 echo ""
 echo "통과 ${passed} · 실패 ${failed}"

@@ -1,6 +1,6 @@
 # programming 진화 기록
 
-최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절. 1.x 때 이름은 플러그인 `daemon`, 스킬 `daemon-programming`.
+최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절. 1.x 때 이름은 플러그인 `daemon`, 스킬 `daemon-programming`.
 
 ## 2026-12-19 — 채점 모델 계열이 답을 만든 모델과 같을 때의 한계를 적는다 (2.5.0)
 

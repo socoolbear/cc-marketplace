@@ -1,6 +1,6 @@
 # deploy-guard 진화 기록
 
-최신이 위. 형식은 `.claude/skills/evolve/SKILL.md` 의 "결정 기록" 절.
+최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절.
 
 ## 2026-12-03 — 기본 설치에서 뺌 (소스는 남김)
 

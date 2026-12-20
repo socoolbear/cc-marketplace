@@ -203,30 +203,243 @@ installedPathsFromTsv() {
 # 스킬 계층 스캔
 #--------------------------------------------------------------------------
 
-appendSkillRow() {
-    local out=$1 layer=$2 name=$3 source=$4 path=$5 hash=$6 orphan=$7
+skillFileFrontmatterName() {
+    local file=$1
 
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${layer}" "${name}" "${source}" "${path}" "${hash}" "${orphan}" >>"${out}"
+    awk '
+        BEGIN { in_frontmatter = 0 }
+        NR == 1 {
+            line = $0
+            sub(/\r$/, "", line)
+            if (line == "---") {
+                in_frontmatter = 1
+                next
+            }
+            exit
+        }
+        in_frontmatter {
+            line = $0
+            sub(/\r$/, "", line)
+            if (line == "---") exit
+            if (line ~ /^name[[:space:]]*:/) {
+                value = line
+                sub(/^name[[:space:]]*:[[:space:]]*/, "", value)
+                sub(/[[:space:]]+$/, "", value)
+                if (value ~ /^".*"$/) value = substr(value, 2, length(value) - 2)
+                else if (value ~ /^\047.*\047$/) value = substr(value, 2, length(value) - 2)
+                print value
+                exit
+            }
+        }
+    ' "${file}" 2>/dev/null || true
+}
+
+skillRowSkillFile() {
+    local layer=$1 path=$2
+
+    [[ "${layer}" != "orphan_cache" ]] || return 1
+    [[ -f "${path}/SKILL.md" ]] || return 1
+    printf '%s\n' "${path}/SKILL.md"
+}
+
+appendSkillRow() {
+    local out=$1 layer=$2 name=$3 source=$4 path=$5 hash=$6 orphan=$7 frontmatter_name=${8:-}
+    local description_json="null" skill_file
+
+    if skill_file=$(skillRowSkillFile "${layer}" "${path}"); then
+        [[ -n "${frontmatter_name}" ]] || frontmatter_name=$(skillFileFrontmatterName "${skill_file}")
+        description_json=$(skillFileDescriptionJson "${skill_file}")
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "${layer}" "${name}" "${source}" "${path}" "${hash}" "${orphan}" "${description_json}" "${frontmatter_name}" >>"${out}"
+}
+
+scanSkillDirectoryRows() {
+    local out=$1 skills_dir=$2 source=$3
+    local skill_md path name hash
+
+    for skill_md in "${skills_dir}"/*/SKILL.md; do
+        [[ -f "${skill_md}" ]] || continue
+        path=$(dirname "${skill_md}")
+        name=$(basename "${path}")
+        hash=$(hashFile "${skill_md}")
+        appendSkillRow "${out}" "workspace" "${name}" "${source}" "${path}" "${hash}" "0"
+    done
 }
 
 scanWorkspaceSkillsTsv() {
-    local out=$1 ws skills_dir skill_md name path hash ws_root source
+    local out=$1 ws skills_dir ws_root source
+    local repo_root representative repo_real candidate seen
+    local pending_reprs=()
+    local scanned_reprs=()
 
     for ws in ${WORKSPACE_DIRS[@]+"${WORKSPACE_DIRS[@]}"}; do
         [[ -d "${ws}" ]] || continue
         while IFS= read -r skills_dir; do
             [[ -n "${skills_dir}" && -d "${skills_dir}" ]] || continue
             ws_root="${skills_dir%/.claude/skills}"
-            source="workspace:${ws_root}"
-            for skill_md in "${skills_dir}"/*/SKILL.md; do
-                [[ -f "${skill_md}" ]] || continue
-                path=$(dirname "${skill_md}")
-                name=$(basename "${path}")
-                hash=$(hashFile "${skill_md}")
-                appendSkillRow "${out}" "workspace" "${name}" "${source}" "${path}" "${hash}" "0"
-            done
+            repo_root=$(enclosingRepoRoot "${ws_root}" "${ws}" || true)
+            if [[ -n "${repo_root}" ]]; then
+                representative=$(repoWorktreeRepresentative "${repo_root}")
+                repo_real=$(resolveRealPath "${repo_root}")
+                if [[ "${repo_real}" != "${representative}" ]]; then
+                    pending_reprs+=("${representative}")
+                    continue
+                fi
+                scanned_reprs+=("${representative}")
+            fi
+            scanSkillDirectoryRows "${out}" "${skills_dir}" "workspace:${ws_root}"
         done < <(find "${ws}" -maxdepth 4 -type d -path '*/.claude/skills' 2>/dev/null)
     done
+
+    for representative in ${pending_reprs[@]+"${pending_reprs[@]}"}; do
+        [[ -n "${representative}" && -d "${representative}/.claude/skills" ]] || continue
+        seen=0
+        for candidate in ${scanned_reprs[@]+"${scanned_reprs[@]}"}; do
+            if [[ "${candidate}" == "${representative}" ]]; then
+                seen=1
+                break
+            fi
+        done
+        (( seen )) && continue
+        scanned_reprs+=("${representative}")
+        scanSkillDirectoryRows "${out}" "${representative}/.claude/skills" "workspace:${representative}"
+    done
+}
+
+resolveRealPath() {
+    local path=$1
+
+    if [[ -d "${path}" ]]; then
+        (cd "${path}" 2>/dev/null && pwd -P) || printf '%s\n' "${path}"
+        return 0
+    fi
+    printf '%s\n' "${path}"
+}
+
+enclosingRepoRoot() {
+    local start_dir=$1 boundary=$2 dir boundary_real
+
+    boundary_real=$(resolveRealPath "${boundary}")
+    dir=$(resolveRealPath "${start_dir}")
+    while [[ -n "${dir}" && ( "${dir}" == "${boundary_real}" || "${dir}" == "${boundary_real}/"* ) ]]; do
+        if [[ -e "${dir}/.git" || -L "${dir}/.git" ]]; then
+            printf '%s\n' "${dir}"
+            return 0
+        fi
+        [[ "${dir}" == "${boundary_real}" ]] && break
+        dir=$(dirname "${dir}")
+    done
+    return 1
+}
+
+worktreeDirMtime() {
+    stat -f '%m' "$1" 2>/dev/null || stat -c '%Y' "$1" 2>/dev/null || printf '0'
+}
+
+repoWorktreeRepresentative() {
+    local repo=$1
+    local worktrees_file current_path current_branch current_bare line
+    local entry_path entry_branch entry_real cwd_top chosen default_branch main_branch
+    local best_path best_mtime entry_mtime
+
+    local common
+    common=$(git -C "${repo}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || {
+        printf '%s\n' "$(resolveRealPath "${repo}")"
+        return 0
+    }
+    [[ -n "${common}" ]] || {
+        printf '%s\n' "$(resolveRealPath "${repo}")"
+        return 0
+    }
+
+    worktrees_file=$(makeTempFile)
+    current_path=""
+    current_branch=""
+    current_bare=""
+    while IFS= read -r line; do
+        case "${line}" in
+            worktree\ *)
+                current_path="${line#worktree }"
+                ;;
+            branch\ *)
+                current_branch="${line#branch refs/heads/}"
+                ;;
+            bare*)
+                current_bare=1
+                ;;
+            "")
+                if [[ -n "${current_path}" && -z "${current_bare}" ]]; then
+                    printf '%s\t%s\n' "${current_path}" "${current_branch}" >>"${worktrees_file}"
+                fi
+                current_path=""
+                current_branch=""
+                current_bare=""
+                ;;
+        esac
+    done < <(git -C "${repo}" worktree list --porcelain 2>/dev/null || true)
+    if [[ -n "${current_path}" && -z "${current_bare}" ]]; then
+        printf '%s\t%s\n' "${current_path}" "${current_branch}" >>"${worktrees_file}"
+    fi
+
+    if [[ ! -s "${worktrees_file}" ]]; then
+        rm -f "${worktrees_file}"
+        printf '%s\n' "$(resolveRealPath "${repo}")"
+        return 0
+    fi
+
+    chosen=""
+    cwd_top=$(git -C "$(pwd)" rev-parse --show-toplevel 2>/dev/null || true)
+    if [[ -n "${cwd_top}" ]]; then
+        cwd_top=$(resolveRealPath "${cwd_top}")
+        while IFS=$'\t' read -r entry_path entry_branch; do
+            entry_real=$(resolveRealPath "${entry_path}")
+            if [[ "${entry_real}" == "${cwd_top}" ]]; then
+                chosen="${entry_real}"
+                break
+            fi
+        done <"${worktrees_file}"
+    fi
+
+    if [[ -z "${chosen}" ]]; then
+        default_branch=$(git -C "${repo}" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null | sed 's#refs/remotes/origin/##') || true
+        if [[ -z "${default_branch}" ]]; then
+            if cut -f2 "${worktrees_file}" | command grep -qx "main"; then
+                default_branch="main"
+            elif cut -f2 "${worktrees_file}" | command grep -qx "master"; then
+                default_branch="master"
+            fi
+        fi
+        if [[ -n "${default_branch}" ]]; then
+            while IFS=$'\t' read -r entry_path entry_branch; do
+                if [[ "${entry_branch}" == "${default_branch}" ]]; then
+                    chosen=$(resolveRealPath "${entry_path}")
+                    break
+                fi
+            done <"${worktrees_file}"
+        fi
+    fi
+
+    if [[ -z "${chosen}" ]]; then
+        best_path=""
+        best_mtime="-1"
+        while IFS=$'\t' read -r entry_path entry_branch; do
+            entry_real=$(resolveRealPath "${entry_path}")
+            entry_mtime=$(worktreeDirMtime "${entry_real}")
+            if [[ "${entry_mtime}" -gt "${best_mtime}" ]] || { [[ "${entry_mtime}" == "${best_mtime}" && ( -z "${best_path}" || "${entry_real}" < "${best_path}" ) ]]; }; then
+                best_path="${entry_real}"
+                best_mtime="${entry_mtime}"
+            fi
+        done <"${worktrees_file}"
+        chosen="${best_path}"
+    fi
+
+    rm -f "${worktrees_file}"
+    if [[ -n "${chosen}" ]]; then
+        printf '%s\n' "${chosen}"
+    else
+        printf '%s\n' "$(resolveRealPath "${repo}")"
+    fi
 }
 
 cacheVersionDirInUse() {
@@ -329,24 +542,10 @@ scanLiveSkillLayersTsv() {
 }
 
 writeSkillLayersMeta() {
-    local out=$1 temp_file enriched layer name source path hash orphan description_json
+    local out=$1
 
-    temp_file=$(makeTempFile)
-    enriched=$(makeTempFile)
-    scanLiveSkillLayersTsv "${temp_file}"
-    : >"${enriched}"
-    while IFS=$'\t' read -r layer name source path hash orphan; do
-        [[ -n "${layer}" ]] || continue
-        description_json="null"
-        if [[ "${layer}" != "orphan_cache" && -f "${path}/SKILL.md" ]]; then
-            description_json=$(skillFileDescriptionJson "${path}/SKILL.md")
-        fi
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-            "${layer}" "${name}" "${source}" "${path}" "${hash}" "${orphan}" "${description_json}" >>"${enriched}"
-    done <"${temp_file}"
     mkdir -p "$(dirname "${out}")"
-    cp "${enriched}" "${out}"
-    rm -f "${temp_file}" "${enriched}"
+    scanLiveSkillLayersTsv "${out}"
 }
 
 collectSkillsTsv() {
@@ -356,7 +555,7 @@ collectSkillsTsv() {
 
     if [[ "${AN_FROM_ARCHIVE}" == 1 ]]; then
         local snap_skills="${AN_ROOT}/$(pathToMember "${CLAUDE_DIR}/skills")"
-        local skill_md path name hash orig_dir
+        local skill_md path name hash orig_dir frontmatter_name
         if [[ -d "${snap_skills}" ]]; then
             for skill_md in "${snap_skills}"/*/SKILL.md; do
                 [[ -f "${skill_md}" ]] || continue
@@ -365,7 +564,8 @@ collectSkillsTsv() {
                 [[ "${name}" == "synced" ]] && continue
                 orig_dir=$(memberToPath "${path#"${AN_ROOT}/"}")
                 hash=$(hashFile "${skill_md}")
-                appendSkillRow "${out}" "user" "${name}" "user" "${orig_dir}" "${hash}" "0"
+                frontmatter_name=$(skillFileFrontmatterName "${skill_md}")
+                appendSkillRow "${out}" "user" "${name}" "user" "${orig_dir}" "${hash}" "0" "${frontmatter_name}"
             done
         fi
 

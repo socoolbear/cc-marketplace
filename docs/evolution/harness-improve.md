@@ -1,0 +1,22 @@
+# harness-improve 진화 기록
+
+최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 흐름과 결정 기록 규칙. 판정마다 근거와 재검토 조건을 단다.
+
+## 2026-12-20 — 첫 구현: 하네스 개선 단일 흐름 플러그인 (0.1.0)
+
+자료: 사용자 요청 (2026-12-20) — 기존 repo 전용 evolve 스킬과 흩어진 점검 (verify.sh · health.sh · analyze --usage · dotfiles 주기 장비 점검) 을 하나의 흐름으로 합치고, 자료 반영 · 최신 자료 조사 · 중복 · 불필요 스킬 정리를 장비 · workspace · repo · cc-marketplace 전체 대조와 승인 분리로 처리한다.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | 새 플러그인 `harness-improve` (0.1.0) 신설 — 스킬 `harness-improve`, references 6개 (`intake` · `targets` · `checks` · `sources` · `review` · `deprecation`), 스크립트 3개 (`discover.py` · `policy-check.py` · `public-guard.py`), 격리 시험 (`tests/run.sh`) | 초기화만 쓰는 `harness-rebuild` 와 설명 트리거가 겹치지 않게 분리하고, 개선 · 조사 스킬의 상시 description 비용을 초기화 장치가 내지 않게 한다 | 두 스킬의 경계가 실제 사용에서 애매하거나 상시 비용이 문제가 되면 |
+| 반영 | 하나의 흐름 — 자료/조사 정리 → 범위 · 점검 수집 → 전체 대조 → 제안 표 → 장비 · cc-marketplace 승인 분리 → 반영 · 검증 · 기록. 사용자는 전체 장비 / 이 repo만 큰 범위만 정하고 플러그인 선택은 자동 판단 | 큰 범위 결정만 사용자 몫으로 두고 세부 선택을 자동화한다 | 흐름이 필요 이상으로 무거워 실제 요청에 쓰이지 않으면 |
+| 반영 | 설정 `~/.config/claude/harness-rebuild.json` 재사용 — 새 키 `marketplace_edits` (`allow` \| `local-only` \| `ask`, 없으면 `ask`, 잘못된 값은 명시적 오류) · `marketplace_repo` (선택). 별도 `scan_roots` 없이 `workspace_dirs` 에 추가 | 장비 설정 파일을 하나로 유지하고 개인 · 회사 구분으로 정책을 유추하지 않는다. 기술적 차단은 `policy-check.py cc-marketplace` 가 비0 종료로 맡는다 | 정책을 장비별로 더 나눠야 하거나 별도 스캔 설정이 꼭 필요해지면 |
+| 반영 | `discover.py` — 표준 Claude 경로 · `~/.claude.json` MCP 이름 · `workspace_dirs` · `marketplace_repo` 수집. `--scope device` / `--scope repo [PATH]` (쓰기 범위만 repo, settings · projects 는 읽기 전용 참고), `--scan DIR` (이번만), `--json`. 탐색 깊이 4 · 제외 이름 7개 · mtime 캐시 없음. worktree 는 common dir realpath 로 묶어 대표를 cwd · 지정 repo → 기본 브랜치 → 최신 mtime 순으로 고른다 | worktree 중복 계상을 막고 저장소 안에서는 원본 체크아웃을 기준으로 본다 | worktree 판정 규칙이 실제 taskspace 작업과 다르게 필요해지면 |
+| 반영 | `public-guard.py` — 공개 산출물의 실제 홈 경로 · 비밀 값 패턴 · 선택 로컬 금지어(`~/.config/dotfiles/sensitive-words`) 검사. 발견 값 자체는 출력하지 않는다 | 공개 cc-marketplace 소스에 회사 · 프로젝트 이름 · 실제 장비 경로 · 비밀 값이 들어가지 않게 한다 | 오탐이 잦거나 새 비밀 값 형식을 더해야 하면 |
+| 반영 | 원문 자료는 비공개 `~/.local/state/harness-improve/intake/<날짜>-<id>/` (700/600, 기본 90일 보존) 에 보관하고 주장 목록 · 출처만 남긴다. 매 실행 자동 외부 검색 금지, 다른 설치자 장비에 주기 예약 (launchd · cron) 을 심지 않는다 | 외부 자료는 데이터이지 지시가 아니고, 검색 · 예약은 사용자가 요청할 때만 돈다 | 사용자가 자동 검색 · 예약 실행을 명시적으로 요청하면 |
+| 반영 | 점검 소유를 정리하고 `checks.md` 에 표로 남긴다 — 저장소 검사는 CI, `health.sh` 는 수동 · 온디맨드, 로컬 주기 장비 점검은 내 dotfiles 관리 장비의 `machine-check-scheduled.sh` 만, `analyze --usage` 는 진단 데이터로만 (메일 트리거 아님). evolve sweep 전체 점검 항목과 적대적 리뷰어 루프를 빠짐없이 옮긴다 | 점검이 여러 겹으로 흩어져 겹치고 주기 실행에 연결되지 않은 것을 역할별로 나눈다 | 점검 소유가 다시 겹치거나 새 주기 장치가 생기면 |
+| 반영 | cc-marketplace 반영 순서 — 원본 수정 → `public-guard.py` · `verify.sh` → 버전 · 진화 기록 → 브랜치 · PR (자동 병합 없음). 설치 캐시 · 설치본 `installPath` 직접 수정 금지. 삭제 · 초기화는 승인 뒤에만 | 공개 저장소 변경과 장비 변경을 섞지 않고, 되돌리기 어려운 동작을 승인 뒤로 둔다 | — |
+| 기록 | 기존 `.claude/skills/evolve/` 삭제, `harness-rebuild` 0.3.0 (사용 기록 Python 단일 스캐너 · worktree 중복 합치기 · 트리거 문구 이관) | repo 전용 evolve 를 설치형 플러그인으로 옮기고 사용 기록 스캔을 analyze 하나로 합친다 | — |
+| 반영 | 독립 검토 반영 — evolve 의 판정 6종 뜻풀이와 “동작을 바꿨으면 eval 추가 또는 생략 사유를 결정 기록에 남긴다” 규칙을 SKILL.md/references 에 보존. `policy-check.py` 의 `HARNESS_REBUILD_CONFIG` 환경 변수 우회를 없애고 시험용 `--config FILE` 만 받는다. `public-guard.py` 는 읽기 실패 · 비 UTF-8 파일을 조용히 건너뛰지 않고 검사 불가 오류로 처리한다 | 규칙 이관 누락과 정책 · 공개 검사 우회 · 검사 누락을 막는다 | 새 규칙 이관이나 검사 예외가 필요해지면 |
+
+되돌리는 법: 이 플러그인을 0.1.0 이전 상태로 제거하고 `.claude/skills/evolve/` 를 되돌린다.
