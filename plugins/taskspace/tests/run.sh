@@ -1568,6 +1568,61 @@ testIntakeModel() {
   rm -f "${pause}"
 }
 
+# task-intake 권한 플래그 — 인테이크 세션 (가짜 부모 claude) 의 실행 인자에서 권한 플래그만 골라 낸다.
+# 가짜 부모는 이름이 claude 인 bash 심링크를 인자와 함께 띄우고 --pid 로 넘긴다 (sessions 시험의 startParent 꼴)
+testIntakePermission() {
+  local script="${PLUGIN_ROOT}/skills/task-intake/scripts/session-permission.sh"
+  local fakeClaude="${SANDBOX}/permbin/claude"
+  local parentPid="" out err rc
+
+  mkdir -p "${SANDBOX}/permbin"
+  ln -sf /bin/bash "${fakeClaude}"
+
+  # runPermission <부모 실행 인자...> — 가짜 부모를 띄워 스크립트를 돌린다. stdout 은 out, stderr 는 err, 종료 코드는 rc
+  runPermission() {
+    "${fakeClaude}" -c 'sleep 60; :' _ "$@" &
+    parentPid=$!
+    sleep 0.2
+    out="$(/bin/bash "${script}" --pid "${parentPid}" 2>"${SANDBOX}/perm.err")"
+    rc=$?
+    err="$(cat "${SANDBOX}/perm.err")"
+    kill "${parentPid}" 2>/dev/null
+    wait "${parentPid}" 2>/dev/null
+  }
+
+  runPermission --dangerously-skip-permissions -- "hi"
+  check "intake 권한: bypass 부모 → 그 플래그" "--dangerously-skip-permissions|0" "${out}|${rc}"
+  checkContains "intake 권한: bypass 알림" "권한: bypass" "${err}"
+  runPermission --permission-mode plan -- "hi"
+  check "intake 권한: --permission-mode plan 그대로" "--permission-mode plan" "${out}"
+  checkContains "intake 권한: plan 알림" "권한: plan" "${err}"
+  runPermission --permission-mode=auto --allow-dangerously-skip-permissions
+  check "intake 권한: --permission-mode= 꼴 · allow 플래그 그대로" "--permission-mode=auto --allow-dangerously-skip-permissions" "${out}"
+  runPermission --permission-mode bypassPermissions
+  checkContains "intake 권한: bypassPermissions 모드도 bypass 로 알림" "권한: bypass" "${err}"
+  runPermission --permission-mode 'a;b'
+  check "intake 권한: 영문자가 아닌 모드 값은 버림" "" "${out}"
+  checkContains "intake 권한: 버린 값을 알림" "버립니다: a;b" "${err}"
+  runPermission -- "x --dangerously-skip-permissions --permission-mode auto"
+  check "intake 권한: 첫 지시 본문의 플래그 글자는 읽지 않음" "" "${out}"
+  checkContains "intake 권한: 플래그가 없으면 settings 기본값" "권한: settings 기본값" "${err}"
+
+  out="$(/bin/bash "${script}" --pid "${parentPid}" 2>"${SANDBOX}/perm.err")"
+  rc=$?
+  check "intake 권한: 죽은 PID 면 stdout 비고 종료 코드 0" "|0" "${out}|${rc}"
+  checkContains "intake 권한: 죽은 PID 면 settings 기본값" "settings 기본값" "$(cat "${SANDBOX}/perm.err")"
+  out="$(/bin/bash "${script}" --bad 2>/dev/null)"
+  rc=$?
+  check "intake 권한: 사용법 오류도 stdout 비고 종료 코드 0" "|0" "${out}|${rc}"
+  check "intake 권한: 실행 권한" "yes" "$([[ -x "${script}" ]] && echo yes || echo no)"
+
+  # 문서 회귀 — 실행 명령이 늘 bypass 로 띄우던 꼴로 돌아가지 않게
+  local skill="${PLUGIN_ROOT}/skills/task-intake/SKILL.md"
+  checkLacks "intake 문서: 실행 명령에 고정 bypass 플래그 없음" "--dangerously-skip-permissions" "$(cat "${skill}")"
+  checkContains "intake 문서: 실행 명령이 session-permission.sh 로 권한을 정함" 'perm="$(bash session-permission.sh)"' "$(cat "${skill}")"
+  checkContains "intake 문서: 첫 지시 앞에 --" '-- $(printf %q' "$(cat "${skill}")"
+}
+
 # 인테이크 창 닫기 — 가짜 tmux (run-shell 기록) · 가짜 설정 폴더 · JSONL 로 안전 조건을 본다. 실제 tmux · ~/.claude 는 건드리지 않는다
 testIntakeCloseWindow() {
   local script="${PLUGIN_ROOT}/skills/task-intake/scripts/close-intake-window.sh"
@@ -1711,6 +1766,7 @@ testDocsRemoteMerge
 testDocsRemoteMergeGroups
 testStatuslineLink
 testIntakeModel
+testIntakePermission
 testIntakeCloseWindow
 hoGitConfig
 testDoneBranch

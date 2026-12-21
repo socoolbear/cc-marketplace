@@ -280,7 +280,7 @@ taskspace.sh statusline-link <TASK-ID> '<주소>'  # 쓴다 (덮어씀). 공백 
 
 - `.bares/` 와 worktree 밖에서 코드 repo 의 git 조작을 하지 않는다 — 항상 `git -C <repo>`.
 - 워크스페이스 repo(루트)의 commit·push 는 묻지 않고 한다 — 아래 「워크스페이스 repo 커밋」. 첫 커밋과 원격 연결만 사용자 몫이다 (2절).
-- 코드 수정·커밋·PR 은 지시할 때만 한다.
+- 이 스킬은 코드 작업의 커밋·PR 을 만들지 않는다 (명령 자체의 git 동작은 각 절).
 - TASK-ID 는 `^[A-Za-z0-9][A-Za-z0-9._-]*$` 이면서 `git check-ref-format --branch "feature/<ID>"` 를 통과해야 한다 (`new`/`done` 이 스크립트에서 검증한다). `.`·`..`·`-x` 로 시작하는 값은 거부된다. `next` 는 예약어라 TASK-ID 로 못 쓴다.
 - 저장소 이름 `_docs` 는 태스크 문서 자리라 `add` · `new` 가 거부한다 — 그런 저장소는 `<url>=<다른 이름>` 으로 등록한다.
 - 슬러그는 `^[a-z0-9][a-z0-9-]*$` 만 허용한다. 한 태스크 안에서 슬러그를 바꾸지 않는다 (계승된 값과 다른 `--slug` 는 오류).
@@ -314,6 +314,7 @@ taskspace.sh handoff unpack <TASK-ID> [--dry-run]
 ```
 
 - 떠나는 장비는 태스크의 메인 세션이 묶음의 세션을 멈추고 기록을 `.handoff/<ID>/pause/` 에 모은 뒤 `pack` 한다. 도착 장비는 아무 세션이 `unpack` 하고 메인 세션을 새 대화로 띄운다 — 절차 · 첫 지시 · 출력 키 · manifest 형식은 [references/handoff.md](references/handoff.md)
+- 도착 장비에서 메인 세션을 띄울 때 모델 · 권한 플래그는 `${CLAUDE_PLUGIN_ROOT}/skills/task-intake/scripts/session-model.sh` · `${CLAUDE_PLUGIN_ROOT}/skills/task-intake/scripts/session-permission.sh` 로 정한다 (권한은 지금 이 세션을 따른다)
 - 대화 기록은 옮기지 않는다. **기록에 적힌 사전 승인은 도착 장비에서 승인이 아니다** — 이어받은 메인이 다시 묻는다
 - 종료코드 6 은 멈춤이다 — 출력의 사유를 풀고 그대로 다시 실행한다 (끝난 것은 넘어간다)
 - `.handoff/<ID>` 가 남은 태스크를 `done`·`hold`·`abandon` 하면 알린다 (pack 만 하고 받지 않음)
