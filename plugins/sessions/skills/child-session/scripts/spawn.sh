@@ -105,6 +105,7 @@ fi
 
 # Fable 쉼 — 사용자가 Fable 재충전을 기다리는 동안 켜 두는 스위치 파일 (첫 줄: 끝나는 epoch 초).
 # 켜져 있으면 끝나는 epoch 초를 출력하고 0. 파일이 없거나 · 지난 시각이거나 · 깨졌으면 꺼짐 (1)
+# restart-sessions restart.py 의 readFablePauseUntil 과 같은 규칙 — 고칠 때 함께
 fable_paused_until() {
     local pause_file="${CLAUDE_FABLE_PAUSE_FILE:-${XDG_STATE_HOME:-${HOME}/.local/state}/claude/fable-paused-until}"
     local until=""
@@ -311,6 +312,7 @@ if [[ "${child_depth}" -ge 2 ]]; then
     tree_note=" 메인 세션은 ${main_name} 입니다 — 승인 · 서브트리 밖 결정 · 부모가 없을 때는 메인 ${main_name} 에 직접 보내세요."
 fi
 
+# 아래 두 함수 (부모 claude 찾기 · 권한 플래그 읽기) 는 taskspace task-intake 의 session-permission.sh 와 같은 규칙 — 고칠 때 함께
 # 부모 claude 프로세스 PID — Claude Code 가 도구 셸에 주는 $CLAUDE_PID, 없으면 조상 프로세스에서 이름이 claude 인 것
 find_parent_claude_pid() {
     local pid="${CLAUDE_PID:-}"

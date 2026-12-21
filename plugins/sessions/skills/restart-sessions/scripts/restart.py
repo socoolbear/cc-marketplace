@@ -22,7 +22,9 @@ usage: restart.py [--model ALIAS] [--dry-run] [--timeout SEC]
 - 다시 열기: tmux 는 닫기 전에 pane 에 remain-on-exit 를 걸고 respawn-pane 으로 같은 pane 에 다시 띄운다.
   window 에 붙여 둔 이름 (자동 이름이 꺼진 것) 은 다시 연 세션이 보인 뒤 되돌린다 — 세션을 띄운 셸 함수가 끝나며 자동 이름을 켜도 셸 이름 (zsh) 이 되지 않게.
   Herdr 는 claude 가 끝난 뒤 터미널에 남은 셸에 hc send 로 명령을 친다.
-- 모델 (--model): 고른 세션들의 다시 열 인자의 --model 값을 ALIAS 로 바꾼다 (없으면 붙인다). 주지 않으면 원래 인자 그대로.
+- 모델 (--model): 고른 세션들의 다시 열 인자의 --model 값을 ALIAS 로 바꾼다 (없으면 붙인다). 주지 않으면 원래 인자 그대로이되,
+  Fable 쉼 (fable-paused-until) 이 켜져 있으면 다시 열 때 인자의 --model fable 을 opus 로 바꾼다 (--close 로 닫아 두는 기록은 원래 인자 —
+  다시 여는 때의 스위치를 따른다. DeepSeek 으로 붙을 세션 · --model 이 없는 인자는 그대로).
 - DeepSeek 모드: 다시 열 인자의 deepseek.json --settings (래퍼가 붙인 것) 를 빼고 지금 스위치 (use-deepseek · CLAUDE_USE_DEEPSEEK) 가
   켜져 있을 때만 다시 붙인다. 래퍼가 합친 임시 파일은 deepseek 키를 뺀 사본으로 바꾸고, 꺼져 있으면 --model deepseek-* 는 opus 로.
 - 이어가기: 상태 폴더의 pause/<세션 이름>.md (멈춘 지점 기록, 이름이 없으면 세션 ID) 가 있는 세션만 그 기록을 이번 실행 폴더로 옮기고
@@ -131,6 +133,11 @@ DEEPSEEK_MERGED_PREFIX = "claude-deepseek-settings."
 # 합친 파일에서 deepseek.json 의 키를 뺀 설정 (<세션 ID>.json) — 호출자가 준 다른 설정 (플러그인 켜기 등) 을 살린다
 DEEPSEEK_STRIPPED_DIR = STATE_ROOT / "settings-without-deepseek"
 DEEPSEEK_FALLBACK_MODEL = "opus"
+# Fable 쉼 — 사용자가 Fable 재충전을 기다리며 fable off 로 켜 두는 스위치 파일 (첫 줄: 끝나는 epoch 초).
+# child-session spawn.sh 의 fable_paused_until 과 같은 규칙 — 고칠 때 함께
+FABLE_PAUSE_FILE = Path(os.environ.get("CLAUDE_FABLE_PAUSE_FILE")
+                        or Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "claude" / "fable-paused-until")
+FABLE_PAUSE_MODEL = "opus"
 # 아직 닫지 않은 대상의 상태
 OPEN_STATES = ("pending", "waiting")
 # 자리 종류 (닫아 둘 때 적고 다시 열 때 그대로 만든다)
@@ -548,7 +555,8 @@ def locateSession(info, env, panes):
     return None
 
 
-def collectSessions(args, installedVersion, ownPid):
+def collectSessions(args, installedVersion, ownPid, parking=False):
+    """고른 세션의 다시 열 대상. parking (--close) 이면 Fable 쉼을 적용하지 않는다 — 닫아 둔 기록은 다시 여는 때의 스위치를 따른다."""
     panes = listTmuxPanes()
     # 버전은 --outdated 일 때만 본다 — 이름으로 고른 세션은 규칙 · 플러그인 갱신만 적용할 때도 다시 열게
     checksVersion = args.outdated
@@ -607,6 +615,8 @@ def collectSessions(args, installedVersion, ownPid):
 
         if args.model:
             applyModel(targets[-1], args.model)
+        elif not parking:
+            applyFablePause(targets[-1])
 
         targets[-1]["command"] = buildCommand(targets[-1], info["sessionId"])
 
@@ -1092,9 +1102,45 @@ def applyDeepseekSwitch(target, sessionId):
     target["deepseekChange"] = " · ".join(changes) or None
 
 
+def readFablePauseUntil():
+    """Fable 쉼이 켜져 있으면 끝나는 epoch 초, 아니면 None (파일 없음 · 지난 시각 · 깨짐)."""
+    try:
+        lines = FABLE_PAUSE_FILE.read_text().splitlines()
+    except (OSError, ValueError):
+        return None
+
+    if not lines or not re.fullmatch(r"[0-9]+", lines[0]):
+        return None
+
+    pausedUntil = int(lines[0])
+
+    return pausedUntil if pausedUntil > time.time() else None
+
+
+def isFableModel(model):
+    return bool(model) and "fable" in model
+
+
+def applyFablePause(target):
+    """Fable 쉼이 켜져 있으면 다시 열 인자의 --model fable 을 opus 로 바꾸고 바뀐 것을 대상 목록에 보일 구절로 적는다.
+    --model 이 없는 인자 (켜진 뒤 /model 로 바꾼 세션 — 모델을 알 수 없다) 와 DeepSeek 으로 붙을 세션은 그대로 둔다."""
+    model = readModel(target["resumeArgs"])
+
+    if not isFableModel(model) or usesDeepseek(target["env"]):
+        return
+
+    pausedUntil = readFablePauseUntil()
+
+    if not pausedUntil:
+        return
+
+    target["resumeArgs"] = replaceModel(target["resumeArgs"], FABLE_PAUSE_MODEL)
+    target["fableChange"] = f"모델 {model} → {FABLE_PAUSE_MODEL} (Fable 쉼 {datetime.fromtimestamp(pausedUntil):%H:%M} 까지)"
+
+
 def describeChanges(target):
-    """대상 목록에 붙일 다시 열 인자 변화 (DeepSeek 스위치 · --model)."""
-    return "".join(f" · {target[key]}" for key in ("deepseekChange", "modelChange") if target.get(key))
+    """대상 목록에 붙일 다시 열 인자 변화 (DeepSeek 스위치 · Fable 쉼 · --model)."""
+    return "".join(f" · {target[key]}" for key in ("deepseekChange", "fableChange", "modelChange") if target.get(key))
 
 
 def findParkedRecord(target, bundleDir):
@@ -1120,7 +1166,7 @@ def closeBundle(args):
         print(f"같은 이름으로 닫아 둔 묶음이 이미 있습니다: {bundleDir} — 먼저 다시 열거나 (--reopen {name}) 정리하세요")
         return EXIT_STOPPED
 
-    targets, skipped = collectSessions(args, None, findOwnClaudePid())
+    targets, skipped = collectSessions(args, None, findOwnClaudePid(), parking=True)
 
     for line in skipped:
         print(f"  두는 세션: {line}")
@@ -1402,6 +1448,9 @@ def reopenBundle(name, dryRun, model=None, ownPid=None, timeout=3600):
     if model:
         for target in targets:
             applyModel(target, model)
+    else:
+        for target in targets:
+            applyFablePause(target)
 
     problems = checkReopen(targets, listRunningSessions(), ownPid)
 

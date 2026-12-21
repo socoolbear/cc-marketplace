@@ -37,6 +37,10 @@ spec = importlib.util.spec_from_file_location("restart", SCRIPT)
 restart = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(restart)
 
+# Fable 쉼 스위치 파일 — 시험마다 이 임시 경로에 쓰고 지운다 (실제 사용자 스위치를 읽지 않게)
+fablePauseDir = tempfile.TemporaryDirectory()
+restart.FABLE_PAUSE_FILE = Path(fablePauseDir.name) / "fable-paused-until"
+
 passed = 0
 failed = 0
 
@@ -196,6 +200,51 @@ with tempfile.TemporaryDirectory() as workDir:
     check("deepseek.json 이 없으면 켜져 있어도 붙이지 않음 (래퍼도 원래 Claude 로 띄움)",
           noSettingsSample["resumeArgs"], ["-n", "t"])
 
+
+# Fable 쉼 — 켜져 있으면 다시 열 인자의 --model fable 을 opus 로. 지난 시각 · 깨진 파일 · 없음 · --model 없는 인자 · DeepSeek 은 그대로
+def fableAfterPause(pauseText, resumeArgs, env=None):
+    """pauseText 를 스위치 파일에 쓰고 (None 이면 지움) applyFablePause 를 거친 다시 열 인자와 바뀐 구절."""
+    if pauseText is None:
+        restart.FABLE_PAUSE_FILE.unlink(missing_ok=True)
+    else:
+        restart.FABLE_PAUSE_FILE.write_text(pauseText)
+
+    target = {"env": env or {}, "resumeArgs": resumeArgs}
+    restart.applyFablePause(target)
+
+    return [target["resumeArgs"], target.get("fableChange")]
+
+
+pauseUntil = int(time.time()) + 600
+pauseText = f"{pauseUntil}\nmanual\n"
+pauseMark = f"(Fable 쉼 {datetime.fromtimestamp(pauseUntil):%H:%M} 까지)"
+check("Fable 쉼: 앞으로의 시각이면 --model fable 을 opus 로 · 바뀐 것을 구절로",
+      fableAfterPause(pauseText, ["-n", "t", "--model", "fable"]),
+      [["-n", "t", "--model", "opus"], f"모델 fable → opus {pauseMark}"])
+check("Fable 쉼: --model= 꼴도 바꿈",
+      fableAfterPause(pauseText, ["--model=fable", "-n", "t"]),
+      [["--model=opus", "-n", "t"], f"모델 fable → opus {pauseMark}"])
+check("Fable 쉼: fable 이 아닌 모델은 그대로",
+      fableAfterPause(pauseText, ["--model", "sonnet"]), [["--model", "sonnet"], None])
+check("Fable 쉼: --model 이 없는 인자는 그대로 (붙이지 않음 — 켜진 뒤 바꾼 모델은 알 수 없다)",
+      fableAfterPause(pauseText, ["-n", "t"]), [["-n", "t"], None])
+check("Fable 쉼: 지난 시각이면 그대로",
+      fableAfterPause(f"{int(time.time()) - 5}", ["--model", "fable"]), [["--model", "fable"], None])
+check("Fable 쉼: 스위치 파일이 깨졌으면 그대로",
+      fableAfterPause("garbage\n", ["--model", "fable"]), [["--model", "fable"], None])
+check("Fable 쉼: 스위치 파일이 없으면 그대로",
+      fableAfterPause(None, ["--model", "fable"]), [["--model", "fable"], None])
+realDeepseekSettings = restart.DEEPSEEK_SETTINGS
+restart.DEEPSEEK_SETTINGS = Path(fablePauseDir.name) / "deepseek.json"
+restart.DEEPSEEK_SETTINGS.write_text("{}")
+check("Fable 쉼: DeepSeek 으로 붙을 세션은 그대로",
+      fableAfterPause(pauseText, ["--model", "fable"], {"CLAUDE_USE_DEEPSEEK": "1"}), [["--model", "fable"], None])
+restart.DEEPSEEK_SETTINGS.unlink()
+restart.DEEPSEEK_SETTINGS = realDeepseekSettings
+restart.FABLE_PAUSE_FILE.unlink(missing_ok=True)
+
+check("대상 목록에 보일 변화 구절은 DeepSeek · Fable 쉼 · 모델 순",
+      restart.describeChanges({"deepseekChange": "D", "fableChange": "F", "modelChange": "M"}), " · D · F · M")
 check("대상 목록에 보일 변화 구절은 DeepSeek · 모델 순",
       restart.describeChanges({"deepseekChange": "DeepSeek 설정 뺌 (스위치 꺼짐)", "modelChange": "모델 fable → opus"}),
       " · DeepSeek 설정 뺌 (스위치 꺼짐) · 모델 fable → opus")
@@ -548,10 +597,46 @@ with tempfile.TemporaryDirectory() as workDir:
     code, output = captureOutput(restart.closeBundle, modelArgs)
     check("--close --model --dry-run: 목록에 모델 바뀜 · 묶음 기록은 만들지 않음",
           [code, "모델 fable → opus" in output, (restart.PARKED_ROOT / "model-probe").exists()], [0, True, False])
+
+    # Fable 쉼 — 바로 닫았다 여는 실행은 opus 로, --close 의 기록은 fable 그대로 (다시 여는 때의 스위치를 따른다)
+    restart.FABLE_PAUSE_FILE.write_text(pauseText)
+    modelArgs = argparse.Namespace(only=["model-probe"], prefix=[], all=False, outdated=False, model=None, dry_run=True, timeout=10)
+    modelTargets, _ = restart.collectSessions(modelArgs, None, None)
+    check("Fable 쉼: 다시 열 명령은 opus · 목록에 쉼으로 바뀐 것이 보임",
+          [modelTargets[0]["command"], f"모델 fable → opus {pauseMark}" in restart.describe(modelTargets[0])],
+          ["claude --resume sid-model-probe --model opus", True])
+    modelArgs.model = "fable"
+    modelTargets, _ = restart.collectSessions(modelArgs, None, None)
+    check("Fable 쉼: 사용자가 --model 을 주면 그 값 (쉼 중에도 fable 로 다시 열기)",
+          [modelTargets[0]["command"], "fableChange" in modelTargets[0]], ["claude --resume sid-model-probe --model fable", False])
+    parkArgs = argparse.Namespace(only=[], prefix=["model-probe"], all=False, outdated=False, model=None, dry_run=False, timeout=10)
+    realStartWorker = restart.startWorker
+    restart.startWorker = lambda planPath, logPath: None
+    code, output = captureOutput(restart.closeBundle, parkArgs)
+    restart.startWorker = realStartWorker
+    parkedProbe = json.loads((restart.PARKED_ROOT / "model-probe" / "bundle.json").read_text())["targets"][0]
+    check("Fable 쉼 중 --close: 닫아 두는 기록에는 fable 을 남김",
+          [code, parkedProbe["resumeArgs"], "Fable 쉼" in output], [0, ["--model", "fable"], False])
     restart.listTmuxPanes = realListTmuxPanes
     (restart.SESSIONS_DIR / f"{modelSession.pid}.json").unlink()
     modelSession.kill()
     modelSession.wait()
+
+    # 닫아 둔 묶음을 다시 열 때는 여는 때의 스위치를 따른다
+    (restart.PROJECTS_DIR / "p" / "sid-model-probe.jsonl").write_text("")
+    code, output = captureOutput(restart.reopenBundle, "model-probe", True)
+    check("Fable 쉼 중 --reopen: fable 기록을 opus 로 열고 목록에 보임",
+          [code, "claude --resume sid-model-probe --model opus" in output, f"모델 fable → opus {pauseMark}" in output],
+          [0, True, True])
+    code, output = captureOutput(restart.reopenBundle, "model-probe", True, "fable")
+    check("Fable 쉼 중 --reopen --model fable: 그 값으로 엶",
+          [code, "claude --resume sid-model-probe --model fable" in output, "Fable 쉼" in output], [0, True, False])
+    restart.FABLE_PAUSE_FILE.unlink()
+    code, output = captureOutput(restart.reopenBundle, "model-probe", True)
+    check("쉼이 끝난 뒤 --reopen: 기록의 fable 그대로",
+          [code, "claude --resume sid-model-probe --model fable" in output, "Fable 쉼" in output], [0, True, False])
+    shutil.rmtree(restart.PARKED_ROOT / "model-probe")
+    (restart.PROJECTS_DIR / "p" / "sid-model-probe.jsonl").unlink()
 
 
     # ------------------------------------------------------------ 인자 없는 실행 · 부른 세션 자리 · 이름 없는 --reopen · 낡은 기록
@@ -751,5 +836,6 @@ with tempfile.TemporaryDirectory() as workDir:
         if stalePid != os.getpid() and restart.isAlive(stalePid):
             os.kill(stalePid, signal.SIGTERM)
 
+fablePauseDir.cleanup()
 print(f"통과 {passed} · 실패 {failed}")
 sys.exit(1 if failed else 0)
