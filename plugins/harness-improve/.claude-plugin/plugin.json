@@ -1,5 +1,5 @@
 {
   "name": "harness-improve",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "하네스 개선 — 사용자 자료 (텍스트·YouTube·SNS·웹) 나 직접 조사한 최신 자료, 점검 결과를 모아 장비 · workspace · repo · cc-marketplace 의 스킬 · 규칙 · 훅 · 플러그인을 전체 대조하고 제안 표를 만든 뒤 승인받은 범위만 반영한다. 장비와 cc-marketplace 승인을 나누고 marketplace_edits 정책(allow · local-only · ask)으로 cc-marketplace 반영을 막는다. 재료 수집(중복 · 상시 로드 비용 · 사용 기록 분석)은 harness-rebuild analyze, 판정 · 제안 · 승인 · 반영 · 진화 기록은 harness-improve 가 맡는다. 트리거: 「하네스 개선」「자료 반영」「최신 자료 찾아서 반영」「중복·불필요 스킬 정리」「이 repo만 개선」"
 }

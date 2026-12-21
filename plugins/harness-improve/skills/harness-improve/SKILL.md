@@ -120,8 +120,14 @@ description: "하네스 개선 — 자료 반영, 최신 자료 찾아서 반영
 3. `python3 ${CLAUDE_PLUGIN_ROOT}/skills/harness-improve/scripts/public-guard.py <변경 경로...>` 로 공개 산출물 검사. 실패하면 고친다
 4. repo `AGENTS.md` 검증 명령 `bash scripts/verify.sh` 통과
 5. `plugin.json` 과 `marketplace.json` 의 버전을 함께 올리고 `docs/evolution/<플러그인>.md` 에 판정 · 근거 · 재검토 조건을 기록. 동작을 바꿨으면 eval 을 추가하거나 추가하지 않는 이유도 결정 기록에 남긴다. deprecate 는 [`references/deprecation.md`](references/deprecation.md)
-6. 브랜치를 만들어 커밋하고 PR 을 연다. **자동 병합하지 않는다.** 병합 · 설치 · 갱신은 사용자 절차를 따른다
-7. 공개 저장소 소스에 회사 · 프로젝트 이름, 실제 장비 경로, 개인정보, 비밀 값을 넣지 않는다. 예시는 일반 이름만 (`vendor-src/`, `workspace-root` 등)
+6. 브랜치를 만들어 커밋하고 push 한다. PR 을 열 수 있으면 열어 기록으로 두고, 저장소 권한이 없어 못 열어도 다음 단계로 간다
+7. 병합과 설치는 사용자에게 넘기지 않고 직접 한다. 이 저장소의 workflow 는 검증 (verify) 뿐이라 main 병합이 운영 배포가 아니다
+   - 조건: 3 · 4 단계 검증과 플러그인 시험 (`plugins/<n>/tests/run.sh`) 이 모두 통과해야 한다. 하나라도 실패하면 병합하지 않는다. 다른 사람이 설치하는 공개 저장소이므로 `public-guard.py` 통과는 빼지 않는다
+   - main 에 병합: main 이 작업 브랜치의 조상이면 `git push origin HEAD:main` 으로 fast-forward 한다. 아니면 작업 브랜치를 main 위로 rebase 하고 3 · 4 단계 검증을 다시 돌린 뒤 fast-forward 한다. 병합 뒤 저장소 CI verify 가 main 에서 통과하는지 확인한다
+   - 이 장비에 설치: `claude plugin marketplace update <마켓플레이스>` 뒤 바뀐 플러그인마다 `claude plugin update <플러그인>@<마켓플레이스>`. 새 세션부터 적용된다
+   - 병합된 작업 브랜치를 지운다 (원격 · 로컬). 커밋이 main 에 남으므로 되돌릴 수 없는 삭제가 아니다
+   - 되돌리는 법: main 에서 그 커밋을 `git revert` 하고 같은 순서로 설치를 다시 한다
+8. 공개 저장소 소스에 회사 · 프로젝트 이름, 실제 장비 경로, 개인정보, 비밀 값을 넣지 않는다. 예시는 일반 이름만 (`vendor-src/`, `workspace-root` 등)
 
 **기록**
 
@@ -148,7 +154,7 @@ description: "하네스 개선 — 자료 반영, 최신 자료 찾아서 반영
 
 - 매 실행마다 외부 검색을 자동 실행하지 않는다
 - 승인 없이 파일 삭제 · 초기화 · 되돌릴 수 없는 변경을 하지 않는다
-- cc-marketplace 변경을 자동 병합하지 않는다
+- 검증이 하나라도 실패한 cc-marketplace 변경을 병합하지 않는다
 - 설치 캐시 (`~/.claude/plugins/cache/…`) · 설치본을 직접 수정하지 않는다
 - cc-marketplace 플러그인을 설치한 다른 사람에게 로컬 예약 (launchd · cron) · 주기 점검을 심지 않는다. 점검은 이 스킬을 부를 때만 실행한다
 - 공개 저장소에 회사 · 프로젝트 고유 규칙 · 실제 장비 경로를 넣지 않는다

@@ -452,6 +452,26 @@ testScopeBoundary() {
 }
 
 #--------------------------------------------------------------------------
+# 6. 병합 · 설치 — 검증이 통과하면 사용자에게 넘기지 않고 직접 한다
+#--------------------------------------------------------------------------
+testMergeInstall() {
+    local skill="${PLUGIN_ROOT}/skills/harness-improve/SKILL.md"
+    local deprecation="${PLUGIN_ROOT}/skills/harness-improve/references/deprecation.md"
+    local content
+
+    content="$(cat "${skill}")"
+    checkContains "병합: SKILL.md 병합 · 설치를 직접 한다" "병합과 설치는 사용자에게 넘기지 않고 직접 한다" "${content}"
+    checkContains "병합: SKILL.md 검증 실패 시 병합 금지" "하나라도 실패하면 병합하지 않는다" "${content}"
+    checkContains "병합: SKILL.md 마켓플레이스 갱신 명령" "claude plugin marketplace update <마켓플레이스>" "${content}"
+    checkContains "병합: SKILL.md 플러그인 갱신 명령" "claude plugin update <플러그인>@<마켓플레이스>" "${content}"
+    checkNotContains "병합: SKILL.md 에 자동 병합 금지 문구 없음" "자동 병합하지 않는다" "${content}"
+    checkNotContains "병합: SKILL.md 에 사용자 절차 위임 문구 없음" "사용자 절차를 따른다" "${content}"
+
+    content="$(cat "${deprecation}")"
+    checkNotContains "병합: deprecation.md 에 자동 병합 금지 문구 없음" "자동 병합하지 않고" "${content}"
+}
+
+#--------------------------------------------------------------------------
 # 실행
 #--------------------------------------------------------------------------
 testPolicyCheck
@@ -461,6 +481,7 @@ testDiscoverRepoScope
 testDiscoverLatestMtime
 testPublicGuard
 testScopeBoundary
+testMergeInstall
 
 echo ""
 echo "통과 ${passed} · 실패 ${failed}"

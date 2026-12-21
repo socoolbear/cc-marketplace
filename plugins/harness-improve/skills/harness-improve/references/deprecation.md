@@ -10,7 +10,7 @@ deprecate 와 삭제는 다른 단계다. deprecate 는 "더 쓰지 말고 이�
 4. **버전** — minor 를 올린다 (`plugin.json` · `marketplace.json` 동시).
 5. **기록** — `docs/evolution/<n>.md` 에 deprecate 일자 · 근거 · **삭제 재검토 조건** (예: "deprecate 후 60일 + 그 기간 memory · 이슈에 언급 없음") 을 적는다.
 
-cc-marketplace 를 고칠 때는 편집 전 `policy-check.py cc-marketplace` 를 통과해야 하고, 반영 뒤 `public-guard.py` 와 `bash scripts/verify.sh` 를 돌린다. 자동 병합하지 않고 브랜치 · PR 로 낸다.
+cc-marketplace 를 고칠 때는 편집 전 `policy-check.py cc-marketplace` 를 통과해야 하고, 반영 뒤 `public-guard.py` 와 `bash scripts/verify.sh` 를 돌린다. 검증이 모두 통과하면 `SKILL.md` 6단계 cc-marketplace 순서대로 직접 main 에 병합하고 이 장비에 설치한다. 하나라도 실패하면 병합하지 않는다.
 
 ## 삭제
 

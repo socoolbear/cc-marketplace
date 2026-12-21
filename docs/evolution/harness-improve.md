@@ -2,6 +2,20 @@
 
 최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 흐름과 결정 기록 규칙. 판정마다 근거와 재검토 조건을 단다.
 
+## 2026-12-21 — 검증이 통과하면 병합 · 설치를 직접 (0.3.0)
+
+자료: 사용자 결정 (2026-12-21) — 하네스 개선으로 cc-marketplace 를 고친 뒤 검증이 통과하면 사용자에게 넘기지 말고 에이전트가 직접 main 에 병합하고 이 장비에 설치까지 한다.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | `SKILL.md` 6단계 cc-marketplace 순서를 바꾼다 — 검증 통과 → 브랜치 커밋 · push (PR 은 열 수 있으면 기록으로, 못 열어도 진행) → main 에 fast-forward 병합 (main 이 조상이 아니면 rebase 뒤 검증을 다시 돌림, 병합 뒤 main 의 CI verify 확인) → `claude plugin marketplace update` · `claude plugin update` 로 이 장비에 설치 (새 세션부터) → 병합된 작업 브랜치 삭제. 되돌리는 법은 그 커밋 revert | 사용자 결정. 이 저장소의 workflow 는 검증 (`verify.yml` · `verify-rerun.yml`) 뿐이라 main 병합이 운영 배포가 아니다. 매번 사용자에게 넘기면 개선이 설치되지 않은 채 멈춘다 | 저장소에 배포 workflow 가 생기거나, 병합 뒤 설치로 장비가 깨진 사례가 나오면 |
+| 반영 | 병합 조건 — `policy-check.py` · `public-guard.py` · `verify.sh` · 플러그인 시험 중 하나라도 실패하면 병합하지 않는다. 다른 사람이 설치하는 공개 저장소이므로 `public-guard.py` 는 빼지 않는다. 「하지 않는 것」 의 "자동 병합하지 않는다" 를 "검증이 하나라도 실패한 변경을 병합하지 않는다" 로, `references/deprecation.md` 의 "자동 병합하지 않고 브랜치 · PR 로 낸다" 를 같은 순서를 가리키게 바꾼다 | 직접 병합의 안전장치를 검증 통과로 둔다 | 같은 위 조건 |
+| 반영 | 회귀 검사 — `tests/run.sh` 의 `testMergeInstall` 이 `SKILL.md` 의 직접 병합 · 설치 문구와 설치 명령, 검증 실패 시 병합 금지 문구가 있는지, 옛 "자동 병합하지 않는다" · "사용자 절차를 따른다" 문구가 `SKILL.md` · `deprecation.md` 에 남지 않았는지 확인한다 | 옛 문구가 되살아나면 시험이 실패한다 | 절차 문구를 의도적으로 바꿀 때 시험도 함께 고친다 |
+
+eval 은 추가하지 않는다 — 이 플러그인에 `evals/` 묶음이 없고, 바뀐 것은 반영 단계의 절차 문구라 문구 회귀 검사 (`testMergeInstall`) 로 잡는다. 트리거 · 판정 동작은 그대로다.
+
+되돌리는 법: 이 회차 커밋을 revert 한다 (`plugin.json` · `marketplace.json` 0.2.0 으로 돌아감).
+
 ## 2026-12-20 — 경계 정리: 재료 수집은 rebuild analyze, 판정 · 제안 · 반영은 harness-improve (0.2.0)
 
 자료: 사용자 요청 (2026-12-20) — `harness-rebuild` 와 `harness-improve` 의 문서 · 설명 겹침 정리.
