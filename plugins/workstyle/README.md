@@ -9,6 +9,7 @@
 | 규칙 복사 `hooks/install-rules.sh` (SessionStart) | `rules/` 를 `<설정 폴더>/rules/workstyle/` 로 복사한다 (설정 폴더는 `CLAUDE_CONFIG_DIR`, 없으면 `~/.claude`) |
 | 결정 질문 기록 `hooks/record-decision.sh` (PreToolUse · PostToolUse 의 AskUserQuestion, UserPromptSubmit) | 질문 · 선택지 · 추천 · 답을 워크스페이스 repo 의 `.decide/log/` 에 남긴다. 막지 않는다 |
 | Fable 쉼 자동 켜기 `hooks/fable-pause-on-limit.sh` (StopFailure 의 `rate_limit` · `billing_error`) | Fable 세션의 턴이 한도 오류로 끝나면 Fable 쉼 스위치 파일 (`$CLAUDE_FABLE_PAUSE_FILE`, 기본 `${XDG_STATE_HOME:-~/.local/state}/claude/fable-paused-until`, 첫 줄 끝나는 epoch 초) 을 지금 + 5시간 (`CLAUDE_FABLE_PAUSE_AUTO_HOURS`) 으로 켠다. 이 파일을 읽는 실행 명령 (sessions `spawn.sh` · taskspace task-intake · 사용자 셸의 `claude` 함수) 이 그동안 fable 대신 opus 로 띄운다. 세션 모델은 대화 기록의 마지막 답에서 읽고 (훅 입력에 모델이 없다), 켠 일은 옆 `fable-pause.log` 에 남긴다. 막지 않는다 |
+| boost 알림 `hooks/announce-boost.sh` (SessionStart · UserPromptSubmit) | 사용자가 `boost on` 을 친 동안만 판단이 드는 일을 Fable 로 맡기게, 상태 파일 (`$CLAUDE_BOOST_FILE`, 기본 `${XDG_STATE_HOME:-~/.local/state}/claude/boost-until`, 첫 줄 끝나는 epoch 초) 을 읽어 세션이 마지막으로 들은 상태와 달라졌을 때 한 줄로 알린다. 막지 않는다. 아래 「boost 알림」 |
 | 안전 훅 실행기 확인 `hooks/require-safety-runtime.sh` (PreToolUse 의 모든 도구) | cc-safety-net 이 켜져 있는데 세션의 PATH 에 node 가 없으면 도구 호출을 막는다 (종료 코드 2, 이유는 Claude 에게). 그대로 두면 안전 훅이 `node: command not found` 로 끝나 검사 없이 통과한다. 아래 「안전 훅 실행기 확인」 |
 | 리포트 `bin/decide-report` · 조건 틀 `bin/decide_gates/` | 쌓인 기록의 주간 집계와, 조건 (gate) 을 기록에 그림자로 돌려 "자동이었으면 맞았나" 를 센다 |
 | 에이전트 `workstyle:impl-dev` | 정해진 구현을 Opus 로 맡기는 통로 — 메인 세션의 수정 (한 줄이라도) · 하위 세션의 파일 둘 이상 · 새 코드 구현 · 파일이 겹치지 않는 병렬 구현. 대량 반복은 호출 때 `model: "sonnet"` |
@@ -18,7 +19,7 @@
 
 ## 필요한 것
 
-`jq` (없으면 설치본 판별을 건너뛰고 늘 복사합니다), `diff`, 결정 질문 기록 · 리포트에 `python3` (표준 라이브러리만, 없으면 기록을 건너뜁니다). 시안이 있는 화면의 구현 · QA 에 `python3` 과 `node` (zstd 로 묶인 복사 데이터는 22.15 이상), 값을 잴 브라우저. 버전은 따로 올리지 않습니다 — `plugin.json` 에 `version` 이 없어 커밋이 버전입니다.
+`jq` (없으면 설치본 판별을 건너뛰고 늘 복사하고, boost 알림은 나오지 않습니다), `diff`, 결정 질문 기록 · 리포트에 `python3` (표준 라이브러리만, 없으면 기록을 건너뜁니다). 시안이 있는 화면의 구현 · QA 에 `python3` 과 `node` (zstd 로 묶인 복사 데이터는 22.15 이상), 값을 잴 브라우저. 버전은 따로 올리지 않습니다 — `plugin.json` 에 `version` 이 없어 커밋이 버전입니다.
 
 ## 규칙이 실리는 방법
 
@@ -100,6 +101,21 @@ python3 <설치본>/bin/decide-report [~/code/워크스페이스 …] [--weeks 8
 | `references/testing.md` | 외부 서비스 격리 · 빈 테스트 금지 · 완료 전 실행 · 결정적 테스트 · 경계와 오류 경로 |
 | `references/frontend-motion.md` | 모션의 목적 · 시간과 거리 · 줄인 동작 설정 · 바꿀 속성 · SSR |
 | `references/commits.md` | 커밋과 브랜치 · PR 전 검사 · PR 본문 · 리뷰 코멘트 |
+
+## boost 알림
+
+`boost` 는 사용자만 켜고 끄는 스위치입니다. 켜고 끄는 명령은 이 플러그인에 없고 (사용자 셸의 `boost` 명령이 상태 파일을 씁니다), 훅은 파일을 읽어 알리기만 합니다. 켜진 동안 무엇을 Fable 로 맡기는지는 `rules/core.md` 의 모델 기준에 있습니다. 메인 세션 모델은 바꾸지 않습니다.
+
+| 상태 | 판정 | 알리는 것 |
+|---|---|---|
+| 꺼짐 | 파일이 없음 · 지난 시각 · 숫자가 아님 | 켜짐을 들은 세션에만 한 번 |
+| 켜짐 | 첫 줄이 앞으로의 시각 | 끝나는 날짜 · 시각과 Fable 로 맡길 일 |
+| 켜졌지만 Fable 쉼 중 | Fable 쉼 스위치 파일도 앞으로의 시각 | 지금은 Opus 로 맡기고, 리셋권 안내를 사용자에게 한 번 전하기 |
+| 켜졌지만 DeepSeek 모드 | 같은 폴더에 `use-deepseek` 파일이 있음 (쉼보다 앞섬) | DeepSeek 모드 기준을 따르기 |
+
+- **언제**: 상태나 기한이 바뀐 뒤 첫 입력 때. 세션이 시작되거나 이어지거나 (`resume` · `fork`) 맥락이 비워지면 (`compact` · `clear`) 켜져 있는 동안 다시 알립니다. 일하는 도중에 기한이 지나면 다음 입력 때 알리므로, 켜짐 알림에 끝나는 시각을 함께 적습니다
+- **기록**: 세션이 들은 상태는 상태 파일 옆 `boost-seen/<session_id>` 에 둡니다. 꺼짐을 알리면 지우고, 7일 동안 쓰이지 않은 것은 세션 시작 때 치웁니다. 7일 넘게 멈춰 둔 세션은 그사이 기한 전에 끈 것을 듣지 못합니다
+- **비용**: 꺼져 있고 기록이 없으면 입력을 읽지 않고 끝냅니다. 켜져 있어도 python 을 띄우지 않습니다
 
 ## 안전 훅 실행기 확인
 

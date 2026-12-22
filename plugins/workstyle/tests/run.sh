@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh), 결정 질문 기록 (tests/test_decide.py), Fable 쉼 자동 켜기 (tests/test_fable_pause.py), 안전 훅 실행기 확인 (가짜 설정 폴더 · PATH 로 hooks/require-safety-runtime.sh), 화면 대조 스크립트 (tests/test_check_result.py · test_figma_read.py · test_measure.py), ${CLAUDE_PLUGIN_ROOT} 로 가리킨 경로의 실재.
+# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh), 결정 질문 기록 (tests/test_decide.py), Fable 쉼 자동 켜기 (tests/test_fable_pause.py), boost 알림 (tests/test_announce_boost.py), 안전 훅 실행기 확인 (가짜 설정 폴더 · PATH 로 hooks/require-safety-runtime.sh), 화면 대조 스크립트 (tests/test_check_result.py · test_figma_read.py · test_measure.py), ${CLAUDE_PLUGIN_ROOT} 로 가리킨 경로의 실재.
 #
 #   bash tests/run.sh
 
@@ -278,7 +278,19 @@ runSafetyHook "/usr/bin:/bin"
 jq -e '.hooks.PreToolUse | map(select(has("matcher") | not) | .hooks[] | select(.command == "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/require-safety-runtime.sh\"" and .timeout == 5)) | length == 1' \
   "${PLUGIN_ROOT}/hooks/hooks.json" >/dev/null; check "안전 훅: hooks.json 등록 (모든 도구, /bin/sh)"
 
-# 16. 화면 대조 스크립트 — 결과표 검사 · Figma 복사 데이터 풀기 (node) · 화면 값 재기 (Chrome). 도구가 없는 시험은 건너뛰고 알린다
+# 16. boost 알림 훅 (합성 훅 입력, tests/test_announce_boost.py)
+if command -v python3 >/dev/null 2>&1; then
+  OUT=$(python3 "${PLUGIN_ROOT}/tests/test_announce_boost.py" 2>&1)
+  RC=$?
+  [[ ${RC} -eq 0 ]] && ok "boost 알림: $(grep -m1 '^Ran' <<<"${OUT}"), $(tail -1 <<<"${OUT}")" || fail "boost 알림" "${OUT}"
+else
+  fail "boost 알림" "python3 없음"
+fi
+[[ -x "${PLUGIN_ROOT}/hooks/announce-boost.sh" ]]; check "boost 알림: 실행 권한"
+jq -e '[.hooks.SessionStart, .hooks.UserPromptSubmit] | all(map(select(has("matcher") | not) | .hooks[] | select(.command | endswith("/hooks/announce-boost.sh\""))) | length == 1)' \
+  "${PLUGIN_ROOT}/hooks/hooks.json" >/dev/null; check "boost 알림: hooks.json 등록 (SessionStart · UserPromptSubmit)"
+
+# 17. 화면 대조 스크립트 — 결과표 검사 · Figma 복사 데이터 풀기 (node) · 화면 값 재기 (Chrome). 도구가 없는 시험은 건너뛰고 알린다
 for suite in "결과표 검사:test_check_result.py" "Figma 복사 데이터 풀기:test_figma_read.py" "화면 값 재기:test_measure.py" "Figma 스냅샷:test_figma_snapshot.py" "Figma 스냅샷 읽기:test_figma_snapshot_read.py"; do
   name="${suite%%:*}"
   OUT=$(python3 "${PLUGIN_ROOT}/tests/${suite#*:}" -v 2>&1)
@@ -299,7 +311,7 @@ for script in check-result figma-read figma-snapshot; do
   compgen -G "${PLUGIN_ROOT}/skills/*/scripts/${script}" >/dev/null && [[ -x "$(compgen -G "${PLUGIN_ROOT}/skills/*/scripts/${script}")" ]]; check "${script}: 실행 권한"
 done
 
-# 17. ${CLAUDE_PLUGIN_ROOT} 로 가리킨 경로 — 다른 스킬의 자료는 상대 링크가 아니라 이 변수로 가리켜 verify.sh 의 링크 검사가 보지 못한다
+# 18. ${CLAUDE_PLUGIN_ROOT} 로 가리킨 경로 — 다른 스킬의 자료는 상대 링크가 아니라 이 변수로 가리켜 verify.sh 의 링크 검사가 보지 못한다
 # missingPluginPaths <플러그인 폴더> — skills · agents · hooks 가 가리킨 경로 중 없는 것을 한 줄씩 낸다
 missingPluginPaths() {
   local root="$1"

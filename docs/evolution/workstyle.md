@@ -2,6 +2,27 @@
 
 최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절. 이 플러그인은 `version` 이 없어 회차를 날짜로 적는다.
 
+## 2026-12-22 (서른다섯째 회차) — 사용자가 `boost on` 을 친 동안만 판단이 드는 일을 Fable 로 맡긴다
+
+자료: 사용자 요청 (2026-12-22) — 한도가 넉넉한 기간에 직접 켜는 스위치. 메인은 올리지 않는다 (조율 자리의 Fable 은 점수가 같고 비용만 19% 늘었다는 공식 측정). 훅 입출력 형식은 https://code.claude.com/docs/en/hooks, 맡길 때 준 `model` 이 앞서는지는 https://code.claude.com/docs/en/sub-agents. 켜고 끄는 `boost` 명령은 사용자의 dotfiles 에 따로 둔다.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 (알림 훅) | `hooks/announce-boost.sh` (SessionStart · UserPromptSubmit) — 상태 파일 `boost-until` (`CLAUDE_BOOST_FILE` 로 바꿈) 을 읽어 꺼짐 · 켜짐 · 켜졌지만 Fable 쉼 중 · 켜졌지만 DeepSeek 모드 넷 중 하나를, 세션이 마지막으로 들은 것과 다를 때만 `additionalContext` 한 줄로 알린다. 기한만 바뀌어도 알리고, SessionStart 는 켜져 있으면 늘 다시 알린다. 새 세션에서 꺼짐이면 말하지 않는다 | 떠 있는 세션은 켜질 때 읽은 규칙만 알아 도중에 켜고 끈 것을 모른다. 입력마다 같은 말을 싣는 것은 맥락 낭비라 바뀔 때만 알린다. compact · clear 는 앞 알림을 지울 수 있다 | 알림을 받고도 평소 모델로 맡기거나, 꺼진 뒤에도 Fable 로 맡기는 일이 보이면 |
+| 반영 (우선순위) | DeepSeek 모드 > Fable 쉼 > boost > 평소 기준. 쉼과 겹치면 Opus 로 맡기고 "Settings > Usage 에서 리셋권을 쓰고 `fable on` 을 치면 다시 Fable" 을 사용자에게 한 번 알린다 | DeepSeek 모드는 fable 을 모르고, 쉼 중에 Fable 을 부르면 한도 오류로 끝난다 | 스위치가 더 늘면 상태를 한곳에서 정하는 명령을 검토 |
+| 반영 (규칙) | `rules/core.md` 의 Fable 쉼 줄에 boost 문장을 붙임 — 켜짐 알림을 받은 동안 Fable 로 맡길 일, 우선순위, 한도 오류로 실패하면 Opus 로 다시 부르고 리셋권 안내를 한 줄로 전함, 사용자만 켜고 끔. 평소 기준 문장은 그대로 | 사용자 요청. 스위치 규칙을 한 줄에 모았다. 호출에 준 `model` 은 에이전트 정의의 모델과 `CLAUDE_CODE_SUBAGENT_MODEL` 보다 앞선다 (공식 문서. `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` 를 켠 환경은 예외) | 평소 기준이 Fable 을 넓게 쓰는 쪽으로 바뀌면 |
+| 반영 (갈라진 세션) | `fork` 로 뜬 세션은 새 session_id 지만 부모의 켜짐 알림을 물려받는다. 꺼졌는데 꺼짐을 듣지 못한 세션의 기록이 남아 있으면 꺼짐을 알린다 | 기록만 보면 새 세션이라 말하지 않게 되어, 물려받은 켜짐을 계속 따른다 | fork 가 부모 session_id 를 훅에 주면 그것으로 바꾼다 |
+| 반영 (서브에이전트 제외) | 입력에 `agent_id` 가 있으면 알리지 않고 기록도 하지 않는다 | 일을 맡기는 쪽이 아니고, 같은 session_id 면 메인이 들을 알림을 대신 써 버린다 | 팀원도 일을 맡기게 되면 |
+| 기각 | 메인 세션 모델까지 올리기 | 사용자 결정 — 위 공식 측정 | 조율 자리에서도 점수 차이가 나는 측정이 나오면 |
+| 기각 | 훅을 python 으로 쓰기 | 입력마다 돈다. 셸과 `jq` 로 꺼짐 약 11ms · 켜짐 약 20ms (시험을 돌린 장비의 가운데값, 프로세스 시작 포함) | 판정이 셸로 읽기 어려울 만큼 늘면 |
+| 기록 | 남는 틈 — 일하는 도중 바뀐 것은 다음 입력 때 알린다 (켜짐 알림에 끝나는 시각을 적어 기한은 스스로 알 수 있다). 7일 넘게 멈춘 세션은 기록이 치워져, 그사이 기한 전에 끈 것을 듣지 못한다. `jq` 가 없으면 알림이 나오지 않는다 | 도구 호출마다 도는 훅까지 걸 만큼 급하지 않다 | 긴 턴 도중 끈 boost 로 Fable 을 계속 쓰는 일이 보이면 |
+| 기록 | `rules/core.md` 는 75줄 그대로, 문자 +435 | 있는 줄에 붙였다. `tests/run.sh` 의 75줄 검사 통과 | 상한을 바꾸면 |
+| 기록 | 시험 `tests/test_announce_boost.py` 24개 | 네 상태, 바뀔 때만 알림, 기한 지남 · 변경, compact 뒤 다시 알림, 깨진 상태 파일 · 입력, 이상한 session_id, 오래된 기록, 걸린 시간 | — |
+| 기록 | eval 을 더하지 않는다 | 앞 회차와 같다 — 어느 모델로 맡기는지는 실제로 띄우는 호출에서만 드러난다 | 띄우는 호출까지 재현하는 eval 틀이 생기면 |
+| 기록 | workstyle 은 `version` 이 없어 버전 bump 없음 | AGENTS.md 경계 | — |
+
+되돌리는 법: 이 회차의 커밋을 되돌린다. 남은 `boost-seen/` 폴더는 지워도 된다.
+
 ## 2026-12-22 (서른넷째 회차) — Opus 5.6 출시에 맞춘 모델 역할 배분 (이번 커밋)
 
 자료: https://platform.claude.com/docs/en/about-claude/models/choosing-a-model · https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6 · https://code.claude.com/docs/en/model-config. 사용자 결정 (2026-12-22) — Opus 5.6 이 코딩 · 에이전트 벤치마크에서 Fable 5.2 를 앞서고 공식 모델 선택 안내도 "대부분 Opus 5.6 으로 시작" 이라, 대화형 메인 세션 Opus 를 확정하고 원인 분석 · 설계 검토 · 해석이 어려운 계획을 Opus 로 옮긴다. Fable 은 「계획 검증」 의 반박 검토와 몇 시간 걸리는 여러 단계의 깊은 조사에만 남긴다. 같은 날 sessions 2.30.0 · taskspace 2.33.0 과 짝.
