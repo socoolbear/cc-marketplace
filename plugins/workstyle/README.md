@@ -5,6 +5,7 @@
 | 구성 | 하는 일 |
 |---|---|
 | 규칙 `rules/core.md` | 글쓰기 · 언어 · 끊김 없이 진행 · 메인 세션의 역할 · 계획 검증 · 기록과 compact · 운영 배포 · 남에게 나가는 글 · 상태 꼬리표. 모든 세션에 실린다 |
+| 규칙 `rules/answer-format.md` | 문의 답변의 꼴 — A 첫 줄에 답만 한 구절, 이유 · 조건은 아래 한 줄에 하나씩, 예시 포함. 모든 세션에 실린다 |
 | 규칙 `rules/coding-style.md` | 코딩 스타일 기본값. `paths:` 로 코드 파일을 읽거나 고칠 때만 실린다 |
 | 규칙 복사 `hooks/install-rules.sh` (SessionStart) | `rules/` 를 `<설정 폴더>/rules/workstyle/` 로 복사한다 (설정 폴더는 `CLAUDE_CONFIG_DIR`, 없으면 `~/.claude`) |
 | 결정 질문 기록 `hooks/record-decision.sh` (PreToolUse · PostToolUse 의 AskUserQuestion, UserPromptSubmit) | 질문 · 선택지 · 추천 · 답을 워크스페이스 repo 의 `.decide/log/` 에 남긴다. 막지 않는다 |

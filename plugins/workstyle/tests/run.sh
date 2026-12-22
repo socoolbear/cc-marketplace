@@ -192,10 +192,12 @@ OUT=$(env -i PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" HOME="${WORK}
 RC=$?
 [[ ${RC} -eq 0 && -f "${WORK}/default/home/.claude/rules/workstyle/core.md" ]]; check "기본 설정 폴더: ~/.claude/rules/workstyle"
 
-# 12. 규칙 파일 줄 수 (설계 목표: core.md 75줄 · coding-style.md 30줄 이하)
+# 12. 규칙 파일 줄 수 (설계 목표: core.md 75줄 · coding-style.md 30줄 · answer-format.md 40줄 이하) 와 실리는 조건 (paths 머리)
 [[ $(wc -l <"${PLUGIN_ROOT}/rules/core.md") -le 75 ]]; check "core.md 75줄 이하"
 [[ $(wc -l <"${PLUGIN_ROOT}/rules/coding-style.md") -le 30 ]]; check "coding-style.md 30줄 이하"
 [[ "$(head -2 "${PLUGIN_ROOT}/rules/coding-style.md")" == $'---\npaths:' ]]; check "coding-style.md 에 paths 머리"
+[[ $(wc -l <"${PLUGIN_ROOT}/rules/answer-format.md") -le 40 ]]; check "answer-format.md 40줄 이하"
+[[ "$(head -1 "${PLUGIN_ROOT}/rules/answer-format.md")" != '---' ]]; check "answer-format.md 에 paths 머리 없음 (늘 실림)"
 
 # 13. 결정 질문 기록 훅 · 리포트 · 조건 틀 (합성 데이터, tests/test_decide.py)
 if command -v python3 >/dev/null 2>&1; then

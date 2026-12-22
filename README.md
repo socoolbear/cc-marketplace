@@ -19,7 +19,7 @@
 | 플러그인 | 진입점 | 설명 | 출처 |
 |---------|--------|------|------|
 | deploy-guard | 훅 (자동) · 스킬 `deploy` · `/deploy-guard:setup` | 배포 확인 장치 — 운영 배포를 일으키는 push · 머지 · workflow 실행을 첫 실행에 점검 목록으로 막고 다시 실행하면 확인창을 띄운다. 배포 뒤에는 직접 QA 를 알린다. 대상은 저장소 밖 비공개 파일에서 읽는다 | |
-| workstyle | 훅 (자동) · 에이전트 `workstyle:impl-dev` · `/workstyle:design-qa` · `/workstyle:design-build` · `/workstyle:code-conventions` | 일하는 방식 — 전역 규칙 (`rules/core.md` 항상, `rules/coding-style.md` 코드 파일을 다룰 때) 을 세션 시작 훅이 사용자 규칙 폴더 `~/.claude/rules/workstyle/` 로 복사. 폴백 구현 서브에이전트. design-qa: 시안이 있는 화면의 QA — Figma 원본과 화면 값을 한 표로 견주고 검사를 통과해야 완료. design-build: 그런 화면을 만드는 절차 — 시안 원본을 읽어 만들고 병합 전에 띄워 잰다. code-conventions: repo · 팀 문서에 없는 공통 코드 컨벤션 (보안 · 오류와 로깅 · 테스트 · 프론트 모션 · 커밋과 PR) — repo · 팀 문서가 우선. 버전 없이 커밋으로 갱신 | |
+| workstyle | 훅 (자동) · 에이전트 `workstyle:impl-dev` · `/workstyle:design-qa` · `/workstyle:design-build` · `/workstyle:code-conventions` | 일하는 방식 — 전역 규칙 (`rules/core.md` · `rules/answer-format.md` 항상, `rules/coding-style.md` 코드 파일을 다룰 때) 을 세션 시작 훅이 사용자 규칙 폴더 `~/.claude/rules/workstyle/` 로 복사. 폴백 구현 서브에이전트. design-qa: 시안이 있는 화면의 QA — Figma 원본과 화면 값을 한 표로 견주고 검사를 통과해야 완료. design-build: 그런 화면을 만드는 절차 — 시안 원본을 읽어 만들고 병합 전에 띄워 잰다. code-conventions: repo · 팀 문서에 없는 공통 코드 컨벤션 (보안 · 오류와 로깅 · 테스트 · 프론트 모션 · 커밋과 PR) — repo · 팀 문서가 우선. 버전 없이 커밋으로 갱신 | |
 
 ### 부르는 도구
 
