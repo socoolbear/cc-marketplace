@@ -2,6 +2,22 @@
 
 최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절. 이 플러그인은 `version` 이 없어 회차를 날짜로 적는다.
 
+## 2026-12-22 (서른넷째 회차) — Opus 5.6 출시에 맞춘 모델 역할 배분 (이번 커밋)
+
+자료: https://platform.claude.com/docs/en/about-claude/models/choosing-a-model · https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6 · https://code.claude.com/docs/en/model-config. 사용자 결정 (2026-12-22) — Opus 5.6 이 코딩 · 에이전트 벤치마크에서 Fable 5.2 를 앞서고 공식 모델 선택 안내도 "대부분 Opus 5.6 으로 시작" 이라, 대화형 메인 세션 Opus 를 확정하고 원인 분석 · 설계 검토 · 해석이 어려운 계획을 Opus 로 옮긴다. Fable 은 「계획 검증」 의 반박 검토와 몇 시간 걸리는 여러 단계의 깊은 조사에만 남긴다. 같은 날 sessions 2.30.0 · taskspace 2.33.0 과 짝.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 (Fable 범위 축소) | `rules/core.md` 모델 줄 — 원인 분석 · 설계 검토 · 계획을 Opus 몫에 넣고, Fable 은 「계획 검증」 의 반박 검토와 몇 시간 걸리는 여러 단계의 깊은 조사 (Fable 서브에이전트 · 하위 세션) 에만 쓴다. 하위 세션 줄의 "Fable 하위 세션은 분석 · 계획까지 하고 구현은 넘긴다" 문장을 괄호 한 구절로 줄임. 「계획 검증」 에 Fable 을 남기는 이유 한 구절 (메인과 다른 모델이라 결론에 덜 끌림). `agents/impl-dev.md` 설명의 "해석형 (Fable) 세션" → "깊은 조사를 맡은 Fable 세션" | 사용자 결정. 공식 안내가 대부분의 일을 Opus 5.6 으로 시작하라고 하고, Opus 5.6 이 코딩 · 에이전트 벤치마크에서 Fable 5.2 를 앞선다. 반박 검토는 독립성이 목적이라 메인과 다른 모델이 낫다 | Opus 가 놓친 원인 · 설계 결함을 Fable 이 잡은 일이 나오면 그 종류를 Fable 로 되돌린다 |
+| 반영 (메인 Opus 확정) | 12-09 회차의 "대화형 메인 세션 Opus 한 주 시험" 을 확정으로 닫는다. core 문장은 이미 기본 Opus 라 그대로 | 12-17 쯤 하기로 한 비교 측정 (한도에 닿은 횟수 · 방향을 바로잡은 횟수 · 다시 시킨 횟수) 없이 사용자 결정으로 닫음. 근거는 위 공식 자료 | 메인 세션에서 사용자가 방향을 바로잡는 일이 눈에 띄게 늘면 |
+| 보류 (impl-dev Sonnet 5.6) | `workstyle:impl-dev` 는 Opus 그대로 | 메인이 정함 (뒤집기 가능). 12-07 사용자 결정 ("구현도 opus") 이후 Opus 주간 한도로 멈춘 일은 12-17 한 번뿐이고, 2027-01-03 까지 구독 사용량 2배 행사 중이라 지금은 한도 비교가 어렵다. 공식 안내는 범위가 정해진 수정 · 코드 생성을 Sonnet 5.6 에 둔다 | 2027-01-03 행사가 끝난 뒤 Opus 주간 한도에 다시 닿으면 Sonnet 5.6 을 검토 |
+| 보류 (시험 기대값 `claude-opus-5-5` 유지) | `tests/test_fable_pause.py` 의 Opus 모델 ID | Fable 이 아닌 모델을 판정하는 데만 쓰여 어느 Opus ID 든 결과가 같다. 5.5 는 아직 서비스 중 | 5.5 지원 종료 예고가 나오면 |
+| 정리 (spawn.sh 주석 예 ID) | sessions `spawn.sh` 주석의 모델 ID 예를 `claude-opus-5-6` 으로 (sessions 2.30.0 기록) | 주석만, 동작 그대로 | — |
+| 그대로 둠 | 기본 Opus, 대량 반복 Sonnet, 위치만 찾는 탐색 Haiku, Fable 쉼 장치와 그 문단, DeepSeek 모드 분기의 fable → agy 매핑 | 사용자 결정. Fable 이 쓰이는 한 쉼 장치가 필요하다 | Fable 을 아예 쓰지 않게 되면 쉼 문단 · 장치를 지운다 |
+| 기록 | eval 을 더하지 않는다 | 바뀐 것은 어느 모델에 맡기는지뿐이고, 그것은 세션이 서브에이전트 · 하위 세션을 띄울 때의 `model` 인자로만 드러난다. eval 은 한 번의 응답 출력을 판정하고 실제로 띄우지 않아 판정하기 어렵다. 재검토는 대화 기록의 Agent 호출 `model` 값과 사례로 본다 | 띄우는 호출까지 재현하는 eval 틀이 생기면 |
+| 기록 | `rules/core.md` 는 75줄 그대로 | 있는 줄 안에서 고쳤다. `tests/run.sh` 의 75줄 검사 통과 | 상한을 바꾸면 |
+| 기록 | workstyle 은 `version` 이 없어 버전 bump 없음 | AGENTS.md 경계 | — |
+
 ## 2026-12-21 (서른셋째 회차) — 남에게 나가는 글의 초안은 보여 주기만, Slack 초안으로 올리기는 시킬 때만
 
 자료: 사용자 결정 (2026-12-21) — Slack 초안을 작성하면 바로 draft 로 올려 두는데, 앞으로는 초안을 작성해 보여 주기만 하고 draft 로 올리는 것은 따로 지시가 있을 때만 한다.

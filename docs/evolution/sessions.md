@@ -2,6 +2,19 @@
 
 최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절.
 
+## 2026-12-22 — Opus 5.6 출시에 맞춘 모델 역할 배분 (2.30.0)
+
+자료: https://platform.claude.com/docs/en/about-claude/models/choosing-a-model · https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6 · https://code.claude.com/docs/en/model-config. 사용자 결정 (2026-12-22) — Opus 5.6 이 코딩 · 에이전트 벤치마크에서 Fable 5.2 를 앞서고 공식 모델 선택 안내도 "대부분 Opus 5.6 으로 시작" 이라, 대화형 메인 세션 Opus 를 확정하고 원인 분석 · 설계 검토 · 해석이 어려운 계획을 Opus 로 옮긴다. Fable 은 「계획 검증」 의 반박 검토와 몇 시간 걸리는 여러 단계의 깊은 조사에만 남긴다. 같은 날 workstyle 서른넷째 회차와 짝.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | child-session `SKILL.md` 「모델」 줄 · `references/brief-template.md` 「모델」 — `fable` 자식은 "해석이 어려운 계획" 이 아니라 몇 시간 걸리는 여러 단계의 깊은 조사가 흐름의 핵심일 때만 (이유 한 구절). fable 자식은 "분석 · 계획까지" → "조사까지". 브리프 틀의 "원인 분석 · 설계 검토 한 번은 서브에이전트에 `model: "fable"`" 문장을 빼고 Opus 몫에 원인 분석 · 설계 검토 · 계획을 더함. `fable` 이유 예를 깊은 조사로 바꿈 | workstyle 모델 줄과 같은 결정 | Opus 가 놓친 원인 · 설계 결함을 Fable 이 잡은 일이 나오면 그 종류를 Fable 로 되돌린다 |
+| 반영 | 조율 하위 세션의 모델 — `fable` 선택지를 빼고 `opus` 만 | 거느릴 하위 세션의 계획은 이제 Opus 몫이고, 조율은 깊은 조사가 아니다 | 위와 같음 |
+| 반영 | 「여러 단계 일 시작」 의 구성 트리 예 — "서브에이전트 Fable ×1 — 옛 계산 규칙 해석" → Opus, 「나눈 기준」 의 "해석이 핵심인 일만 Fable" → "모두 Opus" | 예가 옛 기준을 가르치지 않게 | — |
+| 정리 | `spawn.sh` 주석의 모델 ID 예 `claude-opus-5-5` → `claude-opus-5-6` | 주석만, 동작 그대로 | — |
+| 그대로 둠 | 2-3 의 "부모가 Fable 세션이어도 구현 자식은 Opus 로 뜨게" · Fable 쉼 문장, 「왜」 의 Fable 메인 사례 | Fable 세션은 여전히 뜰 수 있고, 사례는 지난 측정이다 | Fable 을 아예 쓰지 않게 되면 |
+| 기록 | eval 을 더하지 않는다 | 문장만 바뀌었고 스크립트 동작은 그대로다 (`tests/run.sh` 통과) | — |
+
 ## 2026-12-21 — 리뷰 답글 초안은 보여 주기만 (2.29.0)
 
 자료: 사용자 결정 (2026-12-21) — 남에게 나가는 글의 초안은 보여 주기만 하고, Slack 초안으로 올리는 것은 따로 지시가 있을 때만 한다. 같은 날 workstyle 서른셋째 회차와 짝.

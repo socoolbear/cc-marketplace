@@ -2,6 +2,16 @@
 
 최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절.
 
+## 2026-12-22 — Opus 5.6 출시에 맞춘 모델 역할 배분 (2.33.0)
+
+자료: https://platform.claude.com/docs/en/about-claude/models/choosing-a-model · https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6 · https://code.claude.com/docs/en/model-config. 사용자 결정 (2026-12-22) — Opus 5.6 이 코딩 · 에이전트 벤치마크에서 Fable 5.2 를 앞서고 공식 모델 선택 안내도 "대부분 Opus 5.6 으로 시작" 이라, 대화형 메인 세션 Opus 를 확정하고 원인 분석 · 설계 검토 · 해석이 어려운 계획을 Opus 로 옮긴다. Fable 은 「계획 검증」 의 반박 검토와 몇 시간 걸리는 여러 단계의 깊은 조사에만 남긴다. 같은 날 workstyle 서른넷째 회차 · sessions 2.30.0 과 짝.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 정리 | task-intake 실행 명령의 `--model` 설명에서 "(원인 분석 · 설계 검토는 거기서 Fable 서브에이전트에, 해석이 어려운 계획은 Fable 서브에이전트나 하위 세션에 넘긴다)" 를 뺌. Fable 을 쓰는 경우는 이미 가리키는 workstyle 모델 줄 한 곳에 둔다 | 옛 배분이라 새 결정과 어긋나고, 원칙은 core 한 곳에 둔다 (2026-12-21 회차) | Opus 가 놓친 원인 · 설계 결함을 Fable 이 잡은 일이 나오면 그 종류를 Fable 로 되돌린다 |
+| 그대로 둠 | `session-model.sh` (기본 opus, `fable` 을 주면 Fable 쉼 확인) | 사용자가 Fable 로 띄우라고 할 때 여전히 쓴다 | Fable 을 아예 쓰지 않게 되면 |
+| 기록 | eval 을 더하지 않는다 | 문장만 바뀌었고 스크립트 동작은 그대로다 | — |
+
 ## 2026-12-21 — 태스크 세션 권한은 띄우는 세션을 따른다 (2.32.0)
 
 자료: 사용자 요청 (2026-12-21) — 세션 종류 (메인 · 하위 세션 · 조율 하위 세션 · 서브에이전트 · 팀원 · 태스크 세션 · 이어받은 세션) 별로 따로 적혀 갈린 규칙 15건과 세션과 무관한 같은 꼴 2건을 조사하고, 반박 검토를 반영한 계획서대로 정리했다. 정리 원칙 (사용자 확정): 원칙이 같고 문구 · 범위만 갈린 것은 workstyle `rules/core.md` 한 곳에 두고, 세션별 문서에는 싣는 자리 · 역할 차이와 낱말 풀이만 남긴다. 역할이 실제로 다르면 분리 유지. 같은 날 workstyle 서른한째 회차 · sessions 2.28.0 과 짝.

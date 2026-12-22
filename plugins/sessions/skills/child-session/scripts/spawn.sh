@@ -95,7 +95,7 @@ if [[ -z "${parent}" || -z "${suffix}" || -z "${brief}" ]]; then
     usage
 fi
 
-# 별칭 (opus · fable · opus[1m]) 이나 모델 ID (claude-opus-5-5) — 대괄호는 bash 정규식 괄호 식에 바로 못 넣어 변수로 둔다
+# 별칭 (opus · fable · opus[1m]) 이나 모델 ID (claude-opus-5-6) — 대괄호는 bash 정규식 괄호 식에 바로 못 넣어 변수로 둔다
 model_pattern='^[a-z0-9][a-z0-9.-]*(\[1m\])?$'
 
 if [[ ! "${model}" =~ ${model_pattern} ]]; then
