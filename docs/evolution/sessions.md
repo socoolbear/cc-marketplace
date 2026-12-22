@@ -2,6 +2,19 @@
 
 최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절.
 
+## 2026-12-22 — 방법까지 정해진 일은 Sonnet 으로 (2.31.0)
+
+자료: Sonnet 5.6 · Opus 5.6 비교 시험 9건 (결과표와 한계는 같은 날 workstyle 서른일곱째 회차). 기준은 workstyle 모델 줄 한 곳에 두고 여기서는 가리킨다.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | child-session `SKILL.md` 「모델」 줄 · `references/child.md` 「일하는 방식」 · `references/brief-template.md` 「진행 방식」 — 서브에이전트에 줄 모델도 workstyle 기준으로 고른다고 가리킴 | 구현을 맡기는 것은 주로 하위 세션인데, 이 문서들은 자식 세션의 모델만 말했다 | workstyle 쪽 기준이 되돌려지면 |
+| 반영 | 「여러 단계 일 시작」 의 구성 트리 예 — Sonnet 으로 맡기는 시험 코드 한 줄, 「나눈 기준」 의 "모두 Opus" 를 고침 | 예가 옛 기준을 가르치지 않게 | — |
+| 모순 해결 | `references/brief-template.md` 「모델」 에 `sonnet` — 여러 repo 에 걸치거나 오래 걸리는 대량 반복만 | `SKILL.md` 0절 표에는 있고 (`--model sonnet`) 브리프 틀에는 없었다 | — |
+| 그대로 둠 | 하위 세션의 기본 모델 `opus` | 하위 세션은 맡긴 결과를 판정하는 쪽이다 | — |
+| 그대로 둠 | `references/coordinator.md` | 모델을 말하지 않고, `child.md` 를 함께 따르므로 거기서 기준을 읽는다 | — |
+| 기록 | eval 을 더하지 않는다 | 문장만 바뀌었고 스크립트 동작은 그대로다 (`tests/run.sh` 통과) | — |
+
 ## 2026-12-22 — Opus 5.6 출시에 맞춘 모델 역할 배분 (2.30.0)
 
 자료: https://platform.claude.com/docs/en/about-claude/models/choosing-a-model · https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6 · https://code.claude.com/docs/en/model-config. 사용자 결정 (2026-12-22) — Opus 5.6 이 코딩 · 에이전트 벤치마크에서 Fable 5.2 를 앞서고 공식 모델 선택 안내도 "대부분 Opus 5.6 으로 시작" 이라, 대화형 메인 세션 Opus 를 확정하고 원인 분석 · 설계 검토 · 해석이 어려운 계획을 Opus 로 옮긴다. Fable 은 「계획 검증」 의 반박 검토와 몇 시간 걸리는 여러 단계의 깊은 조사에만 남긴다. 같은 날 workstyle 서른넷째 회차와 짝.

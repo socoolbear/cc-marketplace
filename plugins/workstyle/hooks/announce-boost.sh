@@ -97,7 +97,7 @@ describeState() {
 
   case "$1" in
     on:*)
-      echo "[boost] 켜짐 — ${head} 켜진 동안 조사 · 원인 분석 · 설계 · 리뷰, 방법을 스스로 정해야 하는 구현, 시안을 읽고 만드는 화면, 판단이 드는 QA 를 맡길 때는 Agent 호출에 \`model: \"fable\"\` 을 (하위 세션 브리프의 모델은 \`fable\`) 준다. 나머지는 평소 기준이고 메인 세션 모델은 바꾸지 않는다. boost 는 사용자만 켜고 끈다."
+      echo "[boost] 켜짐 — ${head} 켜진 동안 조사 · 원인 분석 · 설계 · 리뷰, 방법을 스스로 정해야 하는 구현, 시안을 읽고 만드는 화면, 판단이 드는 QA 를 맡길 때는 Agent 호출에 \`model: \"fable\"\` 을 (하위 세션 브리프의 모델은 \`fable\`) 준다. 결제 · 인증 · 데이터 이전 구현은 켜진 동안에도 Opus 다. 나머지는 평소 기준이고 메인 세션 모델은 바꾸지 않는다. boost 는 사용자만 켜고 끈다."
       ;;
     paused:*)
       echo "[boost] 켜졌지만 지금은 Fable 쉼 중 — ${head} 쉼이 끝날 때까지 boost 로 Fable 에 맡길 일은 Opus (\`model: \"opus\"\`) 로 맡긴다. 사용자에게 아직 알리지 않았으면 한 번만 알린다: \"Settings > Usage 에서 리셋권을 쓰고 \`fable on\` 을 치면 다시 Fable\". boost 는 사용자만 켜고 끈다."

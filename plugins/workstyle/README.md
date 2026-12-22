@@ -13,7 +13,7 @@
 | boost 알림 `hooks/announce-boost.sh` (SessionStart · UserPromptSubmit) | 사용자가 `boost on` 을 친 동안만 판단이 드는 일을 Fable 로 맡기게, 상태 파일 (`$CLAUDE_BOOST_FILE`, 기본 `${XDG_STATE_HOME:-~/.local/state}/claude/boost-until`, 첫 줄 끝나는 epoch 초) 을 읽어 세션이 마지막으로 들은 상태와 달라졌을 때 한 줄로 알린다. 막지 않는다. 아래 「boost 알림」 |
 | 안전 훅 실행기 확인 `hooks/require-safety-runtime.sh` (PreToolUse 의 모든 도구) | cc-safety-net 이 켜져 있는데 세션의 PATH 에 node 가 없으면 도구 호출을 막는다 (종료 코드 2, 이유는 Claude 에게). 그대로 두면 안전 훅이 `node: command not found` 로 끝나 검사 없이 통과한다. 아래 「안전 훅 실행기 확인」 |
 | 리포트 `bin/decide-report` · 조건 틀 `bin/decide_gates/` | 쌓인 기록의 주간 집계와, 조건 (gate) 을 기록에 그림자로 돌려 "자동이었으면 맞았나" 를 센다 |
-| 에이전트 `workstyle:impl-dev` | 정해진 구현을 Opus 로 맡기는 통로 — 메인 세션의 수정 (한 줄이라도) · 하위 세션의 파일 둘 이상 · 새 코드 구현 · 파일이 겹치지 않는 병렬 구현. 대량 반복은 호출 때 `model: "sonnet"` |
+| 에이전트 `workstyle:impl-dev` | 정해진 구현을 맡기는 통로 — 메인 세션의 수정 (한 줄이라도) · 하위 세션의 파일 둘 이상 · 새 코드 구현 · 파일이 겹치지 않는 병렬 구현. 기본은 Opus, 방법까지 정해진 일은 호출 때 `model: "sonnet"` (기준은 `rules/core.md` 의 모델 줄) |
 | 스킬 `/workstyle:design-qa` | 시안이 있는 화면의 QA — Figma 원본에서 읽은 값과 화면에서 잰 값을 한 표에 적고, 검사를 통과해야 완료. 아래 「디자인 QA」 |
 | 스킬 `/workstyle:design-build` | 시안이 있는 화면의 구현 — 조각마다 시안 원본을 읽어 만들고, 병합 전에 띄워 재고, 정할 수 없는 것을 올린다. 아래 「시안대로 만들기」 |
 | 스킬 `/workstyle:code-conventions` | 코드를 쓰거나 고치거나 리뷰할 때의 공통 기본값 — 보안 · 오류와 로깅 · 테스트 · 프론트 모션 · 커밋과 PR. repo · 팀 문서가 우선. 아래 「공통 코드 컨벤션」 |
