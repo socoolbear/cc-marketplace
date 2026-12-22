@@ -2,6 +2,15 @@
 
 최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절.
 
+## 2026-12-22 — 메인 세션이 작은 수정을 직접 한다 (2.32.0)
+
+자료: 같은 날 workstyle 서른여덟째 회차. 기준은 workstyle `core.md` 한 곳에 두고 여기서는 맞춘다.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | child-session `SKILL.md` — 메인 세션이 직접 하는 것에 "파일 하나 안의 작은 수정" 을 더함 | `core.md` 와 같은 말을 하게 | workstyle 쪽 기준이 되돌려지면 |
+| 기록 | eval 을 더하지 않는다 | 문장만 바뀌었고 스크립트 동작은 그대로다 | — |
+
 ## 2026-12-22 — 방법까지 정해진 일은 Sonnet 으로 (2.31.0)
 
 자료: Sonnet 5.6 · Opus 5.6 비교 시험 9건 (결과표와 한계는 같은 날 workstyle 서른일곱째 회차). 기준은 workstyle 모델 줄 한 곳에 두고 여기서는 가리킨다.

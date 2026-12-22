@@ -192,8 +192,8 @@ OUT=$(env -i PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" HOME="${WORK}
 RC=$?
 [[ ${RC} -eq 0 && -f "${WORK}/default/home/.claude/rules/workstyle/core.md" ]]; check "기본 설정 폴더: ~/.claude/rules/workstyle"
 
-# 12. 규칙 파일 줄 수 (설계 목표: core.md 75줄 · coding-style.md 30줄 · answer-format.md 40줄 이하) 와 실리는 조건 (paths 머리)
-[[ $(wc -l <"${PLUGIN_ROOT}/rules/core.md") -le 75 ]]; check "core.md 75줄 이하"
+# 12. 규칙 파일 크기 (core.md 는 19,000바이트 이하 — 줄 수로 재면 있는 줄 끝에 붙여 길어진다. coding-style.md 30줄 · answer-format.md 40줄 이하) 와 실리는 조건 (paths 머리)
+[[ $(wc -c <"${PLUGIN_ROOT}/rules/core.md") -le 19000 ]]; check "core.md 19,000바이트 이하"
 [[ $(wc -l <"${PLUGIN_ROOT}/rules/coding-style.md") -le 30 ]]; check "coding-style.md 30줄 이하"
 [[ "$(head -2 "${PLUGIN_ROOT}/rules/coding-style.md")" == $'---\npaths:' ]]; check "coding-style.md 에 paths 머리"
 [[ $(wc -l <"${PLUGIN_ROOT}/rules/answer-format.md") -le 40 ]]; check "answer-format.md 40줄 이하"
