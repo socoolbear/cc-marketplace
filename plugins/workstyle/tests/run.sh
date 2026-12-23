@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh), 결정 질문 기록 (tests/test_decide.py), Fable 쉼 자동 켜기 (tests/test_fable_pause.py), boost 알림 (tests/test_announce_boost.py), 안전 훅 실행기 확인 (가짜 설정 폴더 · PATH 로 hooks/require-safety-runtime.sh), 화면 대조 스크립트 (tests/test_check_result.py · test_figma_read.py · test_measure.py), ${CLAUDE_PLUGIN_ROOT} 로 가리킨 경로의 실재.
+# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh), 결정 질문 기록 (tests/test_decide.py), Fable 쉼 자동 켜기 (tests/test_fable_pause.py), boost 알림 (tests/test_announce_boost.py), 안전 훅 실행기 확인 (가짜 설정 폴더 · PATH 로 hooks/require-safety-runtime.sh), 화면 대조 스크립트 (tests/test_check_result.py · test_figma_read.py · test_measure.py), 요구 대조 스크립트 (tests/test_check_requirements.py), ${CLAUDE_PLUGIN_ROOT} 로 가리킨 경로의 실재.
 #
 #   bash tests/run.sh
 
@@ -309,7 +309,7 @@ for suite in "결과표 검사:test_check_result.py" "Figma 복사 데이터 풀
   fi
 done
 
-for script in check-result figma-read figma-snapshot; do
+for script in check-result figma-read figma-snapshot check-requirements; do
   compgen -G "${PLUGIN_ROOT}/skills/*/scripts/${script}" >/dev/null && [[ -x "$(compgen -G "${PLUGIN_ROOT}/skills/*/scripts/${script}")" ]]; check "${script}: 실행 권한"
 done
 
@@ -331,6 +331,11 @@ echo '`${CLAUDE_PLUGIN_ROOT}/skills/sample/SKILL.md` · `${CLAUDE_PLUGIN_ROOT}/s
 
 OUT=$(missingPluginPaths "${PLUGIN_ROOT}")
 [[ -z "${OUT}" ]] && ok "가리킨 경로: 모두 있음" || fail "가리킨 경로" "없음: ${OUT}"
+
+# 19. 요구 대조 스크립트 — 기준 목록 · 대조 기록 검사와 비교표 (지어낸 자료, tests/test_check_requirements.py)
+OUT=$(python3 "${PLUGIN_ROOT}/tests/test_check_requirements.py" 2>&1)
+RC=$?
+[[ ${RC} -eq 0 ]] && ok "요구 대조: $(grep -m1 '^Ran' <<<"${OUT}"), $(tail -1 <<<"${OUT}")" || fail "요구 대조" "${OUT}"
 
 echo
 echo "통과 ${passed} · 실패 ${failed}"
