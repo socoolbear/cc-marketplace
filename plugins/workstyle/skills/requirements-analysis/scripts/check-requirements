@@ -10,7 +10,7 @@
             가리킨 줄이 사본에 있는지, 사본의 해시가 「원문」 표와 같은지, 번호가 겹치거나 비지 않았는지, 판과 「이력」 이 맞는지,
             글 · 대화 원문마다 그 원문을 가리키는 항목이 있는지 본다. 첫 줄에 뺀 줄 수 / 글자 있는 줄 수를 낸다
   verify    유효 항목마다 지금 판을 그 대상과 대조해 닫은 줄이 있는지, 근거가 가리키는 것이 있는지, 철회 항목에 「철회 확인」 이 있는지,
-            열린 줄 (빠짐 · 다름 · 확인 못 함) 이 남았는지 본다. 사본이 있으면 coverage 의 검사도 함께 하고, 없으면 그 사실을 적고 돈다
+            열린 줄 (빠짐 · 다름 · 확인 못 함 — 근거가 `자료 없음 — …` 이나 `코드 밖 — …` 으로 시작해야 한다) 이 남았는지 본다. 사본이 있으면 coverage 의 검사도 함께 하고, 없으면 그 사실을 적고 돈다
             대조 기록을 여러 개 주면 (나눠 맡은 세션의 것) 합쳐서 본다. 회차와 `+N` 은 기록마다 따로 세고, 한 기록이라도 열어 둔 항목은 열린 것이다
             대상이 결과물이면 기록마다 지금 회차의 `# 원문 확인 (회차 N): <이름> <해시> <때>` (해시가 목록과 같아야 한다) 와
             `# 거꾸로 본 범위 (회차 N): <범위> — 추가 M건` (M 은 그 회차에 처음 나온 `+N` 줄의 수와 같아야 한다),
@@ -18,6 +18,7 @@
             어느 회차의 지문이든 같은 판인데 지금 목록과 다르면 판을 올리지 않고 고친 것으로 본다
   table     최종 답에 붙일 건수 줄과 비교표를 낸다. 불통과여도 표를 낸다. 원문 칸은 사본에서 뽑는다 (--no-quote 면 위치만 — 추적되는 파일에 남길 때)
             --since N 이면 회차 N 의 보고 (`# 보고: 회차 N`) 와 달라진 점을 맨 위에 내고, 그때 이미 닫아 보고한 `+N` 은 다시 내지 않는다.
+            다시 대조했어도 판과 판정이 그대로인 항목은 달라진 점이 아니다.
             기록이 여럿이면 보고 줄에 적힌 기록별 회차 (`# 보고: 회차 3 — verification.md 2 · verification-api.md 3`) 로 가른다
             일치가 20개를 넘으면 일치는 건수만 센다. --full <파일> 이면 줄이지 않은 표를 그 파일에 남기고 경로를 낸다
   diff      옛 사본과 새 사본에서 바뀐 줄과 그 줄을 가리킨 항목, 위치만 밀린 항목을 낸다
@@ -85,6 +86,9 @@ RECORD_ROUND = re.compile(r"(\S+)\s+([0-9]+)\s*(?:·|$)")
 LIST_PRINTS = re.compile(r"^((?:[0-9]+@[0-9]+:[0-9a-f]{4}(?:\s+|$))+)$")
 LIST_PRINT = re.compile(r"([0-9]+)@([0-9]+):([0-9a-f]{4})")
 REMOVED = re.compile(r"^뺌\s*[—–-]\s*(\S.*)$")
+# 「확인 못 함」 의 근거 머리말 — 왜 못 봤는지를 둘로 가른다
+UNSEEN_REASON = re.compile(r"^(자료 없음|코드 밖)\s*(?:[—–-]\s*(.*))?$")
+NO_MATERIAL, OUTSIDE_CODE = "자료 없음", "코드 밖"
 PROMOTED = re.compile(r"^올림\s*[—–-]\s*#(\d+)")
 # 여는 울타리 뒤에는 백틱이 다시 나오지 않는다 — 줄 머리의 ```이름``` 은 울타리가 아니라 글이다
 FENCE_OPEN = re.compile(r"^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
@@ -802,11 +806,22 @@ def judge_closing(item, row, target):
 
 
 def judge_unseen(row):
-    """자료가 없어 못 본 것. 닫히지 않지만 고칠 것 (남은 차이) 과 따로 센다"""
-    if lacks_evidence(row["근거"]):
-        return unsettled(row, UNSEEN, "못 본 이유 없음", "「확인 못 함」 인데 이유가 없다 — 근거 칸에 왜 못 봤고 무엇이 있어야 확인되는지 적는다")
+    """못 본 것 — 자료가 없어서인지 코드 밖의 일 (공지 · 측정 · 운영) 이어서인지 근거 머리말로 가른다. 닫히지 않지만 고칠 것 (남은 차이) 과 따로 센다"""
+    reason = UNSEEN_REASON.match(row["근거"])
 
-    return unsettled(row, UNSEEN, "확인할 자료 없음", "확인하지 못했다 — 근거 칸에 적은 것이 생기면 다시 대조해 새 줄을 적는다 (그때까지 「완료」 로 보고하지 않는다)", BLOCKED)
+    if not reason:
+        return unsettled(
+            row, UNSEEN, "못 본 까닭 안 가름",
+            "「확인 못 함」 의 근거가 `자료 없음 — …` 이나 `코드 밖 — …` 으로 시작하지 않는다 — 받지 못한 자료 · 권한 · 환경 탓이면 `자료 없음 — <무엇이 있어야 확인되는지>`, 공지 · 측정 · 운영처럼 코드로 볼 수 없는 일이면 `코드 밖 — <누가 어디서 확인하는지>` 로 적는다. 다 받고 찾아봤는데 없으면 「빠짐」 이다",
+        )
+
+    if lacks_evidence(reason.group(2) or ""):
+        return unsettled(row, UNSEEN, "못 본 이유 없음", "「확인 못 함」 인데 이유가 없다 — 머리말 뒤에 왜 못 봤고 무엇이 있어야 확인되는지 적는다")
+
+    if reason.group(1) == OUTSIDE_CODE:
+        return unsettled(row, UNSEEN, OUTSIDE_CODE, "코드로 볼 수 없는 일이다 — 근거 칸에 적은 곳에서 확인되면 새 줄을 적는다 (그때까지 「완료」 로 보고하지 않는다)", BLOCKED)
+
+    return unsettled(row, UNSEEN, NO_MATERIAL, "자료가 없어 확인하지 못했다 — 근거 칸에 적은 것이 생기면 다시 대조해 새 줄을 적는다 (그때까지 「완료」 로 보고하지 않는다)", BLOCKED)
 
 
 def judge_withdrawn(row):
@@ -1156,7 +1171,8 @@ def count_line(checked, target):
     removed = sum(1 for entry in closed if entry.label.endswith("(뺌)"))
     mine = sum(1 for item in checked.selected if item["상태"] == VALID and origin_of(item)[0] == FROM_ME)
     differences = sum(opened.values())
-    unseen = sum(1 for entry in entries if entry.bucket == BLOCKED)
+    blocked = Counter(entry.short for entry in entries if entry.bucket == BLOCKED)
+    unseen = sum(blocked.values())
     others = len(checked.report.failures) + len(checked.listed.failures) - differences - unseen
     parts = [f"{SAME} {verdicts[SAME]}"]
 
@@ -1175,7 +1191,7 @@ def count_line(checked, target):
         parts.append(f"{WITHDRAWAL_CHECKED} {verdicts[WITHDRAWAL_CHECKED]}")
 
     if unseen:
-        parts.append(f"{UNSEEN} {unseen}")
+        parts.append(f"{UNSEEN} {unseen} ({NO_MATERIAL} {blocked[NO_MATERIAL]} · {OUTSIDE_CODE} {blocked[OUTSIDE_CODE]})")
 
     parts.append(f"남은 차이 {differences}")
 
@@ -1397,17 +1413,38 @@ def report_line(usable, names):
     return f"# 보고: 회차 {overall} — {' · '.join(f'{name} {at}' for name, at in zip(names, rounds))}"
 
 
+def is_same_again(entry, old):
+    """다시 대조해 새 줄을 적었지만 판도 판정도 그대로인가 (`일치 → 일치`) — 달라진 점이 아니다"""
+    if entry.row is None or (entry.label, entry.bucket) != (old.label, old.bucket):
+        return False
+
+    return to_number(entry.row["확인한 판"]) == to_number(old.row["확인한 판"])
+
+
+def is_unchanged(entry, old):
+    """달라진 점에 넣지 않는 것 — 그때도 지금도 줄이 없거나, 같은 줄이거나, 다시 대조했어도 그대로인 것"""
+    old_row = old.row if old else None
+
+    if old_row is None:
+        return entry.row is None and entry.label != UNCHECKED
+
+    if entry.row is old_row:
+        return entry.label not in (STALE, UNCHECKED)
+
+    return is_same_again(entry, old)
+
+
 def changes_lines(listing, checked, target, names, since, limits):
     """지난 표 (회차 since 의 보고) 와 달라진 점 — 머리에 종류별 건수를 낸다. limits 는 그때 기록마다 나간 회차다"""
-    before = {entry.key: entry.row for entry in evaluate(listing, checked.usable, target, checked.selected, names, upto=limits)}
+    before = {entry.key: entry for entry in evaluate(listing, checked.usable, target, checked.selected, names, upto=limits)}
     changes = []
     kinds = Counter()
 
     for entry in checked.entries:
-        old_row = before.get(entry.key)
-        is_same_row = old_row is not None and entry.row is old_row and entry.label not in (STALE, UNCHECKED)
+        old = before.get(entry.key)
+        old_row = old.row if old else None
 
-        if is_same_row or (old_row is None and entry.row is None and entry.label != UNCHECKED):
+        if is_unchanged(entry, old):
             continue
 
         raised = history_since(entry, old_row, listing)

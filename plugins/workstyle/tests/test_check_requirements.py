@@ -996,17 +996,30 @@ class VerifyTest(ScriptTest):
         self.assertRegex(out, r"verification\.md:L\d+ 원문 prd: 다시 연 원문의 해시 0123456789ab")
 
     def test_unseen_is_open_and_counted_apart(self):
+        self.case.rows[1] = checked("2", verdict="확인 못 함", made="—", evidence="자료 없음 — 설정 서버에 들어갈 권한이 없다. 읽기 권한이 있으면 확인된다")
+        self.case.rows[2] = checked("3", verdict="확인 못 함", made="—", evidence="코드 밖 — 공지는 운영 담당이 올린다. 올린 공지 글의 주소가 있으면 확인된다")
+        self.case.write()
+
+        code, out, _ = self.verify()
+
+        self.assertEqual(code, 1, out)
+        self.assertIn("일치 2 · 빠짐 0 · 확인 못 함 2 (자료 없음 1 · 코드 밖 1) · 남은 차이 0 → 불통과 (확인 못 한 것만 남았다", out)
+        self.assertIn("#2: 자료가 없어 확인하지 못했다", out)
+        self.assertIn("#3: 코드로 볼 수 없는 일이다", out)
+
+    def test_unseen_must_say_which_kind_it_is(self):
         self.case.rows[1] = checked("2", verdict="확인 못 함", made="—", evidence="공지 채널을 볼 권한이 없다 — 올린 공지 글의 주소가 있으면 확인된다")
         self.case.write()
 
         code, out, _ = self.verify()
 
         self.assertEqual(code, 1, out)
-        self.assertIn("일치 3 · 빠짐 0 · 확인 못 함 1 · 남은 차이 0 → 불통과 (확인 못 한 것만 남았다", out)
-        self.assertIn("#2: 확인하지 못했다", out)
+        self.assertIn("#2: 「확인 못 함」 의 근거가 `자료 없음 — …` 이나 `코드 밖 — …` 으로 시작하지 않는다", out)
+        self.assertIn("남은 차이 1 → 불통과", out)
+        self.assertNotIn("확인 못 함 1", out)
 
     def test_unseen_needs_a_reason(self):
-        for evidence in ("", "확인 못 함", "볼 수 없음"):
+        for evidence in ("자료 없음 — 확인 못 함", "코드 밖 — 볼 수 없음", "자료 없음 —"):
             with self.subTest(evidence=evidence):
                 self.case.rows[1] = checked("2", verdict="확인 못 함", made="—", evidence=evidence)
                 self.case.write()
@@ -1139,6 +1152,42 @@ class TableTest(ScriptTest):
         self.assertTrue(out.startswith("지난 표 (회차 1) 와 달라진 점 4건 (추가 2 · 철회 1 · 다시 확인 1)\n"), out)
         self.assertIn("- #5: 지난 표에 없음 → 일치 (더함)", out)
         self.assertIn("- +1: 지난 표에 없음 → 추가 (올림 #5)", out)
+
+    def test_since_leaves_out_a_recheck_with_the_same_version_and_verdict(self):
+        self.case.marks.append("# 보고: 회차 1")
+        self.case.rows[1] = checked("2", verdict="다름")
+        self.case.rows += [checked("1", at="2"), checked("2", at="2")]
+        self.case.mark_round("2")
+        self.case.write()
+
+        code, out, _ = self.print_table("--since", "1")
+
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith("지난 표 (회차 1) 와 달라진 점 1건 (판정 바뀜 1)\n- #2: 다름 → 일치\n"), out)
+        self.assertNotIn("- #1:", out)
+
+    def test_since_with_only_such_rechecks_has_no_changes(self):
+        self.case.marks.append("# 보고: 회차 1")
+        self.case.rows.append(checked("1", at="2"))
+        self.case.mark_round("2")
+        self.case.write()
+
+        code, out, _ = self.print_table("--since", "1")
+
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith("지난 표 (회차 1) 와 달라진 점: 없음\n"), out)
+
+    def test_since_keeps_a_recheck_whose_version_went_up(self):
+        self.case.marks.append("# 보고: 회차 1")
+        self.case.bump("2", change="다시 확인 — #1 변경", reason="기본값이 #1 의 종류를 따른다")
+        self.case.rows.append(checked("2", version="2", at="2"))
+        self.case.mark_round("2")
+        self.case.write()
+
+        code, out, _ = self.print_table("--since", "1")
+
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith("지난 표 (회차 1) 와 달라진 점 1건 (다시 확인 1)\n- #2: 일치 → 일치 — 판 2: 다시 확인 — #1 변경"), out)
 
     def test_since_does_not_repeat_an_extra_already_reported_closed(self):
         self.case.rows.append(["+1", "-", RESULT, "추가", "소리 고르기", "뺌 — `grep -rn sound settings/` 0건", "1"])
