@@ -7,15 +7,21 @@
   check-requirements diff     <옛 사본> <새 사본> --requirements <requirements.md> [--name <원문 이름>]
 
   coverage  사본의 비지 않은 줄 (코드 블록은 한 덩어리) 이 모두 항목의 「원문 위치」 나 「뺀 범위」 에 덮였는지,
-            가리킨 줄이 사본에 있는지, 사본의 해시가 「원문」 표와 같은지, 번호가 겹치지 않는지, 판과 「이력」 이 맞는지 본다
-  verify    유효 항목마다 지금 판을 그 대상과 대조해 닫은 줄이 있는지, 근거가 비었거나 「같음」 류인지, 철회 항목에 「철회 확인」 이 있는지,
-            열린 줄이 남았는지 본다. 사본 없이 돈다. 대조 기록을 여러 개 주면 (나눠 맡은 세션의 것) 합쳐서 본다
-            대상이 결과물이면 `# 원문 확인: <이름> <해시> <때>` (원문마다, 해시가 목록과 같아야 한다) 와
-            `# 거꾸로 본 범위: <범위> — 추가 N건` 줄도 있어야 한다
-  table     최종 답에 붙일 건수 줄과 비교표를 낸다. 불통과여도 표를 낸다. 원문 칸은 사본에서 뽑는다 (--no-quote 면 위치만 — 파일에 남길 때)
-            --since N 이면 회차 N 까지의 표와 달라진 점을 맨 위에 낸다. 일치가 20개를 넘으면 일치는 건수만 센다
+            가리킨 줄이 사본에 있는지, 사본의 해시가 「원문」 표와 같은지, 번호가 겹치거나 비지 않았는지, 판과 「이력」 이 맞는지,
+            글 · 대화 원문마다 그 원문을 가리키는 항목이 있는지 본다. 첫 줄에 뺀 줄 수 / 글자 있는 줄 수를 낸다
+  verify    유효 항목마다 지금 판을 그 대상과 대조해 닫은 줄이 있는지, 근거가 가리키는 것이 있는지, 철회 항목에 「철회 확인」 이 있는지,
+            열린 줄 (빠짐 · 다름 · 확인 못 함) 이 남았는지 본다. 사본이 있으면 coverage 의 검사도 함께 하고, 없으면 그 사실을 적고 돈다
+            대조 기록을 여러 개 주면 (나눠 맡은 세션의 것) 합쳐서 본다. 회차와 `+N` 은 기록마다 따로 세고, 한 기록이라도 열어 둔 항목은 열린 것이다
+            대상이 결과물이면 기록마다 지금 회차의 `# 원문 확인 (회차 N): <이름> <해시> <때>` (해시가 목록과 같아야 한다) 와
+            `# 거꾸로 본 범위 (회차 N): <범위> — 추가 M건` (M 은 그 회차에 처음 나온 `+N` 줄의 수와 같아야 한다),
+            `# 목록 지문 (회차 N): <번호>@<판>:<지문> …` 줄도 있어야 한다. 지문 줄이 없으면 적을 줄을 그대로 내고,
+            어느 회차의 지문이든 같은 판인데 지금 목록과 다르면 판을 올리지 않고 고친 것으로 본다
+  table     최종 답에 붙일 건수 줄과 비교표를 낸다. 불통과여도 표를 낸다. 원문 칸은 사본에서 뽑는다 (--no-quote 면 위치만 — 추적되는 파일에 남길 때)
+            --since N 이면 회차 N 의 보고 (`# 보고: 회차 N`) 와 달라진 점을 맨 위에 내고, 그때 이미 닫아 보고한 `+N` 은 다시 내지 않는다.
+            기록이 여럿이면 보고 줄에 적힌 기록별 회차 (`# 보고: 회차 3 — verification.md 2 · verification-api.md 3`) 로 가른다
+            일치가 20개를 넘으면 일치는 건수만 센다. --full <파일> 이면 줄이지 않은 표를 그 파일에 남기고 경로를 낸다
   diff      옛 사본과 새 사본에서 바뀐 줄과 그 줄을 가리킨 항목, 위치만 밀린 항목을 낸다
-  --items   맡은 항목 번호만 본다 (나눠 맡은 세션)
+  --items   맡은 항목 번호만 본다 (나눠 맡은 세션). 기준 목록 전체의 검사는 그대로 하고 따로 묶어 낸다
 
 종료 코드: 0 통과 (diff 는 바뀜 없음) · 1 차이가 남았거나 답 대기 (diff 는 바뀜 있음 — 출력 첫 줄에서 가른다) · 2 쓰는 법 · 칸 수가 틀렸거나 사본이 없거나 잡지 못한 오류.
 표의 열과 판정 규칙은 references/tables.md 에 있다.
@@ -39,20 +45,28 @@ RECORD_COLUMNS = ["#", "확인한 판", "대상", "판정", "결과물", "근거
 SECTIONS = {"원문": SOURCE_COLUMNS, "항목": ITEM_COLUMNS, "뺀 범위": EXCLUDED_COLUMNS, "이력": HISTORY_COLUMNS}
 
 SOURCE_KINDS = {"글", "그림", "영상", "그림 · 영상", "대화"}
+TEXT_KINDS = {"글", "대화"}
 VALID, WITHDRAWN, ASKING = "유효", "철회", "질문"
 STATES = (VALID, WITHDRAWN, ASKING)
 TARGETS = ("분석", "계획", "결과물")
 ANALYSIS, RESULT = "분석", "결과물"
 SAME, CHANGED, ADDED, WITHDRAWAL_CHECKED = "일치", "바뀜", "추가", "철회 확인"
-MISSING, DIFFERENT, QUESTION = "빠짐", "다름", "질문"
-VERDICTS = (SAME, CHANGED, ADDED, WITHDRAWAL_CHECKED, MISSING, DIFFERENT, QUESTION)
+MISSING, DIFFERENT, UNSEEN, QUESTION = "빠짐", "다름", "확인 못 함", "질문"
+VERDICTS = (SAME, CHANGED, ADDED, WITHDRAWAL_CHECKED, MISSING, DIFFERENT, UNSEEN, QUESTION)
 FROM_SOURCE, FROM_DECISION, FROM_ME = "원문", "결정", "더함"
 USER = "사용자"
-CLOSED, OPEN, WAITING = "닫힘", "열림", "대기"
+CLOSED, OPEN, WAITING, BLOCKED = "닫힘", "열림", "대기", "못 봄"
 UNCHECKED, STALE = "확인 안 함", "옛 판"
 
-# 근거 대신 적힌 말. 어디서 무엇을 보고 판정했는지 남지 않는다
-NOT_EVIDENCE = {"", "—", "-", "같음", "동일", "상동", "〃", "일치", "맞음", "확인", "확인함", "정상", "ok", "있음", "구현됨", "반영됨", "완료"}
+# 가리키는 것이 없는 말 (「확인 완료」 · 「위와 같음」 · 「코드 확인」). 근거가 이런 낱말뿐이면 어디서 무엇을 봤는지 남지 않는다
+HOLLOW_STEMS = (
+    "같|동일|상동|일치|맞|확인|완료|정상|ok|okay|있|없|구현|반영|적용|처리|수정|고침|위|아래|앞|상기|이전|코드|화면|문서|시험|테스트|통과"
+    "|직접|눈|검토|보|본|볼|봄|봤|못|안|수|이상|문제|전부|모두|전체|내용|결과물|소스|파일|요구|원문|잘|다|동작|작동|그대로|함|됨"
+)
+HOLLOW_ENDINGS = "했습니다|됐습니다|되었습니다|합니다|됩니다|입니다|하였음|되었음|했음|됐음|했다|됐다|한다|된다|하다|되다|대로|으로|에서|함|됨|음|다|로|에|와|과|를|을|은|는|이|가|의|도|만|요|임"
+HOLLOW_WORD = re.compile(rf"^(?:{HOLLOW_STEMS})(?:{HOLLOW_ENDINGS})?$")
+WORD = re.compile(r"[0-9A-Za-z가-힣]+")
+PLAIN_NUMBER = re.compile(r"^[0-9]+$")
 BLANK = {"", "—", "-"}
 UNESCAPED_BAR = re.compile(r"(?<!\\)\|")
 SEPARATOR = re.compile(r"^:?-+:?$")
@@ -62,23 +76,31 @@ HASH = re.compile(r"^[0-9a-f]{12}$")
 POSITION = re.compile(r"^(?:([^\s,:|]+):)?L(\d+)(?:\s*-\s*L?(\d+))?$")
 ORIGIN = re.compile(r"^(원문|결정|더함)(?:\s*[—–-]\s*(\S.*))?$")
 EXTRA_NUMBER = re.compile(r"^\+[1-9]\d*$")
-MARK = re.compile(r"^#\s*(원문 확인|거꾸로 본 범위|보고)\s*:\s*(.*)$")
+MARK = re.compile(r"^#{1,6}\s*(원문 확인|거꾸로 본 범위|목록 지문|보고)\s*(?:\(\s*회차\s*([0-9]+)\s*\))?\s*:\s*(.*)$")
 SOURCE_CHECK = re.compile(r"^(\S+)\s+([0-9a-f]{12})\s+(\S.*)$")
-REVERSE_LOOK = re.compile(r"^(\S.*?)\s+[—–-]\s+추가\s*(\d+)\s*건")
-REPORTED = re.compile(r"^회차\s*(\d+)(?!\d)")
-REMOVED = re.compile(r"^뺌\s*[—–-]\s*\S")
+REVERSE_LOOK = re.compile(r"^(\S.*?)\s+[—–-]\s+추가\s*([0-9]+)\s*건")
+REPORTED = re.compile(r"^회차\s*([0-9]+)(?![0-9])(.*)$")
+# `# 보고: 회차 3 — verification.md 2 · verification-api.md 3` 의 기록별 회차
+RECORD_ROUND = re.compile(r"(\S+)\s+([0-9]+)\s*(?:·|$)")
+LIST_PRINTS = re.compile(r"^((?:[0-9]+@[0-9]+:[0-9a-f]{4}(?:\s+|$))+)$")
+LIST_PRINT = re.compile(r"([0-9]+)@([0-9]+):([0-9a-f]{4})")
+REMOVED = re.compile(r"^뺌\s*[—–-]\s*(\S.*)$")
 PROMOTED = re.compile(r"^올림\s*[—–-]\s*#(\d+)")
-FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+# 여는 울타리 뒤에는 백틱이 다시 나오지 않는다 — 줄 머리의 ```이름``` 은 울타리가 아니라 글이다
+FENCE_OPEN = re.compile(r"^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
+FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*$")
 DECORATION = re.compile(r"[\s#>*_|=~`:\-]+")
 BULLET = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
-SOURCE_CHECK_MARK, REVERSE_MARK, REPORT_MARK, BROKEN_MARK = "원문 확인", "거꾸로 본 범위", "보고", "틀림"
+SOURCE_CHECK_MARK, REVERSE_MARK, LIST_MARK, REPORT_MARK, BROKEN_MARK = "원문 확인", "거꾸로 본 범위", "목록 지문", "보고", "틀림"
+MARK_FORMS = "`# 원문 확인 (회차 N): <이름> <해시 12자> <때>` · `# 거꾸로 본 범위 (회차 N): <범위> — 추가 M건` · `# 목록 지문 (회차 N): <verify 가 알려 주는 값>` · `# 보고: 회차 N`"
 COLLAPSE_SAME_OVER = 20
 ROUNDS_BEFORE_GIVING_UP = 5
 QUOTE_LENGTH = 120
 SHORT_QUOTE_LENGTH = 60
 
 Listing = namedtuple("Listing", "path sources items excluded history")
-Entry = namedtuple("Entry", "key label bucket problem row item")
+Entry = namedtuple("Entry", "key label bucket problem row item short")
+Checked = namedtuple("Checked", "selected entries report listed usable marks absent is_partial")
 
 
 class InputError(Exception):
@@ -201,18 +223,19 @@ def read_mark(line):
     if not match:
         return None
 
-    kind, text = match.group(1), match.group(2).strip()
-    pattern = {SOURCE_CHECK_MARK: SOURCE_CHECK, REVERSE_MARK: REVERSE_LOOK, REPORT_MARK: REPORTED}[kind]
+    kind, at, text = match.group(1), to_number(match.group(2) or ""), match.group(3).strip()
+    pattern = {SOURCE_CHECK_MARK: SOURCE_CHECK, REVERSE_MARK: REVERSE_LOOK, LIST_MARK: LIST_PRINTS, REPORT_MARK: REPORTED}[kind]
     detail = pattern.match(text)
 
-    if not detail:
+    # 보고 줄 말고는 어느 회차의 것인지 적혀야 센다
+    if not detail or (kind != REPORT_MARK and at is None):
         return {"종류": BROKEN_MARK, "이름": kind}
 
-    return {"종류": kind, "값": detail.groups()}
+    return {"종류": kind, "값": detail.groups(), "회차": at}
 
 
 def read_record(path, order):
-    """대조 기록 하나 → (줄들, 표시 줄들). 표시 줄은 `# 원문 확인` · `# 거꾸로 본 범위` · `# 보고`"""
+    """대조 기록 하나 → (줄들, 표시 줄들). 표시 줄은 `# 원문 확인` · `# 거꾸로 본 범위` · `# 목록 지문` · `# 보고`"""
     lines, tables = read_tables(path)
     rows = []
 
@@ -267,7 +290,8 @@ def read_copies(listing, is_required):
 # ---------- 값 다루기 ----------
 
 def to_number(text):
-    return int(text) if text.isdigit() and int(text) > 0 else None
+    # `²` · `２` 도 isdigit 이라 숫자 0-9 만 받는다
+    return int(text) if PLAIN_NUMBER.match(text) and int(text) > 0 else None
 
 
 def place(row, label=""):
@@ -289,30 +313,53 @@ def fingerprint(lines):
     return hashlib.sha256(body.encode("utf-8")).hexdigest()[:12]
 
 
-def units_of(lines):
-    """덮여야 하는 단위 [(첫 줄, 끝 줄)]. 글자가 있는 줄 하나씩이고, 코드 블록은 울타리째 한 덩어리다"""
-    units = []
+def print_of(item):
+    """항목의 지문 — 내용 · 상태 · 출처의 해시 앞 4자. 원문 위치는 넣지 않는다 (줄이 밀린 것은 바뀐 것이 아니다)"""
+    body = "\n".join(squeeze(item[column]) for column in ("내용", "상태", "출처"))
+
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:4]
+
+
+def list_print_of(item):
+    """지문 줄에 적는 꼴 `<번호>@<판>:<지문>`"""
+    return f"{to_number(item['#'])}@{to_number(item['판'])}:{print_of(item)}"
+
+
+def closes(line, fence):
+    """연 울타리와 같은 글자로, 그 길이 이상인 닫는 줄인가"""
+    closing = FENCE_CLOSE.match(line)
+
+    if not closing:
+        return False
+
+    return closing.group(1)[0] == fence[0] and len(closing.group(1)) >= len(fence)
+
+
+def blocks_of(lines):
+    """코드 블록 [(여는 줄, 닫는 줄)] 과 닫히지 않은 울타리의 줄 번호 (없으면 None)"""
+    blocks = []
     opened = None
 
     for number, line in enumerate(lines, 1):
-        fence = FENCE.match(line)
+        if opened is None:
+            fence = FENCE_OPEN.match(line)
+            opened = (number, fence.group(1) or fence.group(2)) if fence else None
+            continue
 
-        if opened and fence and fence.group(1)[0] == opened[1]:
-            units.append((opened[0], number))
+        if closes(line, opened[1]):
+            blocks.append((opened[0], number))
             opened = None
-            continue
 
-        if opened:
-            continue
+    return blocks, (opened[0] if opened else None)
 
-        if fence:
-            opened = (number, fence.group(1)[0])
-            continue
 
-        if has_text(line):
-            units.append((number, number))
+def units_of(lines):
+    """덮여야 하는 단위 [(첫 줄, 끝 줄)]. 글자가 있는 줄 하나씩이고, 닫힌 코드 블록은 울타리째 한 덩어리다"""
+    blocks, _ = blocks_of(lines)
+    inside = {number for first, last in blocks for number in range(first, last + 1)}
+    alone = [(number, number) for number, line in enumerate(lines, 1) if number not in inside and has_text(line)]
 
-    return units + ([(opened[0], len(lines))] if opened else [])
+    return sorted(blocks + alone)
 
 
 def parse_positions(cell):
@@ -358,7 +405,8 @@ def decider_of(item):
 
 
 def lacks_evidence(text):
-    return text.strip().strip(".。!").strip().lower() in NOT_EVIDENCE
+    """가리키는 것 (파일 · 명령 · 시험 이름 · 문서의 절 · 화면 이름) 이 하나도 없는 근거인가"""
+    return all(HOLLOW_WORD.match(word) for word in WORD.findall(text.lower()))
 
 
 def cut(text, length):
@@ -482,6 +530,14 @@ def check_items(listing, report):
 
         seen.add(number)
 
+    gaps = [str(number) for number in range(1, max(filter(None, seen), default=0) + 1) if number not in seen]
+
+    if gaps:
+        report.fail(
+            f"{short_name(listing.path)} 「항목」",
+            f"번호 {' · '.join(gaps)} 가 비었다 — 항목은 지우지 않는다. 줄을 되살리고, 하지 않기로 한 것이면 상태를 「철회」 로 바꾼다 (판을 올리고 「이력」 에 한 줄)",
+        )
+
     for row in listing.excluded:
         check_positions(row, "뺀 범위", names, report)
 
@@ -490,6 +546,18 @@ def check_items(listing, report):
 
         if not row["이유"]:
             report.fail(place(row, "뺀 범위"), "이유가 비었다 — 왜 항목으로 만들지 않았는지 적는다")
+
+
+def check_pointed_sources(listing, report):
+    """글 · 대화 원문에는 요구가 있다 — 전체를 「뺀 범위」 로 두고 더한 항목만 남긴 목록을 막는다"""
+    pointed = {name for item in listing.items for name, _, _ in item["위치"]}
+
+    for source in listing.sources:
+        if source["종류"] in TEXT_KINDS and source["이름"] not in pointed:
+            report.fail(
+                place(source, f"원문 {source['이름']}"),
+                "이 원문을 가리키는 항목이 하나도 없다 — 원문의 요구를 항목으로 만들어 「원문 위치」 에 적는다 (전체를 「뺀 범위」 로 두지 않는다). 요구가 정말 없는 자료면 「원문」 표에서 뺀다",
+            )
 
 
 def check_history(listing, report):
@@ -535,6 +603,7 @@ def check_history(listing, report):
 def check_list(listing, report):
     check_sources(listing, report)
     check_items(listing, report)
+    check_pointed_sources(listing, report)
     check_history(listing, report)
 
 
@@ -547,6 +616,9 @@ def quote_of(lines, first, last, length):
 
 def check_hashes(listing, copies, report):
     for source in listing.sources:
+        if source["이름"] not in copies:
+            continue
+
         actual = fingerprint(copies[source["이름"]])
         where = place(source, f"원문 {source['이름']}")
 
@@ -592,6 +664,14 @@ def check_units(listing, copies, report):
     by_excluded = check_ranges(listing.excluded, copies, report)
 
     for name, lines in copies.items():
+        unclosed = blocks_of(lines)[1]
+
+        if unclosed:
+            report.fail(
+                f"{name}:L{unclosed}",
+                "여기서 연 코드 울타리가 닫히지 않았다 — 그 아래 줄은 블록으로 보지 않고 줄마다 덮였는지 본다. 사본에서 블록이 끝나는 줄에 울타리를 닫아 다시 저장하고 「원문」 표의 해시를 고친다",
+            )
+
         for first, last in units_of(lines):
             unit = range(first, last + 1)
             owners = sorted({label for number in unit for label in by_items[name].get(number, [])})
@@ -605,6 +685,20 @@ def check_units(listing, copies, report):
                 report.fail(where, f"{' · '.join(owners)} 이 가리킨 줄인데 「뺀 범위」 에도 들었다 — 「뺀 범위」 를 좁힌다")
 
 
+def describe_excluded(listing, copies):
+    """뺀 줄 수 / 글자가 있는 줄 수 — 원문이 여럿이면 원문마다도 적는다"""
+    shares = []
+
+    for name, lines in copies.items():
+        dropped = {number for row in listing.excluded for owner, first, last in row["위치"] if owner == name for number in range(first, min(last, len(lines)) + 1)}
+        written = [number for number, line in enumerate(lines, 1) if has_text(line)]
+        shares.append((name, sum(1 for number in written if number in dropped), len(written)))
+
+    total = f"뺀 줄 {sum(share[1] for share in shares)}/{sum(share[2] for share in shares)}"
+
+    return total if len(shares) < 2 else f"{total} — {' · '.join(f'{name} {dropped}/{written}' for name, dropped, written in shares)}"
+
+
 def run_coverage(options):
     listing = read_list(options.requirements)
     report = Report()
@@ -613,9 +707,12 @@ def run_coverage(options):
     check_hashes(listing, copies, report)
     check_units(listing, copies, report)
     states = Counter(item["상태"] for item in listing.items)
-    summary = f"원문 {len(listing.sources)}개 · 항목 {len(listing.items)}개 ({describe_states(states)}) · 뺀 범위 {len(listing.excluded)}곳"
+    summary = f"원문 {len(listing.sources)}개 · 항목 {len(listing.items)}개 ({describe_states(states)}) · 뺀 범위 {len(listing.excluded)}곳 ({describe_excluded(listing, copies)})"
 
-    return print_verdict(f"기준 목록 — {summary}", report)
+    print(f"기준 목록 — {summary} → {decide(bool(report.failures), bool(report.waiting))}")
+    print_problems(report)
+
+    return 1 if report.failures or report.waiting else 0
 
 
 # ---------- verify ----------
@@ -641,7 +738,7 @@ def check_record_shape(rows, target, report):
             problems.append(f"판정이 `{row['판정']}` 다 — {' · '.join(VERDICTS)} 가운데 하나를 쓴다")
 
         if not to_number(row["회차"]):
-            problems.append(f"회차가 `{row['회차']}` 다 — 1부터 센다")
+            problems.append(f"회차가 `{row['회차']}` 다 — 1부터 세고 숫자 0-9 로 적는다")
 
         for problem in problems:
             report.fail(place(row, label), problem)
@@ -653,65 +750,99 @@ def check_record_shape(rows, target, report):
 
 
 def recency(row):
-    return (to_number(row["확인한 판"]) or 0, to_number(row["회차"]), row["순서"])
+    return (to_number(row["회차"]), row["순서"])
+
+
+def freshness(row):
+    return (to_number(row["확인한 판"]) or 0, *recency(row))
 
 
 def latest_rows(rows, upto=None):
-    """번호마다 가장 나중 줄. 높은 판 → 높은 회차 → 뒤에 적은 줄 순서로 고른다"""
+    """대조 기록마다 · 번호마다 가장 나중 줄 → {(기록 순서, 번호): 줄}. 높은 판 → 높은 회차 → 아래 줄 순서로 고른다.
+    upto 는 {기록 순서: 회차} — 주면 기록마다 그 회차까지의 줄만 본다"""
     latest = {}
 
     for row in rows:
-        if upto is not None and to_number(row["회차"]) > upto:
+        key = (row["순서"][0], row["#"])
+
+        if upto is not None and to_number(row["회차"]) > upto[row["순서"][0]]:
             continue
 
-        if row["#"] not in latest or recency(row) > recency(latest[row["#"]]):
-            latest[row["#"]] = row
+        if key not in latest or freshness(row) > freshness(latest[key]):
+            latest[key] = row
 
     return latest
 
 
+def is_extra(entry):
+    return entry.key.startswith("+")
+
+
+def settled(row, label, item=None):
+    return Entry(row["#"], label, CLOSED, None, row, item, "")
+
+
+def unsettled(row, label, short, problem, bucket=OPEN):
+    """닫히지 않은 줄. short 는 비교표의 이유 칸에 보일 짧은 말, problem 은 고칠 것 목록에 낼 문장이다"""
+    return Entry(row["#"], label, bucket, problem, row, None, short)
+
+
 def judge_closing(item, row, target):
-    """닫는 판정 (일치 · 바뀜) 이 닫을 만한지 → 모자란 것의 문장, 없으면 None"""
+    """닫는 판정 (일치 · 바뀜) 이 닫을 만한지 → 모자란 것의 (짧은 말, 문장), 없으면 None"""
     if target != ANALYSIS and row["결과물"] in BLANK:
-        return f"결과물 칸이 비었다 — {target} 의 어디에 어떻게 있는지 적는다"
+        return "어디에 있는지 안 적음", f"결과물 칸이 비었다 — {target} 의 어디에 어떻게 있는지 적는다"
 
     if lacks_evidence(row["근거"]):
-        return "근거가 없거나 「같음」 류다 — 어디서 무엇을 보고 판정했는지 (파일:줄 · 실행한 명령과 결과 · 화면) 적는다"
+        return "근거 모자람", "근거가 가리키는 것이 없다 (「확인 완료」 · 「위와 같음」 · 「코드 확인」 류) — 어디서 무엇을 봤는지 (파일:줄 · 실행한 명령과 결과 · 시험 이름 · 문서의 절 · 화면 이름) 적는다"
 
     if row["판정"] == CHANGED and origin_of(item)[0] != FROM_DECISION:
-        return f"「바뀜」 인데 목록의 출처가 결정이 아니다 — 목록 #{item['#']} 의 출처를 `결정 — <누가> <날짜>` 로 고치거나 (변경 반영) 판정을 「다름」 으로 고친다"
+        return "결정 기록 없음", f"「바뀜」 인데 목록의 출처가 결정이 아니다 — 목록 #{item['#']} 의 출처를 `결정 — <누가> <날짜>` 로 고치거나 (변경 반영) 판정을 「다름」 으로 고친다"
 
     return None
 
 
+def judge_unseen(row):
+    """자료가 없어 못 본 것. 닫히지 않지만 고칠 것 (남은 차이) 과 따로 센다"""
+    if lacks_evidence(row["근거"]):
+        return unsettled(row, UNSEEN, "못 본 이유 없음", "「확인 못 함」 인데 이유가 없다 — 근거 칸에 왜 못 봤고 무엇이 있어야 확인되는지 적는다")
+
+    return unsettled(row, UNSEEN, "확인할 자료 없음", "확인하지 못했다 — 근거 칸에 적은 것이 생기면 다시 대조해 새 줄을 적는다 (그때까지 「완료」 로 보고하지 않는다)", BLOCKED)
+
+
 def judge_withdrawn(row):
+    if row["판정"] == UNSEEN:
+        return judge_unseen(row)
+
     if row["판정"] != WITHDRAWAL_CHECKED:
-        return Entry(row["#"], row["판정"], OPEN, "철회한 항목이다 — 만든 것이 남지 않았는지 보고 판정을 「철회 확인」 으로 적는다", row, None)
+        return unsettled(row, row["판정"], "철회했는데 남았는지 안 봄", "철회한 항목이다 — 만든 것이 남지 않았는지 보고 판정을 「철회 확인」 으로 적는다")
 
     if lacks_evidence(row["근거"]):
-        return Entry(row["#"], WITHDRAWAL_CHECKED, OPEN, "근거가 없다 — 무엇을 찾아봤고 남은 것이 없는지 적는다", row, None)
+        return unsettled(row, WITHDRAWAL_CHECKED, "근거 모자람", "근거가 가리키는 것이 없다 — 무엇을 찾아봤고 남은 것이 없는지 적는다")
 
-    return Entry(row["#"], WITHDRAWAL_CHECKED, CLOSED, None, row, None)
+    return settled(row, WITHDRAWAL_CHECKED)
 
 
 def judge_valid(item, row, target):
     verdict = row["판정"]
 
     if verdict == QUESTION:
-        return Entry(row["#"], QUESTION, WAITING, "대조에서 나온 질문이다 — 모아서 한 번 묻고, 답을 목록에 고친 뒤 다시 대조한다", row, None)
+        return unsettled(row, QUESTION, "답 대기", "대조에서 나온 질문이다 — 모아서 한 번 묻고, 답을 목록에 고친 뒤 다시 대조한다", WAITING)
+
+    if verdict == UNSEEN:
+        return judge_unseen(row)
 
     if verdict in (MISSING, DIFFERENT):
-        return Entry(row["#"], verdict, OPEN, "열린 줄이다 — 고친 뒤 다음 회차에 다시 대조해 새 줄을 적는다", row, None)
+        return unsettled(row, verdict, "고쳐야 함", "열린 줄이다 — 고친 뒤 다음 회차에 다시 대조해 새 줄을 적는다")
 
     if verdict == ADDED:
-        return Entry(row["#"], verdict, OPEN, "「추가」 는 원문에 없는 것의 판정이다 — 번호를 `+1` 처럼 쓴다", row, None)
+        return unsettled(row, verdict, "번호 틀림", "「추가」 는 원문에 없는 것의 판정이다 — 번호를 `+1` 처럼 쓴다")
 
     if verdict == WITHDRAWAL_CHECKED:
-        return Entry(row["#"], verdict, OPEN, "목록의 상태가 유효다 — 철회했으면 목록부터 고친다 (상태 · 판 · 「이력」)", row, None)
+        return unsettled(row, verdict, "목록에는 유효", "목록의 상태가 유효다 — 철회했으면 목록부터 고친다 (상태 · 판 · 「이력」)")
 
-    problem = judge_closing(item, row, target)
+    lacking = judge_closing(item, row, target)
 
-    return Entry(row["#"], verdict, OPEN if problem else CLOSED, problem, row, None)
+    return unsettled(row, verdict, *lacking) if lacking else settled(row, verdict)
 
 
 def judge_item(item, row, target):
@@ -719,47 +850,70 @@ def judge_item(item, row, target):
     key = item["#"]
 
     if item["상태"] == ASKING:
-        return Entry(key, QUESTION, WAITING, "목록의 상태가 질문이다 — 답을 받아 유효나 철회로 고친다", row, item)
+        return Entry(key, QUESTION, WAITING, "목록의 상태가 질문이다 — 답을 받아 유효나 철회로 고친다", row, item, "답 대기")
 
     if row is None:
-        return Entry(key, UNCHECKED, OPEN, f"판 {version} 의 {target} 대조 줄이 없다 — 대조해 한 줄 적는다", None, item)
+        return Entry(key, UNCHECKED, OPEN, f"판 {version} 의 {target} 대조 줄이 없다 — 대조해 한 줄 적는다", None, item, "대조 안 함")
 
     seen = to_number(row["확인한 판"])
 
     if seen < version:
-        return Entry(key, STALE, OPEN, f"판 {seen} 에서 확인했다 (지금은 판 {version}) — 다시 대조해 새 줄을 적는다", row, item)
+        return Entry(key, STALE, OPEN, f"판 {seen} 에서 확인했다 (지금은 판 {version}) — 다시 대조해 새 줄을 적는다", row, item, "요구가 바뀐 뒤 다시 확인 안 함")
 
     if seen > version:
-        return Entry(key, row["판정"], OPEN, f"확인한 판 ({seen}) 이 목록의 판 ({version}) 보다 크다 — 목록의 판을 적는다", row, item)
+        return Entry(key, row["판정"], OPEN, f"확인한 판 ({seen}) 이 목록의 판 ({version}) 보다 크다 — 목록의 판을 적는다", row, item, "판 번호 틀림")
 
     judged = judge_withdrawn(row) if item["상태"] == WITHDRAWN else judge_valid(item, row, target)
 
     return judged._replace(item=item)
 
 
+def judge_across_records(item, candidates, target):
+    """여러 대조 기록이 한 항목을 판정했을 때 — 가장 높은 판의 줄 가운데 열린 줄이 닫힌 줄을 이긴다"""
+    if not candidates:
+        return judge_item(item, None, target)
+
+    top = max(to_number(row["확인한 판"]) for row in candidates)
+    current = sorted((row for row in candidates if to_number(row["확인한 판"]) == top), key=recency)
+    judged = [judge_item(item, row, target) for row in current]
+    remaining = [entry for entry in judged if entry.bucket != CLOSED]
+    closers = sorted({entry.row["파일"] for entry in judged if entry.bucket == CLOSED})
+
+    if not remaining:
+        return judged[-1]
+
+    if not closers:
+        return remaining[-1]
+
+    return remaining[-1]._replace(problem=f"{remaining[-1].problem} ({' · '.join(closers)} 는 닫았다 — 닫으려면 이 기록에 다음 회차 줄을 적는다)")
+
+
 def judge_extra(row, listing):
     """원문에 없는 것 (`+N`). 뺐거나 목록에 「더함」 으로 올려야 닫힌다"""
-    key = row["#"]
-
     if row["판정"] == QUESTION:
-        return Entry(key, QUESTION, WAITING, "남길지 뺄지 묻는 중이다 — 답대로 빼거나 목록에 올린다", row, None)
+        return unsettled(row, QUESTION, "답 대기", "남길지 뺄지 묻는 중이다 — 답대로 빼거나 목록에 올린다", WAITING)
 
     if row["판정"] != ADDED:
-        return Entry(key, row["판정"], OPEN, "`+N` 줄의 판정은 「추가」 다", row, None)
+        return unsettled(row, row["판정"], "판정 틀림", "`+N` 줄의 판정은 「추가」 다")
 
-    if REMOVED.match(row["근거"]):
-        return Entry(key, f"{ADDED} (뺌)", CLOSED, None, row, None)
+    removed = REMOVED.match(row["근거"])
+
+    if removed and lacks_evidence(removed.group(1)):
+        return unsettled(row, ADDED, "뺀 근거 모자람", "뺐다는 근거가 가리키는 것이 없다 — `뺌 — <무엇을 찾아봤고 남은 것이 없는지>` 로 적는다")
+
+    if removed:
+        return settled(row, f"{ADDED} (뺌)")
 
     promoted = PROMOTED.match(row["근거"])
     kept = next((item for item in listing.items if promoted and item["#"] == promoted.group(1)), None)
 
     if kept and kept["상태"] == VALID and origin_of(kept)[0] == FROM_ME:
-        return Entry(key, f"{ADDED} (올림 #{kept['#']})", CLOSED, None, row, kept)
+        return settled(row, f"{ADDED} (올림 #{kept['#']})", kept)
 
     if promoted:
-        return Entry(key, ADDED, OPEN, f"올렸다는 #{promoted.group(1)} 이 목록에 유효한 「더함」 항목으로 없다 — 목록에 `더함 — <이유>` 로 올린다", row, None)
+        return unsettled(row, ADDED, "올린 항목 없음", f"올렸다는 #{promoted.group(1)} 이 목록에 유효한 「더함」 항목으로 없다 — 목록에 `더함 — <이유>` 로 올린다")
 
-    return Entry(key, ADDED, OPEN, "원문에 없는 것이다 — 빼고 근거를 `뺌 — <확인한 것>` 으로 적거나, 남기면 목록에 「더함」 항목으로 올리고 `올림 — #N` 으로 적는다", row, None)
+    return unsettled(row, ADDED, "원문에 없음", "원문에 없는 것이다 — 빼고 근거를 `뺌 — <확인한 것>` 으로 적거나, 남기면 목록에 「더함」 항목으로 올리고 `올림 — #N` 으로 적는다")
 
 
 def is_skipped(item, target):
@@ -770,101 +924,249 @@ def is_skipped(item, target):
     return item["상태"] == WITHDRAWN and target == ANALYSIS
 
 
-def extra_order(key):
-    return int(key[1:])
+def evaluate(listing, rows, target, selected, names, upto=None):
+    """줄마다의 판정. `+N` 은 대조 기록마다 따로 판정하고, 기록이 여럿이면 번호에 기록 이름을 붙인다"""
+    latest = latest_rows(rows, upto)
+    orders = range(len(names))
+    entries = []
+
+    for item in selected:
+        if not is_skipped(item, target):
+            entries.append(judge_across_records(item, [latest[(order, item["#"])] for order in orders if (order, item["#"]) in latest], target))
+
+    for order, number in sorted((key for key in latest if EXTRA_NUMBER.match(key[1])), key=lambda key: (key[0], int(key[1][1:]))):
+        judged = judge_extra(latest[(order, number)], listing)
+        entries.append(judged if len(names) == 1 else judged._replace(key=f"{number} ({names[order]})"))
+
+    return entries
 
 
-def evaluate(listing, rows, target, selected):
-    latest = latest_rows(rows)
-    numbers = {item["#"] for item in listing.items}
-    entries = [judge_item(item, latest.get(item["#"]), target) for item in selected if not is_skipped(item, target)]
-    extras = sorted((key for key in latest if EXTRA_NUMBER.match(key)), key=extra_order)
+def round_hint(rounds, names):
+    """표시 줄에 적을 회차 → (적을 값, 덧붙일 말). 기록마다 회차가 다르면 기록별 회차를 알린다"""
+    values = set(rounds.values())
 
-    return entries + [judge_extra(latest[key], listing) for key in extras], [row for row in rows if to_number(row["#"]) and row["#"] not in numbers]
+    if len(values) == 1:
+        return str(values.pop() or 1), ""
+
+    return "N", f" (N 은 기록마다 그 기록의 가장 큰 회차다 — {' · '.join(f'{name} {rounds[order] or 1}' for order, name in enumerate(names))})"
 
 
-def check_marks(listing, marks, selected, entries, report):
-    """대상이 결과물일 때 남아야 하는 흔적 — 원문을 다시 연 줄과 거꾸로 본 줄"""
+def current_rounds(usable, marks, names):
+    """대조 기록마다 지금 회차 — 그 기록의 가장 큰 회차다 (대조 줄이 없는 기록은 표시 줄의 가장 큰 회차)"""
+    by_rows, by_marks = defaultdict(int), defaultdict(int)
+
+    for row in usable:
+        by_rows[row["순서"][0]] = max(by_rows[row["순서"][0]], to_number(row["회차"]))
+
     for mark in marks:
-        if mark["종류"] == BROKEN_MARK:
-            report.fail(place(mark), f"`# {mark['이름']}:` 줄의 꼴이 틀리다 — `# 원문 확인: <이름> <해시 12자> <때>` · `# 거꾸로 본 범위: <범위> — 추가 N건` · `# 보고: 회차 N`")
+        by_marks[mark["순서"][0]] = max(by_marks[mark["순서"][0]], mark.get("회차") or 0)
 
+    return {order: by_rows[order] or by_marks[order] for order in range(len(names))}
+
+
+def check_source_marks(listing, counted, selected, rounds, names, report):
+    """원문마다 지금 회차에 다시 연 흔적. 한 기록이라도 목록과 같은 해시로 확인했으면 된다 (닫힌 기록의 옛 해시가 막지 않는다)"""
     used = {name for item in selected for name, _, _ in item["위치"]}
-    checks = [mark for mark in marks if mark["종류"] == SOURCE_CHECK_MARK]
+    at, note = round_hint(rounds, names)
 
     for source in listing.sources:
-        if source["이름"] not in used:
+        mine = sorted((mark for mark in counted if mark["종류"] == SOURCE_CHECK_MARK and mark["값"][0] == source["이름"]), key=lambda mark: mark["순서"])
+        last_per_record = {mark["순서"][0]: mark for mark in mine}
+
+        if source["이름"] not in used or any(mark["값"][1] == source["해시"] for mark in last_per_record.values()):
             continue
 
-        mine = sorted((mark for mark in checks if mark["값"][0] == source["이름"]), key=lambda mark: mark["순서"])
-        last_per_file = {mark["순서"][0]: mark for mark in mine}
-
         if not mine:
-            report.fail("대조 기록", f"`# 원문 확인: {source['이름']} <해시> <때>` 줄이 없다 — 원문을 다시 열어 사본과 견주고 (`diff`) 그 줄을 대조 기록에 적는다")
+            report.fail(
+                "대조 기록",
+                f"`# 원문 확인 (회차 {at}): {source['이름']} <해시> <때>` 줄이 없다{note} — 회차마다 대조 전에 원문을 다시 열어 사본과 견주고 (`diff`) 그 줄을 적는다. 앞 회차의 줄은 세지 않는다",
+            )
 
-        for mark in last_per_file.values():
-            if mark["값"][1] != source["해시"]:
-                report.fail(
-                    place(mark, f"원문 {source['이름']}"),
-                    f"다시 연 원문의 해시 {mark['값'][1]} 가 목록의 {source['해시'] or '(빈칸)'} 와 다르다 — 원문이 바뀌었다. 변경 반영 (목록의 내용 · 판 · 「이력」 · 해시) 부터 하고 다시 확인한다",
-                )
+        for mark in last_per_record.values():
+            report.fail(
+                place(mark, f"원문 {source['이름']}"),
+                f"다시 연 원문의 해시 {mark['값'][1]} 가 목록의 {source['해시'] or '(빈칸)'} 와 다르다 — 원문이 바뀌었다. 변경 반영 (목록의 내용 · 판 · 「이력」 · 해시) 부터 하고 다시 확인한다",
+            )
 
-    looks = [mark for mark in marks if mark["종류"] == REVERSE_MARK]
-    extras = sum(1 for entry in entries if EXTRA_NUMBER.match(entry.key))
 
-    if not looks:
-        report.fail("대조 기록", "`# 거꾸로 본 범위: <범위> — 추가 N건` 줄이 없다 — 결과물에서 거꾸로 원문을 찾아 원문에 없는 것을 `+N` 줄로 적고, 본 범위와 건수를 대조 기록에 적는다")
+def check_marks(listing, marks, selected, usable, names, report):
+    """대상이 결과물일 때 회차마다 남아야 하는 흔적 — 원문을 다시 연 줄과 거꾸로 본 줄"""
+    for mark in marks:
+        if mark["종류"] == BROKEN_MARK:
+            report.fail(place(mark), f"`# {mark['이름']}` 줄의 꼴이 틀리다 — {MARK_FORMS}")
 
-    for mark in looks:
-        if int(mark["값"][1]) > extras:
-            report.fail(place(mark), f"추가 {mark['값'][1]}건이라 적었는데 `+N` 줄은 {extras}개다 — 찾은 추가마다 `+N` 줄을 적는다")
+    rounds = current_rounds(usable, marks, names)
+    counted = [mark for mark in marks if mark["종류"] in (SOURCE_CHECK_MARK, REVERSE_MARK) and mark["회차"] == rounds[mark["순서"][0]]]
+    check_source_marks(listing, counted, selected, rounds, names, report)
+
+    for order, name in enumerate(names):
+        mine = [row for row in usable if row["순서"][0] == order]
+        looks = [mark for mark in marks if mark["종류"] == REVERSE_MARK and mark["순서"][0] == order]
+
+        if mine and not any(mark["회차"] == rounds[order] for mark in looks):
+            report.fail(
+                name,
+                f"`# 거꾸로 본 범위 (회차 {rounds[order]}): <범위> — 추가 M건` 줄이 없다 — 회차마다 결과물 (2회차부터는 고친 곳) 에서 거꾸로 원문을 찾아 원문에 없는 것을 `+N` 줄로 적고, 본 범위와 건수를 적는다. 앞 회차의 줄은 세지 않는다",
+            )
+
+        check_extra_counts(looks, mine, report)
+
+    check_list_marks(marks, selected, usable, rounds, names, report)
+
+
+def check_extra_counts(looks, rows, report):
+    """「거꾸로 본 범위」 에 적은 추가 건수는 그 회차에 처음 나온 `+N` 줄의 수와 같아야 한다 (많아도 적어도 안 된다)"""
+    first_seen = {}
+
+    for row in rows:
+        if EXTRA_NUMBER.match(row["#"]):
+            first_seen[row["#"]] = min(first_seen.get(row["#"], to_number(row["회차"])), to_number(row["회차"]))
+
+    for at in sorted({mark["회차"] for mark in looks}):
+        mine = [mark for mark in looks if mark["회차"] == at]
+        written = sum(int(mark["값"][1]) for mark in mine)
+        found = sum(1 for seen in first_seen.values() if seen == at)
+
+        if written != found:
+            report.fail(
+                place(mine[-1]),
+                f"회차 {at} 에 추가 {written}건이라 적었는데 이 기록에서 그 회차에 처음 나온 `+N` 줄은 {found}개다 — 찾은 추가마다 `+N` 줄을 적고 건수를 줄 수와 같게 고친다",
+            )
+
+
+def is_printed(item):
+    """지문 줄에 담는 항목인가 — 번호와 판이 바르고, 답을 기다리는 질문이 아닌 것"""
+    if not to_number(item["#"]) or not to_number(item["판"]):
+        return False
+
+    return item["상태"] != ASKING
+
+
+def edited_items(prints, judged, report):
+    """지문을 남긴 뒤 판을 올리지 않고 내용 · 상태 · 출처가 바뀐 항목의 번호들"""
+    now = {(to_number(item["#"]), to_number(item["판"])): print_of(item) for item in judged}
+    edited = set()
+
+    for mark in sorted(prints, key=lambda mark: mark["순서"]):
+        for number, version, digest in LIST_PRINT.findall(mark["값"][0]):
+            key = (int(number), int(version))
+            is_changed = key in now and now[key] != digest
+
+            if not is_changed or key[0] in edited:
+                continue
+
+            edited.add(key[0])
+            report.fail(
+                place(mark, f"#{key[0]}"),
+                f"내용이 바뀌었는데 판이 그대로다 (판 {key[1]} 의 지문이 대조할 때는 {digest}, 지금은 {now[key]}) — 목록 #{key[0]} 의 판을 올리고 「이력」 에 한 줄 적은 뒤 다시 대조한다. 바꾼 것이 아니면 내용 · 상태 · 출처를 되돌린다",
+            )
+
+    return edited
+
+
+def check_list_marks(marks, selected, usable, rounds, names, report):
+    """대조한 때의 목록 지문 — 기록마다 지금 회차의 줄이 대조한 항목을 모두 담아야 하고, 같은 판인데 지문이 다르면 판을 올리지 않고 고친 것이다"""
+    prints = [mark for mark in marks if mark["종류"] == LIST_MARK]
+    judged = [item for item in selected if is_printed(item)]
+    edited = edited_items(prints, judged, report)
+
+    for order, name in enumerate(names):
+        seen = {row["#"] for row in usable if row["순서"][0] == order}
+        mine = [item for item in judged if item["#"] in seen]
+        current = [mark for mark in prints if mark["순서"][0] == order and mark["회차"] == rounds[order]]
+        written = {(int(number), int(version)) for mark in current for number, version, _ in LIST_PRINT.findall(mark["값"][0])}
+        lacking = [item for item in mine if (to_number(item["#"]), to_number(item["판"])) not in written]
+        line = f"# 목록 지문 (회차 {rounds[order]}): {' '.join(map(list_print_of, mine))}"
+
+        if not lacking:
+            continue
+
+        if not current:
+            report.fail(name, f"`# 목록 지문 (회차 {rounds[order]}): …` 줄이 없다 — 대조한 때의 목록을 남겨, 판을 올리지 않고 고친 항목을 다음 검사가 잡게 하는 줄이다. 다음 줄을 그대로 적는다: {line}")
+            continue
+
+        names_lacking = " · ".join(f"#{item['#']} (판 {item['판']})" for item in lacking)
+        is_blocked = any(to_number(item["#"]) in edited for item in mine)
+        advice = "판을 올리지 않고 바뀐 항목을 먼저 고친 뒤 다시 돌리면 바꿀 줄이 나온다" if is_blocked else f"그 줄을 다음으로 바꾼다: {line}"
+        report.fail(place(current[-1]), f"목록 지문 줄에 {names_lacking} 가 없다 — {advice}")
+
+
+def check_whole_list(listing):
+    """기준 목록 전체의 검사. 사본이 있으면 덮임과 해시도 본다 → (보고서, 사본이 없는 원문 이름들)"""
+    report = Report()
+    check_list(listing, report)
+    # 질문인 항목은 대조 쪽에서 볼 항목만 센다
+    report.waiting.clear()
+    copies = read_copies(listing, is_required=False)
+    check_hashes(listing, copies, report)
+    check_units(listing, copies, report)
+
+    return report, [source["이름"] for source in listing.sources if source["이름"] not in copies]
 
 
 def collect(listing, records, target, items_option):
-    """대조 기록을 읽어 판정한다 → (본 항목들, 줄마다의 판정, 보고서, 그 대상의 줄들, 표시 줄들)"""
+    """기준 목록과 대조 기록을 검사하고 줄마다 판정한다"""
+    listed, absent = check_whole_list(listing)
     report = Report()
-    check_list(listing, report)
-    report.waiting.clear()
     numbers = parse_items_option(items_option, listing)
     selected = select_items(listing, numbers)
+    names = [short_name(path) for path in records]
     rows, marks = read_records(records)
     usable = check_record_shape(rows, target, report)
-    entries, strangers = evaluate(listing, usable, target, selected)
+    entries = evaluate(listing, usable, target, selected, names)
+    known = {item["#"] for item in listing.items}
 
-    for row in strangers:
-        report.fail(place(row, f"#{row['#']}"), "목록에 없는 번호다 — 목록의 번호를 쓰고, 원문에 없는 것은 `+1` 처럼 쓴다")
+    for row in usable:
+        if to_number(row["#"]) and row["#"] not in known:
+            report.fail(place(row, f"#{row['#']}"), "목록에 없는 번호다 — 목록의 번호를 쓰고, 원문에 없는 것은 `+1` 처럼 쓴다")
 
     for entry in entries:
         if entry.bucket == CLOSED:
             continue
 
-        where = place(entry.row, f"#{entry.key}" if entry.item else entry.key) if entry.row else place(entry.item, f"#{entry.key}")
+        label = entry.row["#"] if entry.row and is_extra(entry) else f"#{entry.key}"
+        where = place(entry.row or entry.item, label)
         (report.wait if entry.bucket == WAITING else report.fail)(where, entry.problem)
 
     if target == RESULT:
-        check_marks(listing, marks, selected, entries, report)
+        check_marks(listing, marks, selected, usable, names, report)
 
-    return selected, entries, report, usable, marks
+    return Checked(selected, entries, report, listed, usable, marks, absent, numbers is not None)
 
 
 def describe_states(states):
     return " · ".join(f"{state} {states[state]}" for state in STATES if states[state])
 
 
-def count_line(selected, entries, report, target, usable):
-    """건수 한 줄 — 답의 맨 앞에 붙인다"""
+def rounds_of(checked):
+    return max((to_number(row["회차"]) for row in checked.usable), default=0)
+
+
+def has_failures(checked):
+    return bool(checked.report.failures or checked.listed.failures)
+
+
+def count_line(checked, target):
+    """건수 한 줄 — 답의 맨 앞에 붙인다. 일치와 빠짐은 0 이어도 늘 나온다"""
+    entries = checked.entries
     closed = [entry for entry in entries if entry.bucket == CLOSED]
     verdicts = Counter(entry.row["판정"] for entry in closed)
+    opened = Counter(entry.label for entry in entries if entry.bucket == OPEN)
     by_others = sum(1 for entry in closed if entry.row["판정"] == CHANGED and decider_of(entry.item) != USER)
     removed = sum(1 for entry in closed if entry.label.endswith("(뺌)"))
-    mine = sum(1 for item in selected if item["상태"] == VALID and origin_of(item)[0] == FROM_ME)
-    differences = sum(1 for entry in entries if entry.bucket == OPEN)
-    others = len(report.failures) - differences
-    rounds = max((to_number(row["회차"]) for row in usable), default=0)
+    mine = sum(1 for item in checked.selected if item["상태"] == VALID and origin_of(item)[0] == FROM_ME)
+    differences = sum(opened.values())
+    unseen = sum(1 for entry in entries if entry.bucket == BLOCKED)
+    others = len(checked.report.failures) + len(checked.listed.failures) - differences - unseen
     parts = [f"{SAME} {verdicts[SAME]}"]
 
     if verdicts[CHANGED]:
         parts.append(f"{CHANGED} {verdicts[CHANGED]}" + (f" (사용자가 아닌 결정 {by_others})" if by_others else ""))
+
+    parts.append(f"{MISSING} {opened[MISSING]}")
+
+    if opened[DIFFERENT]:
+        parts.append(f"{DIFFERENT} {opened[DIFFERENT]}")
 
     if verdicts[ADDED]:
         parts.append(f"{ADDED} {verdicts[ADDED]} (뺌 {removed} · 올림 {verdicts[ADDED] - removed})")
@@ -872,35 +1174,49 @@ def count_line(selected, entries, report, target, usable):
     if verdicts[WITHDRAWAL_CHECKED]:
         parts.append(f"{WITHDRAWAL_CHECKED} {verdicts[WITHDRAWAL_CHECKED]}")
 
+    if unseen:
+        parts.append(f"{UNSEEN} {unseen}")
+
     parts.append(f"남은 차이 {differences}")
 
     if others:
         parts.append(f"그 밖에 고칠 것 {others}")
 
-    if report.waiting:
-        parts.append(f"답 대기 {len(report.waiting)}")
+    if checked.report.waiting:
+        parts.append(f"답 대기 {len(checked.report.waiting)}")
 
-    states = Counter(item["상태"] for item in selected)
-    scope = f"요구 {len(selected)}개 ({describe_states(states)}" + (f" · 그중 더한 항목 {mine}" if mine else "") + ")"
+    states = Counter(item["상태"] for item in checked.selected)
+    scope = f"요구 {len(checked.selected)}개 ({describe_states(states)}" + (f" · 그중 더한 항목 {mine}" if mine else "") + ")"
+    is_only_unseen = bool(unseen) and differences + others == 0
+    verdict = decide(has_failures(checked), bool(checked.report.waiting), rounds_of(checked), is_only_unseen)
 
-    return f"{target} 대조 {rounds}회차 — {scope}: {' · '.join(parts)} → {decide(report, rounds)}"
+    return f"{target} 대조 {rounds_of(checked)}회차 — {scope}: {' · '.join(parts)} → {verdict}"
 
 
-def decide(report, rounds=0):
-    if report.failures and rounds >= ROUNDS_BEFORE_GIVING_UP:
+def decide(is_failing, is_waiting, rounds=0, is_only_unseen=False):
+    if is_failing and is_only_unseen:
+        return "불통과 (확인 못 한 것만 남았다 — 「완료」 로 보고하지 않고 무엇이 있어야 확인되는지 적는다)"
+
+    if is_failing and rounds >= ROUNDS_BEFORE_GIVING_UP:
         return f"불통과 ({ROUNDS_BEFORE_GIVING_UP}회차 대조 뒤에도 남았다 — 「완료」 가 아니라 「남은 차이」 로 보고한다)"
 
-    if report.failures:
+    if is_failing:
         return "불통과"
 
-    return "답 대기" if report.waiting else "통과"
+    return "답 대기" if is_waiting else "통과"
 
 
-def print_problems(report):
+def print_problems(report, listed=None, is_partial=False):
     if report.failures:
         print(f"고칠 것 {len(report.failures)}건")
 
     for where, message in report.failures:
+        print(f"- {where}: {message}")
+
+    if listed and listed.failures:
+        print(f"기준 목록에서 고칠 것 {len(listed.failures)}건" + (" (목록 전체를 본 것이다 — 맡은 항목 밖이면 목록을 맡은 세션에 알린다)" if is_partial else ""))
+
+    for where, message in listed.failures if listed else []:
         print(f"- {where}: {message}")
 
     if report.waiting:
@@ -910,20 +1226,25 @@ def print_problems(report):
         print(f"- {where}: {message}")
 
 
-def print_verdict(summary, report):
-    print(f"{summary} → {decide(report)}")
-    print_problems(report)
+def absent_note(absent):
+    return f"사본 없음 ({' · '.join(absent)}) — 덮임 · 해시 검사를 건너뛰었다. 원문을 다시 받아 「원문」 표의 사본 자리에 저장하면 함께 본다"
 
-    return 1 if report.failures or report.waiting else 0
+
+def exit_code(checked):
+    return 1 if has_failures(checked) or checked.report.waiting else 0
 
 
 def run_verify(options):
     listing = read_list(options.requirements)
-    selected, entries, report, usable, _ = collect(listing, options.records, options.target, options.items)
-    print(count_line(selected, entries, report, options.target, usable))
-    print_problems(report)
+    checked = collect(listing, options.records, options.target, options.items)
+    print(count_line(checked, options.target))
 
-    return 1 if report.failures or report.waiting else 0
+    if checked.absent:
+        print(absent_note(checked.absent))
+
+    print_problems(checked.report, checked.listed, checked.is_partial)
+
+    return exit_code(checked)
 
 
 # ---------- table ----------
@@ -948,11 +1269,9 @@ def source_cell(entry, copies, without_quote):
 
 
 def reason_cell(entry, listing):
-    if entry.problem:
-        return entry.problem
-
-    if entry.item is None:
-        return ""
+    """이유 칸 — 사용자에게 보일 짧은 말만 낸다. 어떻게 고칠지는 표 아래 「고칠 것」 에 있다"""
+    if entry.short or entry.item is None:
+        return entry.short
 
     if entry.row["판정"] == WITHDRAWAL_CHECKED:
         changes = [row for row in listing.history if row["#"] == entry.item["#"]]
@@ -960,13 +1279,14 @@ def reason_cell(entry, listing):
 
         return f"철회 — {last['이유와 출처']}" if last else ""
 
-    return entry.item["출처"] if origin_of(entry.item)[0] != FROM_SOURCE else ""
+    kind, detail = origin_of(entry.item)
+
+    # 원문대로인 항목은 비우고, 결정 · 더함과 근거로 푼 원문 (`원문 — <근거>`) 은 출처를 보인다
+    return entry.item["출처"] if kind != FROM_SOURCE or detail else ""
 
 
-def is_plain_same(entry):
-    is_from_source = entry.item is not None and origin_of(entry.item)[0] == FROM_SOURCE
-
-    return entry.bucket == CLOSED and entry.label == SAME and is_from_source
+def is_same(entry):
+    return entry.bucket == CLOSED and entry.label == SAME
 
 
 def label_cell(entry):
@@ -975,26 +1295,49 @@ def label_cell(entry):
     return f"{entry.label} (더함)" if is_mine else entry.label
 
 
-def print_table(listing, entries, target, options):
-    copies = read_copies(listing, is_required=False)
-    plain = [entry for entry in entries if is_plain_same(entry)]
-    shown = [entry for entry in entries if len(plain) <= COLLAPSE_SAME_OVER or not is_plain_same(entry)]
+def table_lines(listing, entries, target, copies, without_quote):
+    lines = [f"| # | 구분 | 원문 | {target if target != ANALYSIS else '분석 (목록의 내용)'} | 근거 | 이유 |", "|---|---|---|---|---|---|"]
 
-    if not options.no_quote and len(copies) < len(listing.sources):
-        print("알림: 사본이 없는 원문은 원문 칸에 위치만 적었다", file=sys.stderr)
+    for entry in entries:
+        made = entry.item["내용"] if target == ANALYSIS and entry.item else (entry.row["결과물"] if entry.row else "")
+        cells = [entry.key, label_cell(entry), source_cell(entry, copies, without_quote), made, entry.row["근거"] if entry.row else "", reason_cell(entry, listing)]
+        lines.append(f"| {' | '.join(escape(cell) for cell in cells)} |")
+
+    return lines
+
+
+def write_full_table(path, head, listing, entries, target, copies, without_quote):
+    """줄이지 않은 표를 파일로 남긴다. 원문 글이 들어가므로 추적되지 않는 자리여야 한다"""
+    if not without_quote and ".prompts" not in os.path.abspath(path).split(os.sep):
+        print("알림: --full 파일에 원문 글이 들어간다 — 추적되지 않는 `.prompts/requirements/` 아래에 두거나 --no-quote 를 준다", file=sys.stderr)
+
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+
+        with open(path, "w", encoding="utf-8") as target_file:
+            target_file.write("\n".join(head + [""] + table_lines(listing, entries, target, copies, without_quote)) + "\n")
+    except OSError as error:
+        raise InputError(f"--full {path}: 쓰지 못했다 ({error})")
+
+
+def print_table(listing, entries, head, target, options):
+    copies = read_copies(listing, is_required=False)
+    same = sum(1 for entry in entries if is_same(entry))
+    is_long = same > COLLAPSE_SAME_OVER
+    shown = [entry for entry in entries if not is_long or not is_same(entry)]
+
+    if options.full:
+        write_full_table(options.full, head, listing, entries, target, copies, options.no_quote)
 
     if shown:
         print()
-        print(f"| # | 구분 | 원문 | {target if target != ANALYSIS else '분석 (목록의 내용)'} | 근거 | 이유 |")
-        print("|---|---|---|---|---|---|")
+        print("\n".join(table_lines(listing, shown, target, copies, options.no_quote)))
 
-    for entry in shown:
-        made = entry.item["내용"] if target == ANALYSIS and entry.item else (entry.row["결과물"] if entry.row else "")
-        cells = [entry.key, label_cell(entry), source_cell(entry, copies, options.no_quote), made, entry.row["근거"] if entry.row else "", reason_cell(entry, listing)]
-        print(f"| {' | '.join(escape(cell) for cell in cells)} |")
+    if is_long:
+        print(f"\n{SAME} {same}건은 표에서 줄였다 (지금 판으로 확인한 항목이다)." + ("" if options.full else " 전체 표는 `--full <파일>` 로 남기고 경로를 적는다."))
 
-    if len(shown) < len(entries):
-        print(f"\n{SAME} {len(plain)}건은 표에서 줄였다 (원문에서 온 항목이고 지금 판으로 확인함).")
+    if options.full:
+        print(f"\n전체 표: {options.full}")
 
 
 def describe_before(row, listing):
@@ -1004,65 +1347,141 @@ def describe_before(row, listing):
     return judge_extra(row, listing).label if EXTRA_NUMBER.match(row["#"]) else row["판정"]
 
 
-def history_note(entry, old_row, listing):
-    """판이 오른 항목이면 왜 올랐는지 「이력」 에서 뽑는다"""
-    if entry.item is None or EXTRA_NUMBER.match(entry.key):
-        return ""
+def history_since(entry, old_row, listing):
+    """지난 표 뒤에 그 항목의 판을 올린 「이력」 줄들"""
+    if entry.item is None or is_extra(entry):
+        return []
 
     seen = to_number(old_row["확인한 판"]) if old_row else 0
-    newer = [row for row in listing.history if row["#"] == entry.key and (to_number(row["판"]) or 0) > max(seen, 1)]
 
-    return "".join(f" — 판 {row['판']}: {row['이전 → 이후']} ({row['이유와 출처']})" for row in newer)
+    return [row for row in listing.history if row["#"] == entry.key and (to_number(row["판"]) or 0) > max(seen, 1)]
 
 
-def print_changes(listing, entries, usable, marks, since):
-    reported = sorted({int(mark["값"][0]) for mark in marks if mark["종류"] == REPORT_MARK})
+def kind_of_change(entry, old_row, raised):
+    if old_row is None and not raised:
+        return "추가"
 
-    if since not in reported:
-        raise InputError(f"--since {since}: 회차 {since} 을 보고한 줄 (`# 보고: 회차 {since}`) 이 대조 기록에 없다 (있는 보고: {', '.join(map(str, reported)) or '없음'})")
+    if is_extra(entry):
+        return "판정 바뀜"
 
-    before = latest_rows(usable, upto=since)
+    if entry.item["상태"] == WITHDRAWN:
+        return "철회"
+
+    if not raised:
+        return "판정 바뀜"
+
+    return "다시 확인" if all(row["이전 → 이후"].startswith("다시 확인") for row in raised) else "변경"
+
+
+def reported_rounds(marks, since, names):
+    """회차 since 의 보고 때 기록마다 어느 회차까지 나갔는지 → {기록 순서: 회차}, 기록별 회차를 적은 줄인지.
+    회차는 기록마다 따로 세므로 `# 보고: 회차 3 — verification.md 2 · verification-api.md 3` 처럼 적은 줄에서 읽는다"""
+    found = [dict(RECORD_ROUND.findall(mark["값"][1])) for mark in marks if mark["종류"] == REPORT_MARK and int(mark["값"][0]) == since]
+    detailed = [rounds for rounds in found if rounds]
+
+    if not detailed:
+        return {order: since for order in range(len(names))}, False
+
+    return {order: max(int(rounds.get(name, 0)) for rounds in detailed) for order, name in enumerate(names)}, True
+
+
+def report_line(usable, names):
+    """이 표를 붙인 뒤 대조 기록에 적을 보고 줄. 기록이 여럿이면 기록마다의 회차도 적는다"""
+    overall = max((to_number(row["회차"]) for row in usable), default=0)
+
+    if len(names) == 1:
+        return f"# 보고: 회차 {overall}"
+
+    rounds = [max((to_number(row["회차"]) for row in usable if row["순서"][0] == order), default=0) for order in range(len(names))]
+
+    return f"# 보고: 회차 {overall} — {' · '.join(f'{name} {at}' for name, at in zip(names, rounds))}"
+
+
+def changes_lines(listing, checked, target, names, since, limits):
+    """지난 표 (회차 since 의 보고) 와 달라진 점 — 머리에 종류별 건수를 낸다. limits 는 그때 기록마다 나간 회차다"""
+    before = {entry.key: entry.row for entry in evaluate(listing, checked.usable, target, checked.selected, names, upto=limits)}
     changes = []
+    kinds = Counter()
 
-    for entry in entries:
+    for entry in checked.entries:
         old_row = before.get(entry.key)
         is_same_row = old_row is not None and entry.row is old_row and entry.label not in (STALE, UNCHECKED)
 
         if is_same_row or (old_row is None and entry.row is None and entry.label != UNCHECKED):
             continue
 
-        changes.append(f"- {'' if EXTRA_NUMBER.match(entry.key) else '#'}{entry.key}: {describe_before(old_row, listing)} → {label_cell(entry)}{history_note(entry, old_row, listing)}")
+        raised = history_since(entry, old_row, listing)
+        note = "".join(f" — 판 {row['판']}: {row['이전 → 이후']} ({row['이유와 출처']})" for row in raised)
+        kinds[kind_of_change(entry, old_row, raised)] += 1
+        changes.append(f"- {'' if is_extra(entry) else '#'}{entry.key}: {describe_before(old_row, listing)} → {label_cell(entry)}{note}")
 
-    print(f"지난 표 (회차 {since}) 와 달라진 점 {len(changes)}건" if changes else f"지난 표 (회차 {since}) 와 달라진 점: 없음")
+    if not changes:
+        return [f"지난 표 (회차 {since}) 와 달라진 점: 없음", ""]
 
-    for change in changes:
-        print(change)
+    counts = " · ".join(f"{kind} {kinds[kind]}" for kind in ("변경", "추가", "철회", "다시 확인", "판정 바뀜") if kinds[kind])
 
-    print()
+    return [f"지난 표 (회차 {since}) 와 달라진 점 {len(changes)}건 ({counts})", *changes, ""]
+
+
+def was_reported(entry, limits):
+    """지난 보고 때 이미 닫혀 있던 `+N` 인가"""
+    if not is_extra(entry):
+        return False
+
+    return entry.bucket == CLOSED and to_number(entry.row["회차"]) <= limits[entry.row["순서"][0]]
+
+
+def without_reported_extras(entries, limits):
+    """지난 보고에 이미 닫힌 채로 나간 `+N` 은 다시 내지 않는다 (뺐거나 목록의 번호 항목이 됐다)"""
+    return [entry for entry in entries if not was_reported(entry, limits)]
+
+
+def since_head(listing, checked, target, names, since):
+    """--since 의 머리 줄들과 그때 기록마다 나간 회차"""
+    reported = sorted({int(mark["값"][0]) for mark in checked.marks if mark["종류"] == REPORT_MARK})
+
+    if since not in reported:
+        raise InputError(f"--since {since}: 회차 {since} 을 보고한 줄 (`# 보고: 회차 {since}`) 이 대조 기록에 없다 (있는 보고: {', '.join(map(str, reported)) or '없음'})")
+
+    limits, is_detailed = reported_rounds(checked.marks, since, names)
+
+    if len(names) > 1 and not is_detailed:
+        print(
+            f"알림: `# 보고: 회차 {since}` 줄에 기록별 회차가 없다 — 모든 기록을 회차 {since} 까지 보고한 것으로 본다. 회차는 기록마다 따로 세므로 `{report_line(checked.usable, names)}` 처럼 적는다",
+            file=sys.stderr,
+        )
+
+    return changes_lines(listing, checked, target, names, since, limits), limits
 
 
 def run_table(options):
     listing = read_list(options.requirements)
-    selected, entries, report, usable, marks = collect(listing, options.records, options.target, options.items)
-    rounds = max((to_number(row["회차"]) for row in usable), default=0)
-    reported = sorted({int(mark["값"][0]) for mark in marks if mark["종류"] == REPORT_MARK})
+    checked = collect(listing, options.records, options.target, options.items)
+    names = [short_name(path) for path in options.records]
+    reported = sorted({int(mark["값"][0]) for mark in checked.marks if mark["종류"] == REPORT_MARK})
+    head = []
 
     if options.since is not None:
-        print_changes(listing, entries, usable, marks, options.since)
+        head, limits = since_head(listing, checked, options.target, names, options.since)
+        checked = checked._replace(entries=without_reported_extras(checked.entries, limits))
     elif reported:
         print(f"알림: 지난 보고 (회차 {reported[-1]}) 가 있다 — 그 뒤 바뀐 것을 보고하면 `--since {reported[-1]}` 옵션을 준다", file=sys.stderr)
 
-    print(count_line(selected, entries, report, options.target, usable))
-    print_table(listing, entries, options.target, options)
+    if checked.absent and not options.no_quote:
+        print(f"알림: {absent_note(checked.absent)} (원문 칸에는 위치만 적었다)", file=sys.stderr)
 
-    if report.failures or report.waiting:
+    head.append(count_line(checked, options.target))
+    print("\n".join(head))
+    print_table(listing, checked.entries, head, options.target, options)
+
+    if has_failures(checked) or checked.report.waiting:
         print()
-        print_problems(report)
+        print_problems(checked.report, checked.listed, checked.is_partial)
 
-    if rounds:
-        print(f"알림: 이 표를 답에 붙였으면 대조 기록에 `# 보고: 회차 {rounds}` 줄을 적는다 (다음 표의 --since 가 이 줄을 찾는다)", file=sys.stderr)
+    if rounds_of(checked):
+        print(f"알림: 이 표를 답에 붙였으면 대조 기록에 `{report_line(checked.usable, names)}` 줄을 적는다 (다음 표의 --since 가 이 줄을 찾는다)", file=sys.stderr)
 
-    return 1 if report.failures or report.waiting else 0
+    return exit_code(checked)
 
 
 # ---------- diff ----------
@@ -1163,7 +1582,7 @@ def run_diff(options):
 
     if old_hash == new_hash:
         print(f"{name}: 바뀜 없음 (해시 {old_hash})")
-        print(f"대조 기록에 적을 줄: # 원문 확인: {name} {old_hash} {now}")
+        print(f"대조 기록에 적을 줄 (N 은 지금 회차): # 원문 확인 (회차 N): {name} {old_hash} {now}")
         return 0
 
     matcher = difflib.SequenceMatcher(None, [squeeze(line) for line in old_lines], [squeeze(line) for line in new_lines], autojunk=False)
@@ -1208,6 +1627,7 @@ def parse_arguments():
         if name == "table":
             command.add_argument("--since", type=int)
             command.add_argument("--no-quote", action="store_true")
+            command.add_argument("--full", default="")
 
     compare = commands.add_parser("diff")
     compare.add_argument("old")
