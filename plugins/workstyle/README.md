@@ -8,7 +8,7 @@
 | 규칙 `rules/answer-format.md` | 문의 답변의 꼴 — A 첫 줄에 답만 한 구절, 이유 · 조건은 아래 한 줄에 하나씩, 예시 포함. 모든 세션에 실린다 |
 | 규칙 `rules/coding-style.md` | 코딩 스타일 기본값. `paths:` 로 코드 파일을 읽거나 고칠 때만 실린다 |
 | 규칙 복사 `hooks/install-rules.sh` (SessionStart) | `rules/` 를 `<설정 폴더>/rules/workstyle/` 로 복사한다 (설정 폴더는 `CLAUDE_CONFIG_DIR`, 없으면 `~/.claude`) |
-| 결정 질문 기록 `hooks/record-decision.sh` (PreToolUse · PostToolUse 의 AskUserQuestion, UserPromptSubmit) | 질문 · 선택지 · 추천 · 답을 워크스페이스 repo 의 `.decide/log/` 에 남긴다. 막지 않는다 |
+| 결정 질문 검사 · 기록 `hooks/record-decision.sh` (PreToolUse · PostToolUse 의 AskUserQuestion, UserPromptSubmit) | ⑤ · ⑥ 질문에 찾아본 근거 세 줄이 없으면 한 번 돌려보낸다 (`hooks/check_question.py`). 질문 · 선택지 · 추천 · 답을 워크스페이스 repo 의 `.decide/log/` 에 남긴다. 아래 「결정 질문 검사」 · 「결정 질문 기록」 |
 | Fable 쉼 자동 켜기 `hooks/fable-pause-on-limit.sh` (StopFailure 의 `rate_limit` · `billing_error`) | Fable 세션의 턴이 한도 오류로 끝나면 Fable 쉼 스위치 파일 (`$CLAUDE_FABLE_PAUSE_FILE`, 기본 `${XDG_STATE_HOME:-~/.local/state}/claude/fable-paused-until`, 첫 줄 끝나는 epoch 초) 을 지금 + 5시간 (`CLAUDE_FABLE_PAUSE_AUTO_HOURS`) 으로 켠다. 이 파일을 읽는 실행 명령 (sessions `spawn.sh` · taskspace task-intake · 사용자 셸의 `claude` 함수) 이 그동안 fable 대신 opus 로 띄운다. 세션 모델은 대화 기록의 마지막 답에서 읽고 (훅 입력에 모델이 없다), 켠 일은 옆 `fable-pause.log` 에 남긴다. 막지 않는다 |
 | boost 알림 `hooks/announce-boost.sh` (SessionStart · UserPromptSubmit) | 사용자가 `boost on` 을 친 동안만 판단이 드는 일을 Fable 로 맡기게, 상태 파일 (`$CLAUDE_BOOST_FILE`, 기본 `${XDG_STATE_HOME:-~/.local/state}/claude/boost-until`, 첫 줄 끝나는 epoch 초) 을 읽어 세션이 마지막으로 들은 상태와 달라졌을 때 한 줄로 알린다. 막지 않는다. 아래 「boost 알림」 |
 | 안전 훅 실행기 확인 `hooks/require-safety-runtime.sh` (PreToolUse 의 모든 도구) | cc-safety-net 이 켜져 있는데 세션의 PATH 에 node 가 없으면 도구 호출을 막는다 (종료 코드 2, 이유는 Claude 에게). 그대로 두면 안전 훅이 `node: command not found` 로 끝나 검사 없이 통과한다. 아래 「안전 훅 실행기 확인」 |
@@ -22,7 +22,7 @@
 
 ## 필요한 것
 
-`jq` (없으면 설치본 판별을 건너뛰고 늘 복사하고, boost 알림은 나오지 않습니다), `diff`, 결정 질문 기록 · 리포트에 `python3` (표준 라이브러리만, 없으면 기록을 건너뜁니다). 시안이 있는 화면의 구현 · QA 에 `python3` 과 `node` (zstd 로 묶인 복사 데이터는 22.15 이상), 값을 잴 브라우저. 버전은 따로 올리지 않습니다 — `plugin.json` 에 `version` 이 없어 커밋이 버전입니다.
+`jq` (없으면 설치본 판별을 건너뛰고 늘 복사하고, boost 알림은 나오지 않습니다), `diff`, 결정 질문 검사 · 기록 · 리포트에 `python3` (표준 라이브러리만, 없으면 검사와 기록을 건너뜁니다). 시안이 있는 화면의 구현 · QA 에 `python3` 과 `node` (zstd 로 묶인 복사 데이터는 22.15 이상), 값을 잴 브라우저. 버전은 따로 올리지 않습니다 — `plugin.json` 에 `version` 이 없어 커밋이 버전입니다.
 
 ## 규칙이 실리는 방법
 
@@ -38,15 +38,24 @@ Claude Code 는 `~/.claude/rules/` 의 `.md` 를 모든 세션에 CLAUDE.md 와 
 
 공개 저장소이므로 회사 · 프로젝트 이름, 장비 경로는 넣지 않습니다. 그런 규칙은 해당 작업 폴더의 `CLAUDE.md` 에 둡니다.
 
+## 결정 질문 검사
+
+찾아보면 알 수 있는 것을 사용자에게 되묻지 않게, header 가 ⑤ (구조적 결정) · ⑥ (정책 · 범위 결정) 으로 시작하는 질문만 봅니다. 승인을 구하는 질문 (①②③④⑦) 과 번호 없는 질문은 검사하지 않습니다.
+
+- **조건**: question 글에 `찾은 곳:` · `추정한 의도:` · `못 정한 이유:` 세 줄이 있고 콜론 뒤가 비어 있지 않아야 합니다. 한 번에 여러 질문을 내면 하나만 모자라도 전부 돌려보냅니다
+- **돌려보낼 때**: 빠진 줄, 찾는 순서, 묻지 않고 정해도 되는 경우를 Claude 에게 알립니다
+- **한 번만**: 돌려보낸 뒤 같은 세션의 바로 다음 질문은 내용과 상관없이 통과합니다. 표시는 `~/.local/state/decide/returned/<session_id>` 에 두고, 30분이 지난 표시는 무시합니다
+- **실패하면 통과**: 입력이 깨졌거나 표시를 쓰지 못하거나 `python3` 이 없으면 돌려보내지 않습니다
+
 ## 결정 질문 기록
 
-결정 질문 (`AskUserQuestion`) 을 낼 때마다 한 줄씩 남겨, 「꼭 묻는 목록」 밖 질문이 줄었는지 · 추천이 얼마나 맞는지를 장비와 상관없이 잽니다. 질문을 막거나 대신 정하지는 않습니다.
+결정 질문 (`AskUserQuestion`) 을 낼 때마다 한 줄씩 남겨, 「꼭 묻는 목록」 밖 질문이 줄었는지 · 추천이 얼마나 맞는지를 장비와 상관없이 잽니다. 기록은 질문을 막거나 대신 정하지 않습니다.
 
 - **어디에**: cwd 에서 위로 올라가며 taskspace 워크스페이스 (`.bares/` 또는 `repos.txt`, 그리고 `tasks/`) 를 찾아 `<워크스페이스>/.decide/log/<날짜>-<session_id>.jsonl`. 코드 repo worktree 안에서 연 세션도 워크스페이스로 갑니다. 없으면 `~/.local/state/decide/log/` (`DECIDE_STATE_DIR` 로 바꿈). 세션마다 파일이 따로라 충돌이 없고, 올리는 것은 taskspace 의 `commit` 이 notes.md 와 함께 합니다 — 회사 일 기록은 회사 워크스페이스 repo 밖으로 나가지 않습니다
-- **무엇을**: 질문 · header · 「꼭 묻는 목록」 번호 (header 첫 글자 ①~⑦) · 선택지 · 추천 (`(Recommended)` · `(추천)` 표시) · 답 · 답 유형 · 질문 해시 · workstyle 커밋 해시. 사건은 `asked` (질문을 냄) → `answered` 또는 `declined`
+- **무엇을**: 질문 · header · 「꼭 묻는 목록」 번호 (header 첫 글자 ①~⑦) · 선택지 · 추천 (`(Recommended)` · `(추천)` 표시) · 답 · 답 유형 · 질문 해시 · workstyle 커밋 해시. 사건은 `asked` (질문을 냄) → `answered` 또는 `declined`. 검사가 돌려보낸 호출은 `denied` 한 줄 (header 와 빠진 줄) 만 남고 리포트의 질문 수에 들어가지 않습니다
 - **답 유형**: 추천대로 `rec` · 추천 일부 `partial_rec` · 다른 선택지 `other_option` · 직접 쓴 답 `own_text` · 섞임 `mixed` · 대화로 `clarify` (「Chat about this」) · 거절 `declined` (Esc). Esc 와 「Chat about this」 는 PostToolUse 가 오지 않아, 다음 입력 때 대화 기록으로 가립니다. Esc 뒤 글은 남기지 않습니다
 - **가림**: 선택지 밖 글 (직접 쓴 답 · 메모 · 「Chat about this」 뒤 글) 은 500자로 자르고 키 · 토큰 · `password=` 모양을 `[가림]` 으로 바꿉니다 (기록은 워크스페이스 repo 로 push 됩니다). 추천 표시는 괄호 표기만 셉니다 ("비추천" 을 잡지 않게)
-- **막지 않음**: 언제나 종료 코드 0, 출력 없음, timeout 5초, git · 네트워크 안 씀. `python3` 이 없거나 macOS 개발 도구 없이 껍데기만 있으면 건너뜁니다. 입력마다 도는 UserPromptSubmit 은 답을 기다리는 질문이 없으면 python 을 띄우지 않습니다
+- **막지 않음**: 언제나 종료 코드 0, 기록 때문에 나가는 출력 없음, timeout 5초, git · 네트워크 안 씀. `python3` 이 없거나 macOS 개발 도구 없이 껍데기만 있으면 건너뜁니다. 입력마다 도는 UserPromptSubmit 은 답을 기다리는 질문이 없으면 python 을 띄우지 않습니다
 
 ### 리포트
 

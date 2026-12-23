@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh), 결정 질문 기록 (tests/test_decide.py), Fable 쉼 자동 켜기 (tests/test_fable_pause.py), boost 알림 (tests/test_announce_boost.py), 안전 훅 실행기 확인 (가짜 설정 폴더 · PATH 로 hooks/require-safety-runtime.sh), 화면 대조 스크립트 (tests/test_check_result.py · test_figma_read.py · test_measure.py), 요구 대조 스크립트 (tests/test_check_requirements.py), ${CLAUDE_PLUGIN_ROOT} 로 가리킨 경로의 실재.
+# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh), 결정 질문 기록 (tests/test_decide.py) · 검사 (tests/test_check_question.py), Fable 쉼 자동 켜기 (tests/test_fable_pause.py), boost 알림 (tests/test_announce_boost.py), 안전 훅 실행기 확인 (가짜 설정 폴더 · PATH 로 hooks/require-safety-runtime.sh), 화면 대조 스크립트 (tests/test_check_result.py · test_figma_read.py · test_measure.py), 요구 대조 스크립트 (tests/test_check_requirements.py), ${CLAUDE_PLUGIN_ROOT} 로 가리킨 경로의 실재.
 #
 #   bash tests/run.sh
 
@@ -206,6 +206,13 @@ if command -v python3 >/dev/null 2>&1; then
   [[ ${RC} -eq 0 ]] && ok "결정 기록: $(tail -3 <<<"${OUT}" | grep -m1 '^Ran')" || fail "결정 기록" "${OUT}"
 else
   fail "결정 기록" "python3 없음"
+fi
+if command -v python3 >/dev/null 2>&1; then
+  OUT=$(python3 "${PLUGIN_ROOT}/tests/test_check_question.py" 2>&1)
+  RC=$?
+  [[ ${RC} -eq 0 ]] && ok "결정 질문 검사: $(grep -m1 '^Ran' <<<"${OUT}"), $(tail -1 <<<"${OUT}")" || fail "결정 질문 검사" "${OUT}"
+else
+  fail "결정 질문 검사" "python3 없음"
 fi
 [[ -x "${PLUGIN_ROOT}/bin/decide-report" && -x "${PLUGIN_ROOT}/hooks/record-decision.sh" ]]; check "결정 기록: 실행 권한"
 jq -e '.hooks.PreToolUse[0].matcher == "AskUserQuestion" and .hooks.PostToolUse[0].matcher == "AskUserQuestion" and (.hooks.UserPromptSubmit | length) == 1' \

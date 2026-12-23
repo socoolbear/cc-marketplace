@@ -3,6 +3,8 @@
 
   python3 tests/test_decide.py
 
+기록 시험의 질문은 근거 검사 (tests/test_check_question.py) 에 걸리지 않게 ⑤ · ⑥ 이 아닌 번호를 쓴다.
+
 훅 입력 형식은 실측 (2026-12-04, Claude Code 2.1.336) 을 따른다:
   - 추천 선택 · 직접 쓴 답 · 여러 개 선택: PreToolUse 와 PostToolUse 가 온다. 답은 tool_response.answers[질문] 글
     (여러 개 선택은 ", " 로 이음, 직접 쓴 답은 그 글 그대로)
@@ -113,14 +115,14 @@ class HookTest(unittest.TestCase):
         return [r for r in self.box.logs() if r["event"] != "asked"]
 
     def test_recommended_answer_goes_to_workspace_log(self):
-        q = question("색은?", "⑤ 색", ["빨강 (Recommended)", "파랑"])
+        q = question("색은?", "① 색", ["빨강 (Recommended)", "파랑"])
         self.box.ask("t1", [q], {"색은?": "빨강 (Recommended)"})
         names = os.listdir(os.path.join(self.box.workspace, ".decide", "log"))
         record = self.answered()[0]
         self.assertEqual(len(names), 1)
         self.assertRegex(names[0], r"^\d{4}-\d{2}-\d{2}-s-1\.jsonl$")
         self.assertEqual(record["answer_type"], "rec")
-        self.assertEqual(record["ask_no"], 5)
+        self.assertEqual(record["ask_no"], 1)
         self.assertEqual(record["recommended"], ["빨강 (Recommended)"])
         self.assertEqual(record["workstyle"], FAKE_HASH)
         self.assertEqual(record["cwd"], os.path.join("tasks", "T-1", "app"))
@@ -132,7 +134,7 @@ class HookTest(unittest.TestCase):
     def test_repos_txt_marks_workspace_after_clone(self):
         os.rmdir(os.path.join(self.box.workspace, ".bares"))
         open(os.path.join(self.box.workspace, "repos.txt"), "w").close()
-        self.box.ask("t1", [question("q", "⑥ 범위", ["가 (추천)", "나"])], {"q": "나"})
+        self.box.ask("t1", [question("q", "② 범위", ["가 (추천)", "나"])], {"q": "나"})
         self.assertEqual(self.answered()[0]["answer_type"], "other_option")
 
     def test_outside_workspace_goes_to_state_dir(self):
@@ -144,10 +146,10 @@ class HookTest(unittest.TestCase):
 
     def test_own_text_multi_select_and_mixed(self):
         questions = [
-            question("글?", "⑥ 글", ["가 (Recommended)", "나"]),
-            question("여럿?", "⑤ 여럿", ["치즈, 큰 것 (Recommended)", "햄", "올리브"], multi=True),
-            question("섞음?", "⑤ 섞음", ["치즈 (Recommended)", "햄"], multi=True),
-            question("같음?", "⑤ 같음", ["치즈 (Recommended)", "햄 (Recommended)", "올리브"], multi=True),
+            question("글?", "② 글", ["가 (Recommended)", "나"]),
+            question("여럿?", "① 여럿", ["치즈, 큰 것 (Recommended)", "햄", "올리브"], multi=True),
+            question("섞음?", "① 섞음", ["치즈 (Recommended)", "햄"], multi=True),
+            question("같음?", "① 같음", ["치즈 (Recommended)", "햄 (Recommended)", "올리브"], multi=True),
         ]
         answers = {"글?": "다른 방법으로 해 주세요", "여럿?": "치즈, 큰 것 (Recommended), 올리브",
                    "섞음?": "햄, 직접 쓴 것", "같음?": "햄 (Recommended), 치즈 (Recommended)"}
@@ -161,7 +163,7 @@ class HookTest(unittest.TestCase):
         self.assertEqual([r["q_index"] for r in self.answered()], [0, 1, 2, 3])
 
     def test_escape_records_decline_without_text(self):
-        q = question("요일?", "⑥ 요일", ["월 (Recommended)", "금"])
+        q = question("요일?", "② 요일", ["월 (Recommended)", "금"])
         self.box.hook("pre", self.box.payload("t1", [q]))
         self.box.reject_in_transcript("t1", clarify=False)
         self.box.hook("prompt", self.box.payload("t1", [q], prompt="그냥 다른 일 하자. 비밀 값 붙여 넣음"))
@@ -170,7 +172,7 @@ class HookTest(unittest.TestCase):
         self.assertIsNone(record["answer"])
 
     def test_chat_about_this_records_following_text(self):
-        q = question("동물?", "⑤ 동물", ["고양이 (Recommended)", "개"])
+        q = question("동물?", "① 동물", ["고양이 (Recommended)", "개"])
         self.box.hook("pre", self.box.payload("t1", [q]))
         self.box.reject_in_transcript("t1", clarify=True)
         self.box.hook("prompt", self.box.payload("t1", [q], prompt="개가 좋아요" + "가" * 600))
@@ -181,12 +183,12 @@ class HookTest(unittest.TestCase):
         self.assertEqual(len(self.answered()), 1)
 
     def test_free_text_is_truncated_and_masked(self):
-        q = question("값?", "⑤ 값", ["가 (Recommended)", "나"])
-        note_q = question("메모?", "⑤ 메모", ["가 (Recommended)", "나"])
-        answer = "이걸로 해: sk-live-ABCDEF1234567890 그리고 password=hunter2 " + "가" * 600
+        q = question("값?", "① 값", ["가 (Recommended)", "나"])
+        note_q = question("메모?", "① 메모", ["가 (Recommended)", "나"])
+        answer = "이걸로 해: sk-live-" + "ABCDEF1234567890 그리고 password=hunter2 " + "가" * 600
         self.box.hook("pre", self.box.payload("t1", [q, note_q]))
         payload = self.box.payload("t1", [q, note_q], answers={"값?": answer, "메모?": "가 (Recommended)"})
-        payload["tool_response"]["annotations"] = {"메모?": {"notes": "ghp_ABCDEFGHIJ1234567890 를 써"}}
+        payload["tool_response"]["annotations"] = {"메모?": {"notes": "ghp_" + "ABCDEFGHIJ1234567890 를 써"}}
         self.box.hook("post", payload)
         records = {r["question"]: r for r in self.answered()}
         self.assertNotIn("sk-live", records["값?"]["answer"])
@@ -198,12 +200,12 @@ class HookTest(unittest.TestCase):
         self.assertNotIn("ghp_", records["메모?"]["notes"])
 
     def test_not_recommended_marker_is_not_recommendation(self):
-        q = question("q", "⑥ q", ["보류 — 비추천", "진행 (추천)", "멈춤 추천안"])
+        q = question("q", "② q", ["보류 — 비추천", "진행 (추천)", "멈춤 추천안"])
         self.box.ask("t1", [q], {"q": "진행 (추천)"})
         self.assertEqual(self.answered()[0]["recommended"], ["진행 (추천)"])
 
     def test_concurrent_pre_keeps_every_pending(self):
-        q = question("q", "⑤ q", ["가 (Recommended)"])
+        q = question("q", "① q", ["가 (Recommended)"])
         env = self.box.env()
         processes = [subprocess.Popen(["bash", HOOK, "pre"], stdin=subprocess.PIPE, env=env, text=True) for _ in range(8)]
 
@@ -216,7 +218,7 @@ class HookTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.box.state, "pending", "s-1")))
 
     def test_other_session_pending_is_left_alone(self):
-        q = question("q", "⑤ q", ["가 (Recommended)"])
+        q = question("q", "① q", ["가 (Recommended)"])
         self.box.hook("pre", self.box.payload("t1", [q], session="s-1"))
         self.box.hook("prompt", self.box.payload("t1", [q], session="s-2", prompt="다른 세션"))
         self.assertEqual(self.answered(), [])
@@ -297,7 +299,7 @@ class ReportTest(unittest.TestCase):
         self.assertIn("질문 2건 (파일 2개)", self.report("--all"))
 
     def test_asked_only_is_unresolved_and_latest_event_wins(self):
-        q = question("q", "⑤ q", ["가 (Recommended)", "나"])
+        q = question("q", "① q", ["가 (Recommended)", "나"])
         self.box.hook("pre", self.box.payload("t1", [q]))
         self.box.ask("t2", [q], {"q": "나"})
         out = self.report("--all", self.box.workspace)

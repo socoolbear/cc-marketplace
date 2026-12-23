@@ -3,7 +3,8 @@
 
 부르는 쪽은 record-decision.sh (python3 이 없으면 여기까지 오지 않는다). 첫 인자가 이벤트다.
 
-  pre     PreToolUse    — 질문마다 "asked" 줄을 쓰고, 답을 기다리는 표시 (pending) 를 둔다
+  pre     PreToolUse    — ⑤ · ⑥ 질문에 찾아본 근거가 없으면 한 번 돌려보내고 (check_question.py) "denied" 한 줄만 쓴다.
+                          통과하면 질문마다 "asked" 줄을 쓰고, 답을 기다리는 표시 (pending) 를 둔다
   post    PostToolUse   — 질문마다 "answered" 줄을 쓰고 pending 을 지운다
   prompt  UserPromptSubmit — pending 이 남아 있으면 (Esc 거절 · 「Chat about this」 는 PostToolUse 가 오지 않는다)
                           대화 기록에서 어느 쪽인지 보고 "declined" 줄을 쓴다. 「Chat about this」 면 이어 쓴 글을
@@ -13,7 +14,7 @@
 
 기록 위치: cwd 에서 위로 올라가며 taskspace 워크스페이스 (.bares/ 또는 repos.txt, 그리고 tasks/) 를 찾아
 <워크스페이스>/.decide/log/<날짜>-<session_id>.jsonl. 없으면 <상태 폴더>/log/. git · 네트워크는 쓰지 않는다.
-무엇이 실패해도 조용히 끝난다 (세션을 막지 않는다).
+무엇이 실패해도 조용히 끝난다 (세션을 막지 않는다). 출력은 돌려보낼 때의 거절 응답뿐이다.
 """
 
 import hashlib
@@ -23,6 +24,8 @@ import re
 import sys
 import time
 from datetime import datetime
+
+from check_question import MARK_FRESH_SECONDS, check_question, deny_output
 
 SCHEMA = 1
 TEXT_MAX = 500
@@ -259,9 +262,9 @@ def read_and_remove(path):
     return entry
 
 
-def drop_stale_pending():
-    root = os.path.join(state_dir(), "pending")
-    limit = time.time() - PENDING_STALE_SECONDS
+def drop_stale(folder_name, seconds):
+    root = os.path.join(state_dir(), folder_name)
+    limit = time.time() - seconds
 
     for folder, _, names in os.walk(root, topdown=False):
         for name in names:
@@ -286,8 +289,33 @@ def questions_of(payload):
     return tool_input.get("questions") or []
 
 
+def denied_record(payload, shortages, root):
+    """돌려보낸 호출 하나에 한 줄. question 을 두지 않아 리포트의 질문 집계에 들어가지 않는다"""
+    return {
+        "v": SCHEMA,
+        "event": "denied",
+        "ts": now_iso(),
+        "session_id": payload.get("session_id"),
+        "tool_use_id": payload.get("tool_use_id"),
+        "workspace": os.path.basename(root) if root else None,
+        "shortages": shortages,
+        "workstyle": workstyle_hash(),
+    }
+
+
 def on_pre(payload):
     root = find_workspace(payload.get("cwd"))
+    mark_path = os.path.join(state_dir(), "returned", safe_name(payload.get("session_id")))
+    shortages = check_question(questions_of(payload), mark_path)
+
+    if shortages:
+        # 기록이 실패해도 거절은 나가게 먼저 출력한다
+        print(json.dumps(deny_output(shortages)), flush=True)
+        append(log_path(root, payload.get("session_id")), [denied_record(payload, shortages, root)])
+        drop_stale("returned", MARK_FRESH_SECONDS)
+
+        return
+
     where = (root, os.path.abspath(payload.get("cwd") or "."))
     records = [base_record("asked", payload, i, q, where) for i, q in enumerate(questions_of(payload))]
 
@@ -297,7 +325,7 @@ def on_pre(payload):
     path = log_path(root, payload.get("session_id"))
     append(path, records)
 
-    drop_stale_pending()
+    drop_stale("pending", PENDING_STALE_SECONDS)
     save_pending(payload.get("session_id"), payload.get("tool_use_id"), {"log": path, "records": records})
 
 
@@ -377,7 +405,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:  # noqa: BLE001 — 기록은 덤이다. 어떤 실패도 세션을 막지 않는다
+    except Exception:  # noqa: BLE001 — 검사와 기록은 덤이다. 어떤 실패도 세션을 막지 않는다
         pass
 
     sys.exit(0)
