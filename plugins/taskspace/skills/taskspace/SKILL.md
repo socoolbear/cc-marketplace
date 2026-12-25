@@ -27,6 +27,7 @@ description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두
 │   ├── INDEX.md                 # 추적 — 생성 파일 (index 가 다시 씀, 직접 편집 금지)
 │   └── <TASK-ID>/                # 진행 중
 │       ├── progress.md          # 추적 — 지금 판 (고쳐 씀). 7-1절
+│       ├── board.json           # 추적 — 선택. 진행표 (일 상태의 원본). workstyle 의 board 명령으로만 고친다
 │       ├── notes.md             # 추적 — 머리말 (스크립트가 읽음) · 시간순 기록 (끝에 덧붙임). 영구 보존 (archive 이동 후에도 남음)
 │       ├── _docs/               # 태스크 문서 자리 (새 태스크) — 바로 아래 md 만 추적: <주제>.md · adr-<NNNN>-<슬러그>.md · progress-<접미사>.md · child-brief-<접미사>.md · decisions.md. 7-1절
 │       ├── <주제>.md · progress-<접미사>.md  # 추적 — 옛 태스크 (문서 자리가 태스크 폴더 바로 아래) 만

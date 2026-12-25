@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh), 결정 질문 기록 (tests/test_decide.py) · 검사 (tests/test_check_question.py), Fable 쉼 자동 켜기 (tests/test_fable_pause.py), boost 알림 (tests/test_announce_boost.py), 안전 확인창 대신 거부 (tests/test_safety_prompt.py), 안전 훅 실행기 확인 (가짜 설정 폴더 · PATH 로 hooks/require-safety-runtime.sh), 화면 대조 스크립트 (tests/test_check_result.py · test_figma_read.py · test_measure.py), 요구 대조 스크립트 (tests/test_check_requirements.py), ${CLAUDE_PLUGIN_ROOT} 로 가리킨 경로의 실재.
+# workstyle 시험 — 규칙 복사 훅 (격리한 설정 폴더 · 가짜 설치본으로 hooks/install-rules.sh), 결정 질문 기록 (tests/test_decide.py) · 검사 (tests/test_check_question.py), Fable 쉼 자동 켜기 (tests/test_fable_pause.py), boost 알림 (tests/test_announce_boost.py), 안전 확인창 대신 거부 (tests/test_safety_prompt.py), 진행표 명령 · 기다림 검사 (tests/test_work_board.py), 안전 훅 실행기 확인 (가짜 설정 폴더 · PATH 로 hooks/require-safety-runtime.sh), 화면 대조 스크립트 (tests/test_check_result.py · test_figma_read.py · test_measure.py), 요구 대조 스크립트 (tests/test_check_requirements.py), ${CLAUDE_PLUGIN_ROOT} 로 가리킨 경로의 실재.
 #
 #   bash tests/run.sh
 
@@ -356,6 +356,19 @@ fi
 jq -e '(.hooks.PermissionRequest | length == 1 and .[0].matcher == "Bash" and (.[0].hooks[0].command | endswith("/hooks/safety-prompt.sh\" request")))
   and ([.hooks.SessionStart[].hooks[] | select(.command | endswith("/hooks/safety-prompt.sh\" announce"))] | length == 1)' \
   "${PLUGIN_ROOT}/hooks/hooks.json" >/dev/null; check "안전 확인창: hooks.json 등록 (PermissionRequest 의 Bash · SessionStart)"
+
+# 21. 진행표 명령 · 기다림 검사 훅 (임시 폴더와 합성 훅 입력, tests/test_work_board.py)
+if command -v python3 >/dev/null 2>&1; then
+  OUT=$(python3 "${PLUGIN_ROOT}/tests/test_work_board.py" 2>&1)
+  RC=$?
+  [[ ${RC} -eq 0 ]] && ok "진행표: $(grep -m1 '^Ran' <<<"${OUT}"), $(tail -1 <<<"${OUT}")" || fail "진행표" "${OUT}"
+else
+  fail "진행표" "python3 없음"
+fi
+[[ -x "${PLUGIN_ROOT}/bin/board" && -x "${PLUGIN_ROOT}/hooks/work-board.sh" ]]; check "진행표: 실행 권한"
+jq -e '([.hooks.Stop[].hooks[] | select(.command | endswith("/hooks/work-board.sh\" stop"))] | length == 1)
+  and ([.hooks.SessionStart[].hooks[] | select(.command | endswith("/hooks/work-board.sh\" start"))] | length == 1)' \
+  "${PLUGIN_ROOT}/hooks/hooks.json" >/dev/null; check "진행표: hooks.json 등록 (Stop · SessionStart)"
 
 echo
 echo "통과 ${passed} · 실패 ${failed}"

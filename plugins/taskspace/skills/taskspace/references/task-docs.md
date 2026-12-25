@@ -2,11 +2,12 @@
 
 평소 규칙은 지도 `tasks/CLAUDE.md` (템플릿 [`tasks-claude-template.md`](tasks-claude-template.md)) 와 두 틀 ([`progress-template.md`](progress-template.md) · [`notes-template.md`](notes-template.md)) 의 주석이 전부다. 이 파일은 그 밖의 경우 — 문서 자리 · 정리 · 옛 태스크 · 주제 문서 — 만 다룬다.
 
-입구 셋 (`progress.md` · `notes.md` · 태스크 `CLAUDE.md`) 과 `.statusline-link` 는 늘 태스크 폴더 바로 아래에 있다. 그 밖의 태스크 문서는 **문서 자리** 에 둔다 (아래 「문서 자리」).
+입구 셋 (`progress.md` · `notes.md` · 태스크 `CLAUDE.md`) 과 `board.json` · `.statusline-link` 는 늘 태스크 폴더 바로 아래에 있다. 그 밖의 태스크 문서는 **문서 자리** 에 둔다 (아래 「문서 자리」).
 
 | 파일 | 용도 | 읽는 방식 | 쓰는 방식 |
 |---|---|---|---|
 | `progress.md` | 지금 판 — 지금 상태 · 결정 · 열린 쟁점 · 문서 목록 (문서 자리 포함) | 이어받을 때 통째로 | 고쳐 쓴다. 30KB · 한 줄 500자 안 |
+| `board.json` | 진행표 — 일마다 상태 · 통과 기준 · 맡은 세션 · 기다리는 이유. 일 상태의 원본이라 progress 「지금 상태」 에 같은 것을 적지 않는다. 맡기거나 배포 · 승인이 끼는 일이 있을 때만 생긴다 | `board show` | `board` 명령 (workstyle 플러그인) 으로만, 메인만. 추적 · push 되므로 비밀 값은 쓰지 않는다 |
 | `notes.md` | 머리말 (스크립트가 읽음) · 이슈 개요 · 시간순 기록 | `grep` · `tail` 로 찾아서 | 끝에 덧붙인다. `### <YYYY-MM-DD HH:MM> — <제목>` + 짧은 불릿 |
 | `<문서 자리>/<주제>.md` | 한 주제의 긴 글 (30줄 넘는) — 설계 · 계획 · 조사 · 초안 | 필요할 때 그 파일만 | 그 주제를 맡은 쪽이 고쳐 쓴다. progress 「문서」 에 한 줄 |
 | `<문서 자리>/progress-<접미사>.md` | 하위 세션의 진행 파일 | 필요할 때 | 그 하위 세션이 쓴다 |

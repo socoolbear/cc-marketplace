@@ -2,6 +2,14 @@
 
 최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절.
 
+## 2026-12-26 — 태스크 폴더의 진행표 (2.34.0)
+
+자료: 같은 날 workstyle 마흔넷째 회차.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | 지도 틀 · 태스크 문서 · 장비 이동 절차에 `board.json` — 일 상태의 원본. progress 「지금 상태」 에는 진행표에 없는 것만 | 같은 상태를 두 곳에 적으면 한쪽이 낡는다. 장비를 옮기면 새 세션이 `board claim` 을 해야 검사가 돈다 | — |
+
 ## 2026-12-22 — Opus 5.6 출시에 맞춘 모델 역할 배분 (2.33.0)
 
 자료: https://platform.claude.com/docs/en/about-claude/models/choosing-a-model · https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6 · https://code.claude.com/docs/en/model-config. 사용자 결정 (2026-12-22) — Opus 5.6 이 코딩 · 에이전트 벤치마크에서 Fable 5.2 를 앞서고 공식 모델 선택 안내도 "대부분 Opus 5.6 으로 시작" 이라, 대화형 메인 세션 Opus 를 확정하고 원인 분석 · 설계 검토 · 해석이 어려운 계획을 Opus 로 옮긴다. Fable 은 「계획 검증」 의 반박 검토와 몇 시간 걸리는 여러 단계의 깊은 조사에만 남긴다. 같은 날 workstyle 서른넷째 회차 · sessions 2.30.0 과 짝.

@@ -12,6 +12,7 @@
 | Fable 쉼 자동 켜기 `hooks/fable-pause-on-limit.sh` (StopFailure 의 `rate_limit` · `billing_error`) | Fable 세션의 턴이 한도 오류로 끝나면 Fable 쉼 스위치 파일 (`$CLAUDE_FABLE_PAUSE_FILE`, 기본 `${XDG_STATE_HOME:-~/.local/state}/claude/fable-paused-until`, 첫 줄 끝나는 epoch 초) 을 지금 + 5시간 (`CLAUDE_FABLE_PAUSE_AUTO_HOURS`) 으로 켠다. 이 파일을 읽는 실행 명령 (sessions `spawn.sh` · taskspace task-intake · 사용자 셸의 `claude` 함수) 이 그동안 fable 대신 opus 로 띄운다. 세션 모델은 대화 기록의 마지막 답에서 읽고 (훅 입력에 모델이 없다), 켠 일은 옆 `fable-pause.log` 에 남긴다. 막지 않는다 |
 | boost 알림 `hooks/announce-boost.sh` (SessionStart · UserPromptSubmit) | 사용자가 `boost on` 을 친 동안만 판단이 드는 일을 Fable 로 맡기게, 상태 파일 (`$CLAUDE_BOOST_FILE`, 기본 `${XDG_STATE_HOME:-~/.local/state}/claude/boost-until`, 첫 줄 끝나는 epoch 초) 을 읽어 세션이 마지막으로 들은 상태와 달라졌을 때 한 줄로 알린다. 막지 않는다. 아래 「boost 알림」 |
 | 안전 확인창 대신 거부 `hooks/safety-prompt.sh` (PermissionRequest 의 Bash, SessionStart) | 내장 안전 검사의 확인창이 서브에이전트를 멈추게 하거나 zsh 전용 문법 `${(…)…}` 때문에 뜰 때, 대신 거부하고 고칠 방법을 돌려준다. 허용은 하지 않는다. 뜬 창은 로컬에 기록하고, 하네스 폴더의 세션이 시작할 때 새 건수를 알린다. 아래 「안전 확인창 대신 거부」 |
+| 진행표 `bin/board` · 기다림 검사 `hooks/work-board.sh` (Stop, SessionStart) | 여러 갈래 일의 상태를 `board.json` 한 파일에 두고, 그 진행표를 맡은 세션이 할 일을 남기고 근거 없이 멈추면 문제마다 한 번 돌려보낸다. 진행표가 없는 세션에서는 아무 일도 하지 않는다. 아래 「진행표 · 기다림 검사」 |
 | 안전 훅 실행기 확인 `hooks/require-safety-runtime.sh` (PreToolUse 의 모든 도구) | cc-safety-net 이 켜져 있는데 세션의 PATH 에 node 가 없으면 도구 호출을 막는다 (종료 코드 2, 이유는 Claude 에게). 그대로 두면 안전 훅이 `node: command not found` 로 끝나 검사 없이 통과한다. 아래 「안전 훅 실행기 확인」 |
 | 리포트 `bin/decide-report` · 조건 틀 `bin/decide_gates/` | 쌓인 기록의 주간 집계와, 조건 (gate) 을 기록에 그림자로 돌려 "자동이었으면 맞았나" 를 센다 |
 | 에이전트 `workstyle:impl-dev` | 정해진 구현을 맡기는 통로 — 메인 · 하위 세션의 파일 둘 이상 · 새 코드 구현 · 파일이 겹치지 않는 병렬 구현. 기본은 Opus, 방법까지 정해진 일은 호출 때 `model: "sonnet"` (기준은 `rules/core.md` 의 모델 줄) |
@@ -23,7 +24,7 @@
 
 ## 필요한 것
 
-`jq` (없으면 설치본 판별을 건너뛰고 늘 복사하고, boost 알림은 나오지 않습니다), `diff`, 결정 질문 검사 · 기록 · 리포트와 안전 확인창 대신 거부에 `python3` (표준 라이브러리만, 없으면 검사와 기록을 건너뛰고 확인창은 그대로 뜹니다). 시안이 있는 화면의 구현 · QA 에 `python3` 과 `node` (zstd 로 묶인 복사 데이터는 22.15 이상), 값을 잴 브라우저. 버전은 따로 올리지 않습니다 — `plugin.json` 에 `version` 이 없어 커밋이 버전입니다.
+`jq` (없으면 설치본 판별을 건너뛰고 늘 복사하고, boost 알림은 나오지 않습니다), `diff`, 결정 질문 검사 · 기록 · 리포트와 안전 확인창 대신 거부 · 진행표에 `python3` (표준 라이브러리만, 없으면 검사와 기록을 건너뛰고 확인창은 그대로 뜹니다). 시안이 있는 화면의 구현 · QA 에 `python3` 과 `node` (zstd 로 묶인 복사 데이터는 22.15 이상), 값을 잴 브라우저. 버전은 따로 올리지 않습니다 — `plugin.json` 에 `version` 이 없어 커밋이 버전입니다.
 
 ## 규칙이 실리는 방법
 
@@ -158,6 +159,44 @@ Claude Code 의 내장 안전 검사는 위험한 삭제인지 해석하지 못�
 - **기록**: `${CLAUDE_PROMPT_LOG_DIR:-${XDG_STATE_HOME:-~/.local/state}/claude/safety-prompts}/prompts.jsonl` 에 시각 · 판정 · 세션 · 에이전트 종류 · 폴더 · 명령 (2,000자까지) 을 한 줄씩 남깁니다. 폴더 0700 · 파일 0600, 512 KiB 를 넘으면 오래된 줄부터 절반으로 줄입니다. ask 규칙의 창과 허용 규칙을 제안하는 평범한 권한 창은 남기지 않습니다. 명령 원문이 들어 있으니 저장소에 올리지 않습니다
 - **알림**: 환경 변수 `CLAUDE_HARNESS_HOME` (하네스를 고치는 폴더의 절대 경로) 이 있고 세션의 폴더가 바로 그 폴더일 때만, 지난 알림 뒤에 쌓인 `unparsed` · `asked` 의 건수와 기록 경로를 한 줄로 알립니다. 명령 원문은 싣지 않습니다. `rewrite` 는 고칠 방법이 정해진 유형이라 세지 않고, `compact` 때는 건너뜁니다
 - **실패하면**: 거부를 먼저 내보낸 뒤 기록하므로 기록이 실패해도 거부는 그대로입니다. 입력이 깨졌거나 `python3` 이 없으면 출력 없이 끝나 창이 평소처럼 뜹니다
+
+## 진행표 · 기다림 검사
+
+여러 갈래 일을 맡은 세션이 "저녁에 배포" 같은 근거 없는 기다림이나, 시작할 수 있는 일을 남긴 채 멈추는 것을 막습니다. 남에게 맡기거나, 다른 일을 막거나, 배포 · 승인이 끼는 일만 넣습니다. 언제 쓰는지는 `rules/core.md` 가 정합니다.
+
+```bash
+board add api --title "주문 API" --pass "시험 통과" --blocked "목 응답으로 먼저 진행" --owner task-api
+board add release --title "운영 배포" --pass "주문 한 건 성공" --blocked "앞 판으로 되돌림" --after api \
+  --release --approver "담당자" --backup "대신 승인할 사람" --qa "주문 화면" --scope "전체, 승인 뒤 바로" --with 없음
+board set api state=doing
+board wait release --kind approval --what "배포 승인" --until "2030-01-02 15:00"
+board show
+board claim
+```
+
+- **부르는 법**: 플러그인이 켜져 있으면 `bin/` 이 세션의 Bash PATH 에 있어 `board` 로 부릅니다. 고치는 명령은 Claude 세션 안에서만 됩니다 (`CLAUDE_CODE_SESSION_ID`)
+- **파일**: `--file` → 이 세션에 이어진 진행표 → 위로 찾은 `tasks/<ID>/board.json` (`progress.md` · `notes.md` · `board.json` 이 있는 폴더만 태스크로 봅니다) → git 루트의 `.prompts/board.json`. `add` 만 새로 만듭니다
+- **넣을 때 검사**: 모자란 칸과 잘못된 `after` 를 한 번에 알리고 종료코드 2 로 끝나며 파일은 그대로입니다. `미정` · `TBD` · `나중에` · `추후` · `상황 봐서` · `-` 는 빈칸으로 봅니다
+- **주인**: 진행표마다 세션 하나입니다. 다른 세션은 `board claim` 으로 이어받고, 하위 세션 (`CHILD_SESSION_MAIN` 이 자기 이름이 아닌 세션) 은 읽기만 합니다
+
+| 기다림 `--kind` | 뜻 | 더 필요한 것 |
+|---|---|---|
+| `user` | 사용자가 정할 것 | `--no` 「꼭 묻는 목록」 번호 |
+| `approval` | 남의 승인 | `--until`, 그 일의 `backup` |
+| `external` · `watch` | 정해진 외부 시각 · 배포 뒤 관찰 | `--until`, `--basis` 그 시각을 정한 곳 |
+
+| 돌려보내는 문제 | 기록의 종류 |
+|---|---|
+| 앞일이 모두 끝난 `todo` | `ready` |
+| `until` 이 지난 기다림 | `overdue` |
+| `until` 이 남았는데 깨울 예약도 도는 작업도 없음 | `no_wakeup` |
+| 맡은 세션 (`owner`) 이 없는 `doing` 인데 도는 작업이 없음. 마지막 답의 「사용자 몫」 에 적은 것이 있으면 보지 않음 | `idle` |
+| 맡은 세션이 있는 `doing` 이 2시간 넘게 갱신 없음 | `stale` |
+
+- **되풀이하지 않음**: 돌려보낸 문제는 그 일이 갱신될 때까지 다시 막지 않습니다. 훅이 이어 준 턴 · 서브에이전트 · plan 모드 · 어떤 오류든 통과합니다. 돌려보내는 글은 승인이 아니라고 첫 줄에 적습니다
+- **세션 시작 알림**: 안 끝난 일이 있는 진행표를 한 줄로 알립니다. 주인 세션에는 남은 일 수와 다시 걸 예약을, 다른 세션에는 `board claim` 을 알립니다. 하위 세션에는 알리지 않습니다
+- **기록**: `${XDG_STATE_HOME:-~/.local/state}/claude/boards/log.jsonl` 에 판정과 쓰기를 한 줄씩 남깁니다 (시각 · 세션 · 종류만, 일 이름 없음). 폴더 0700 · 파일 0600, 512 KiB 를 넘으면 오래된 줄부터 절반으로 줄입니다
+- **비용 · 끄기**: 이어진 진행표가 없는 세션은 셸에서 파일 하나만 보고 끝냅니다. `CLAUDE_BOARD_CHECK=off` 면 기다림 검사를 하지 않습니다
 
 ## 안전 훅 실행기 확인
 

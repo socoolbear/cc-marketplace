@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""진행표 명령 — 여러 갈래 일의 상태를 board.json 한 파일에 둔다. 파일을 직접 편집하지 않고 이 명령으로만 고친다.
+
+  board add <id> --title "…" --pass "…" --blocked "…" [--after a,b] [--owner 세션이름] [--added "이유"]
+            [--release --approver "…" --backup "…" --qa "…" --scope "…" --with "…"]
+  board set <id> [state=todo|doing|done|dropped] [칸=값 …]     칸: title pass blocked after owner added release(true|false)
+                                                              approver backup qa scope with. 값을 비우면 지운다 (owner=)
+  board wait <id> --kind user|approval|external|watch --what "…" [--no ①~⑦] [--until "YYYY-MM-DD HH:MM"] [--basis "그 시각을 정한 곳"]
+  board show
+  board claim                                                 이 세션이 진행표를 맡는다 (이어받은 메인 세션)
+
+진행표 찾기: --file <경로> → 이 세션에 이어진 진행표 → 위로 찾은 tasks/<ID>/board.json → git 루트의 .prompts/board.json.
+add 만 새로 만든다. 거부하면 종료코드 2 이고 파일은 그대로다. 파일을 읽고 쓰지 못하면 1.
+"""
+
+import argparse
+import datetime
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True  # 설치본 폴더에 __pycache__ 를 만들지 않는다
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "hooks"))
+
+import work_board  # noqa: E402
+from work_board import BoardError  # noqa: E402
+
+RELEASE_VALUES = {"true": True, "false": False}
+
+
+def split_ids(text):
+    return [name.strip() for name in text.split(",") if name.strip()]
+
+
+def clean_text(value):
+    return "" if work_board.is_blank(value) else value.strip()
+
+
+def new_item(args):
+    fields = {name: clean_text(getattr(args, "field_" + name)) for name in work_board.TEXT_FIELDS}
+
+    return {"id": args.id, "state": "todo", "after": split_ids(args.after), "release": args.release, **fields}
+
+
+def board_path(args, session):
+    path = work_board.find_board(session, os.getcwd(), args.file)
+
+    if path is None:
+        raise BoardError("진행표를 둘 곳을 찾지 못했다 (태스크 폴더도 git 저장소도 아님). `--file <경로>` 를 준다")
+
+    return path
+
+
+def edit(args, session, change, action, **options):
+    """진행표를 고치고 무엇이 어디에 적혔는지 알린다."""
+    path = board_path(args, session)
+    previous = work_board.linked_board(session)
+    is_new = work_board.update_board(path, session, change, action, **options)
+    print(f"{'새 진행표' if is_new else '진행표'}: {path}")
+
+    if previous and previous != path:
+        print(f"이 세션의 기다림 검사는 이제 이 진행표를 본다. 앞 진행표는 보지 않는다: {previous}")
+
+
+def run_add(args, session):
+    def change(board):
+        item = new_item(args)
+        problems = []
+
+        if not re.fullmatch(r"[^\s,:=]+", args.id):
+            problems.append("id 에는 빈칸 · 쉼표 · 콜론 · 등호를 쓰지 않는다")
+
+        if any(other["id"] == args.id for other in board["items"]):
+            problems.append(f"이미 있는 id: {args.id}")
+
+        work_board.reject_if(problems + work_board.item_problems(item, board["items"]))
+        board["items"].append({**item, "updated": work_board.now().isoformat()})
+
+    edit(args, session, change, "add", create=True)
+    print(f"넣음: {args.id}")
+
+
+def parse_change(text):
+    """칸=값 하나를 (칸, 값) 으로 바꾼다. 잘못 쓴 것은 BoardError."""
+    name, separator, value = text.partition("=")
+
+    if not separator:
+        raise BoardError(f"칸=값 꼴이 아니다: {text}")
+
+    if name in work_board.TEXT_FIELDS:
+        return name, clean_text(value)
+
+    if name == "after":
+        return name, split_ids(value)
+
+    if name == "release" and value in RELEASE_VALUES:
+        return name, RELEASE_VALUES[value]
+
+    if name == "release":
+        raise BoardError("release 는 true 나 false 다")
+
+    if name != "state":
+        raise BoardError(f"없는 칸: {name} (state after release {' '.join(work_board.TEXT_FIELDS)})")
+
+    if value == work_board.WAITING:
+        raise BoardError("기다림은 이유와 함께 `board wait` 로 적는다")
+
+    if value not in work_board.SETTABLE_STATES:
+        raise BoardError(f"없는 상태: {value} ({' '.join(work_board.SETTABLE_STATES)})")
+
+    return name, value
+
+
+def run_set(args, session):
+    changes = dict(parse_change(text) for text in args.changes)
+    action = "set:" + changes["state"] if "state" in changes else "set"
+
+    def change(board):
+        item = work_board.find_item(board, args.id)
+        item.update(changes, updated=work_board.now().isoformat())
+
+        if "state" in changes:
+            item.pop("wait", None)
+
+        work_board.reject_if(work_board.item_problems(item, board["items"]))
+
+    edit(args, session, change, action)
+    print(f"고침: {args.id}")
+
+
+def normalize_number(text):
+    return work_board.ASK_NUMBERS[int(text) - 1] if re.fullmatch(r"[1-7]", text) else text
+
+
+def build_wait(args):
+    wait = {"kind": args.kind.strip(), "what": clean_text(args.what)}
+    optional = {"no": normalize_number(args.no.strip()), "until": clean_text(args.until), "basis": clean_text(args.basis)}
+
+    return {**wait, **{name: value for name, value in optional.items() if value}}
+
+
+def normalize_until(wait):
+    """앞으로의 시각만 받아 꼴을 맞춘다. 이미 지난 시각은 적자마자 돌려보낼 문제가 된다."""
+    if "until" not in wait:
+        return
+
+    until = work_board.parse_until(wait["until"])
+
+    if until <= datetime.datetime.now():
+        raise BoardError(f"until 이 이미 지난 시각이다: {wait['until']}")
+
+    wait["until"] = until.strftime(work_board.UNTIL_FORMAT)
+
+
+def run_wait(args, session):
+    wait = build_wait(args)
+
+    def change(board):
+        item = work_board.find_item(board, args.id)
+        item.update(state=work_board.WAITING, wait=wait, updated=work_board.now().isoformat())
+        work_board.reject_if(work_board.item_problems(item, board["items"]))
+        normalize_until(wait)
+
+    edit(args, session, change, "wait:" + wait["kind"])
+    print(f"기다림으로 적음: {args.id}")
+
+    if "until" in wait:
+        print(f"{wait['until']} 에 이 세션을 깨울 예약을 건다")
+
+
+def run_claim(args, session):
+    edit(args, session, lambda board: None, "claim", claiming=True)
+    print("이 세션이 진행표를 맡았다")
+
+
+def describe_wait(wait):
+    parts = [work_board.WAIT_KINDS.get(wait.get("kind"), "?") + wait.get("no", ""), wait.get("what", "")]
+
+    if wait.get("until"):
+        parts.append(f"{wait['until']} 까지")
+
+    if wait.get("basis"):
+        parts.append(f"근거 {wait['basis']}")
+
+    return "기다림: " + " · ".join(parts)
+
+
+def describe_item(item, states):
+    state = "todo, 지금 시작 가능" if work_board.is_ready(item, states) else item["state"]
+    lines = [f"[{state}] {item['id']} — {item.get('title', '')}"]
+
+    if item.get("wait"):
+        lines.append(describe_wait(item["wait"]))
+
+    if item.get("after"):
+        lines.append(f"after: {', '.join(item['after'])}")
+
+    lines += [f"{name}: {item[name]}" for name in work_board.TEXT_FIELDS if name != "title" and item.get(name)]
+
+    return "\n    ".join(lines)
+
+
+def run_show(args, session):
+    path = board_path(args, session)
+    board = work_board.load_board(path)
+    owner = "이 세션" if session and board.get("session") == session else board.get("session") or "없음"
+    states = work_board.states_of(board)
+
+    print(f"진행표: {path}\n주인: {owner}")
+
+    for item in board["items"]:
+        print(describe_item(item, states))
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="board", description=__doc__, allow_abbrev=False,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--file")
+    # 하위 명령 뒤에 써도 되게 한다. SUPPRESS 라야 앞에 쓴 값을 덮지 않는다
+    shared = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    shared.add_argument("--file", default=argparse.SUPPRESS)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    add = commands.add_parser("add", parents=[shared], allow_abbrev=False)
+    add.add_argument("id")
+    add.add_argument("--after", default="")
+    add.add_argument("--release", action="store_true")
+
+    for name in work_board.TEXT_FIELDS:
+        add.add_argument("--" + name, dest="field_" + name, default="")
+
+    change = commands.add_parser("set", parents=[shared], allow_abbrev=False)
+    change.add_argument("id")
+    change.add_argument("changes", nargs="+", metavar="칸=값")
+
+    wait = commands.add_parser("wait", parents=[shared], allow_abbrev=False)
+    wait.add_argument("id")
+
+    for name in ("kind", "what", "no", "until", "basis"):
+        wait.add_argument("--" + name, default="")
+
+    commands.add_parser("show", parents=[shared], allow_abbrev=False)
+    commands.add_parser("claim", parents=[shared], allow_abbrev=False)
+
+    return parser
+
+
+COMMANDS = {"add": run_add, "set": run_set, "wait": run_wait, "show": run_show, "claim": run_claim}
+
+
+def main():
+    args = build_parser().parse_args()
+
+    try:
+        COMMANDS[args.command](args, os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+    except BoardError as error:
+        print(error, file=sys.stderr)
+        return 2
+    except OSError as error:
+        print(f"진행표를 읽거나 쓰지 못했다: {error}", file=sys.stderr)
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
