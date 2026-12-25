@@ -11,6 +11,7 @@
 | 결정 질문 검사 · 기록 `hooks/record-decision.sh` (PreToolUse · PostToolUse 의 AskUserQuestion, UserPromptSubmit) | ⑤ · ⑥ 질문에 찾아본 근거 세 줄이 없으면 한 번 돌려보낸다 (`hooks/check_question.py`). 질문 · 선택지 · 추천 · 답을 워크스페이스 repo 의 `.decide/log/` 에 남긴다. 아래 「결정 질문 검사」 · 「결정 질문 기록」 |
 | Fable 쉼 자동 켜기 `hooks/fable-pause-on-limit.sh` (StopFailure 의 `rate_limit` · `billing_error`) | Fable 세션의 턴이 한도 오류로 끝나면 Fable 쉼 스위치 파일 (`$CLAUDE_FABLE_PAUSE_FILE`, 기본 `${XDG_STATE_HOME:-~/.local/state}/claude/fable-paused-until`, 첫 줄 끝나는 epoch 초) 을 지금 + 5시간 (`CLAUDE_FABLE_PAUSE_AUTO_HOURS`) 으로 켠다. 이 파일을 읽는 실행 명령 (sessions `spawn.sh` · taskspace task-intake · 사용자 셸의 `claude` 함수) 이 그동안 fable 대신 opus 로 띄운다. 세션 모델은 대화 기록의 마지막 답에서 읽고 (훅 입력에 모델이 없다), 켠 일은 옆 `fable-pause.log` 에 남긴다. 막지 않는다 |
 | boost 알림 `hooks/announce-boost.sh` (SessionStart · UserPromptSubmit) | 사용자가 `boost on` 을 친 동안만 판단이 드는 일을 Fable 로 맡기게, 상태 파일 (`$CLAUDE_BOOST_FILE`, 기본 `${XDG_STATE_HOME:-~/.local/state}/claude/boost-until`, 첫 줄 끝나는 epoch 초) 을 읽어 세션이 마지막으로 들은 상태와 달라졌을 때 한 줄로 알린다. 막지 않는다. 아래 「boost 알림」 |
+| 안전 확인창 대신 거부 `hooks/safety-prompt.sh` (PermissionRequest 의 Bash, SessionStart) | 내장 안전 검사의 확인창이 서브에이전트를 멈추게 하거나 zsh 전용 문법 `${(…)…}` 때문에 뜰 때, 대신 거부하고 고칠 방법을 돌려준다. 허용은 하지 않는다. 뜬 창은 로컬에 기록하고, 하네스 폴더의 세션이 시작할 때 새 건수를 알린다. 아래 「안전 확인창 대신 거부」 |
 | 안전 훅 실행기 확인 `hooks/require-safety-runtime.sh` (PreToolUse 의 모든 도구) | cc-safety-net 이 켜져 있는데 세션의 PATH 에 node 가 없으면 도구 호출을 막는다 (종료 코드 2, 이유는 Claude 에게). 그대로 두면 안전 훅이 `node: command not found` 로 끝나 검사 없이 통과한다. 아래 「안전 훅 실행기 확인」 |
 | 리포트 `bin/decide-report` · 조건 틀 `bin/decide_gates/` | 쌓인 기록의 주간 집계와, 조건 (gate) 을 기록에 그림자로 돌려 "자동이었으면 맞았나" 를 센다 |
 | 에이전트 `workstyle:impl-dev` | 정해진 구현을 맡기는 통로 — 메인 · 하위 세션의 파일 둘 이상 · 새 코드 구현 · 파일이 겹치지 않는 병렬 구현. 기본은 Opus, 방법까지 정해진 일은 호출 때 `model: "sonnet"` (기준은 `rules/core.md` 의 모델 줄) |
@@ -22,7 +23,7 @@
 
 ## 필요한 것
 
-`jq` (없으면 설치본 판별을 건너뛰고 늘 복사하고, boost 알림은 나오지 않습니다), `diff`, 결정 질문 검사 · 기록 · 리포트에 `python3` (표준 라이브러리만, 없으면 검사와 기록을 건너뜁니다). 시안이 있는 화면의 구현 · QA 에 `python3` 과 `node` (zstd 로 묶인 복사 데이터는 22.15 이상), 값을 잴 브라우저. 버전은 따로 올리지 않습니다 — `plugin.json` 에 `version` 이 없어 커밋이 버전입니다.
+`jq` (없으면 설치본 판별을 건너뛰고 늘 복사하고, boost 알림은 나오지 않습니다), `diff`, 결정 질문 검사 · 기록 · 리포트와 안전 확인창 대신 거부에 `python3` (표준 라이브러리만, 없으면 검사와 기록을 건너뛰고 확인창은 그대로 뜹니다). 시안이 있는 화면의 구현 · QA 에 `python3` 과 `node` (zstd 로 묶인 복사 데이터는 22.15 이상), 값을 잴 브라우저. 버전은 따로 올리지 않습니다 — `plugin.json` 에 `version` 이 없어 커밋이 버전입니다.
 
 ## 규칙이 실리는 방법
 
@@ -142,6 +143,21 @@ python3 <설치본>/bin/decide-report [<워크스페이스 폴더> …] [--weeks
 - **언제**: 상태나 기한이 바뀐 뒤 첫 입력 때. 세션이 시작되거나 이어지거나 (`resume` · `fork`) 맥락이 비워지면 (`compact` · `clear`) 켜져 있는 동안 다시 알립니다. 일하는 도중에 기한이 지나면 다음 입력 때 알리므로, 켜짐 알림에 끝나는 시각을 함께 적습니다
 - **기록**: 세션이 들은 상태는 상태 파일 옆 `boost-seen/<session_id>` 에 둡니다. 꺼짐을 알리면 지우고, 7일 동안 쓰이지 않은 것은 세션 시작 때 치웁니다. 7일 넘게 멈춰 둔 세션은 그사이 기한 전에 끈 것을 듣지 못합니다
 - **비용**: 꺼져 있고 기록이 없으면 입력을 읽지 않고 끝냅니다. 켜져 있어도 python 을 띄우지 않습니다
+
+## 안전 확인창 대신 거부
+
+Claude Code 의 내장 안전 검사는 위험한 삭제인지 해석하지 못한 명령에 확인창을 띄웁니다. 이 창은 bypass 권한 모드에서도 뜨고, 서브에이전트는 사람이 누를 때까지 멈춥니다. 훅이 창보다 먼저 거부하고 고칠 방법을 돌려주면 에이전트가 명령을 고쳐 이어갑니다. **허용 (allow) 은 어떤 경우에도 내지 않습니다.**
+
+| 판정 | 조건 | 하는 일 |
+|---|---|---|
+| `rewrite` | 명령에 zsh 전용 `${(` 가 있음 (모드 · 메인/서브 상관없이) | 거부 — `while IFS= read -r` 로 고쳐 다시 실행하게 한다 |
+| `unparsed` | bypass 권한 모드의 서브에이전트이고 입력의 `permission_suggestions` 가 빈 배열 | 거부 — 명령을 나누게 하고, 정말 필요한 삭제면 돌려 실행하지 말고 자기를 띄운 세션에 보고하게 한다 |
+| `asked` | 그 밖 (메인 세션의 창 등) | 출력 없이 통과해 창이 그대로 뜬다 |
+
+- **가리는 법**: 창이 뜬 이유는 훅 입력에 없습니다. 안전 검사의 창에는 `permission_suggestions` 가 빈 배열로 있고 사용자의 `permissions.ask` 규칙으로 뜬 창에는 그 키가 없다는 것 (Claude Code 2.1.358 에서 잰 것) 으로 가립니다. 이 꼴이 바뀌면 거부하지 않고 창이 뜹니다
+- **기록**: `${CLAUDE_PROMPT_LOG_DIR:-${XDG_STATE_HOME:-~/.local/state}/claude/safety-prompts}/prompts.jsonl` 에 시각 · 판정 · 세션 · 에이전트 종류 · 폴더 · 명령 (2,000자까지) 을 한 줄씩 남깁니다. 폴더 0700 · 파일 0600, 512 KiB 를 넘으면 오래된 줄부터 절반으로 줄입니다. ask 규칙의 창과 허용 규칙을 제안하는 평범한 권한 창은 남기지 않습니다. 명령 원문이 들어 있으니 저장소에 올리지 않습니다
+- **알림**: 환경 변수 `CLAUDE_HARNESS_HOME` (하네스를 고치는 폴더의 절대 경로) 이 있고 세션의 폴더가 바로 그 폴더일 때만, 지난 알림 뒤에 쌓인 `unparsed` · `asked` 의 건수와 기록 경로를 한 줄로 알립니다. 명령 원문은 싣지 않습니다. `rewrite` 는 고칠 방법이 정해진 유형이라 세지 않고, `compact` 때는 건너뜁니다
+- **실패하면**: 거부를 먼저 내보낸 뒤 기록하므로 기록이 실패해도 거부는 그대로입니다. 입력이 깨졌거나 `python3` 이 없으면 출력 없이 끝나 창이 평소처럼 뜹니다
 
 ## 안전 훅 실행기 확인
 
