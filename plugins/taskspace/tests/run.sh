@@ -2855,6 +2855,7 @@ testCheckSpeed() {
     moTask "${ws}/archive/2026-05/new-${index}" "2026-05-06 10:00"
   done
   elapsed="$(minElapsedMs runTs "${ws}" check)"
+  echo "  (끝난 태스크 200개 · check ${elapsed}ms)"
   check "끝난 태스크 200개 · check 가 기준 시간 안" "통과" "$([[ "${elapsed}" -lt "${SPEED_BUDGET_MS}" ]] && echo 통과 || echo "${elapsed}ms")"
 }
 
@@ -2992,7 +2993,7 @@ parts=(
   testStatuslineLink testIntakeModel testIntakePermission testIntakeCloseWindow testDoneBranch
   testHandoffRoundTrip testHandoffSameMachine testHandoffPushFail testHandoffBlocked testHandoffArrivalStops testHandoffSecrets testHandoffCommands
   testMonthMove testMonthRefuse testMonthCommit testIndexPlace testMixedLayouts testHiddenTask testMoveLinks
-  testUpgradeLayout testUpgradeResume testUpgradeStops testExposedFile testLeftover testCheckReasons testCheckSpeed testIgnoreMerge testIndexMerge
+  testUpgradeLayout testUpgradeResume testUpgradeStops testExposedFile testLeftover testCheckReasons testIgnoreMerge testIndexMerge
   testMergeKeepsRecords testUntrackedStays testExposedMoves testSameContentEdit testUncommittedMove testTaskLeftover testLinkForms testUpgradeEdited testStaleTemps
   testDivergedMoves testDuplicateNotice testLeftoverRepo testHiddenIndex testHiddenButTracked testSameUntracked
   "testTwoMachines beforePull" "testTwoMachines afterPull" "testTwoMachines indexCommitted" "testTwoMachines onlyThere"
@@ -3003,6 +3004,10 @@ for part in "${parts[@]}"; do
   runPart ${part} &
 done
 wait
+
+# 속도는 다른 조각이 모두 끝난 뒤 혼자 잰다 — 함께 돌리면 코어가 적은 러너에서 check 가 아니라 붐비는 정도를 잰다
+runPart testCheckSpeed
+parts+=(testCheckSpeed)
 
 for part in "${parts[@]}"; do
   # shellcheck disable=SC2086
