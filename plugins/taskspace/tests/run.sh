@@ -2108,6 +2108,8 @@ testMoveLinks() {
 LINKS
   echo '[위](../notes.md) [형제](../../K-2/notes.md)' >"${ws}/archive/K-1/_docs/plan.md"
   echo '[끝난 것](../../archive/K-1/notes.md)' >>"${ws}/tasks/K-3/notes.md"
+  mkdir -p "${ws}/docs/sub"
+  echo '[안내](../../archive/K-2/notes.md)' >"${ws}/docs/sub/guide.md"
   moPush "${ws}" "링크"
 
   out="$(runTs "${ws}" upgrade 2>&1)"
@@ -2122,6 +2124,7 @@ LINKS
   checkContains "링크: 코드 블록 안은 그대로" "[블록](../K-2/notes.md)" "${notes}"
   check "링크: _docs 의 md" "[위](../notes.md) [형제](../../../2026-06/K-2/notes.md)" "$(cat "${ws}/archive/2026-05/K-1/_docs/plan.md")"
   checkContains "옮기지 않은 문서의 끊긴 링크: 알림" "../../archive/2026-05/K-1/notes.md" "${out}"
+  checkContains "옮기지 않은 문서의 끊긴 링크: 다른 폴더 (docs/) 의 문서도 알림" "docs/sub/guide.md:1" "${out}"
   checkContains "옮기지 않은 문서의 끊긴 링크: 고치지 않음" "(../../archive/K-1/notes.md)" "$(cat "${ws}/tasks/K-3/notes.md")"
   check "링크: 고친 것까지 커밋됨" "" "$(git -C "${ws}" status --porcelain)"
   runTs "${ws}" upgrade >/dev/null 2>&1

@@ -6,7 +6,7 @@
 #   heal   <ROOT> <파일>...             그 파일들의 끊긴 링크 가운데 대상을 찾을 수 있는 것을 고친다. 고친 파일을 한 줄씩 출력
 #   incoming <ROOT> <꼭대기>            옮기지 않은 문서에서, 옮긴 태스크를 가리키다 끊긴 링크를 '<파일>:<줄>␟<링크>␟<새 링크>' 로 출력 (쓰지 않음)
 #
-# 자리와 파일은 ROOT 기준 경로다. 보는 md 는 태스크 폴더 바로 아래와 _docs/ 바로 아래뿐이다 (repo worktree · attachments/ 는 보지 않는다).
+# 자리와 파일은 ROOT 기준 경로다. 보는 md 는 태스크 폴더 바로 아래와 _docs/ 바로 아래뿐이다 (repo worktree · attachments/ 는 보지 않는다). incoming 만 추적하는 다른 폴더의 md 도 본다.
 # 고치는 것은 '../' 로 시작하는 [글자](경로) · [이름]: 경로 · <a href="경로"> 뿐이고, 코드 블록 (들여쓴 것 포함) · 백틱 · HTML 주석 · \[ 로
 # 시작한 것은 건드리지 않는다. 링크인지 애매하면 그대로 둔다. 대상이 실재할 때만 고친다.
 use strict;
@@ -395,6 +395,16 @@ if ($mode eq 'move') {
     my @paths = map { "$root/$_" } @files;
     for my $dir (@dirs) {
         push @paths, map { "$dir/$_" } grep { /\.md$/ && -f "$dir/$_" } list_dir($dir);
+    }
+
+    # 워크스페이스의 다른 폴더 (docs/ 등) 에서 추적하는 문서. tasks/ · archive/ 는 위에서 따로 본다
+    if (open(my $git, '-|', 'git', '-C', $root, 'ls-files', '-z', '--', '*.md', ':(exclude)tasks', ':(exclude)archive')) {
+        local $/ = "\0";
+        while (my $file = <$git>) {
+            chomp $file;
+            push @paths, "$root/$file" if index($file, '/') > 0 && -f "$root/$file";
+        }
+        close $git;
     }
 
     for my $path (@paths) {
