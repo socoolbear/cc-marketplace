@@ -69,6 +69,8 @@ archive/${MONTH_GLOB}/*/${DOCS_DIR}/*
 CLAUDE_LEGACY_HASHES="644d58437e0d17644a1e82f976f4760880df8ad8d7157182a1726f515e0ea728"
 
 ROOT=""
+UPGRADE_DEFERRED="upgrade 를 미뤘습니다"                  # 원격 때문에 시작하지 못한 upgrade 의 끝줄 — 같은 저장소의 다른 그룹도 같은 이유로 멈춘다
+UPGRADE_UNMOVABLE_LABEL="수동 처리 필요(옮길 수 없음)"   # upgrade 요약에서 옮기지 못한 태스크 앞에 붙는 말
 MONTH_RULES_OK=0   # 달 폴더 규칙이 옛 자리와 같다고 한 번 확인했으면 1 (upgrade 가 태스크마다 다시 묻지 않게)
 
 log() { printf '%s\n' "$*" >&2; }
@@ -125,11 +127,15 @@ usage() {
                                              다 되면 원격 임시 ref 와 .handoff/<ID> 를 지우고 커밋 · push
   upgrade                                    플러그인 업데이트를 워크스페이스에 반영 (멱등). 원격을 먼저 합친 뒤 끝난 태스크를
                                              archive/<끝난 달>/ 로, 색인을 루트로 옮기고 tasks/CLAUDE.md 표식 블록을 최신화해
-                                             그 변경만 커밋 · push. 원격을 확인 · 합치지 못하면 아무것도 바꾸지 않음. 자동 실행 안 됨
+                                             그 변경만 커밋 · push. 원격을 확인 · 합치지 못하면 아무것도 바꾸지 않음. 자동 실행 안 됨.
+                                             한 저장소에 워크스페이스가 여럿이면 (꼭대기와 바로 아래 폴더) 어디서 불러도 모두 차례로 처리하고
+                                             그룹마다 한 줄로 요약 (하나라도 멈추거나 옮기지 못한 태스크가 있으면 종료코드 1).
+                                             하나만 하려면 TASKSPACE_ROOT=<그룹 폴더>
   check                                      upgrade 가 필요하거나 requires.txt 의 필수 항목이 이 장비에 없으면 각각 한 줄로 출력.
                                              cwd 가 태스크 안이고 하위 세션이 아니면 progress.md 가 상한을 넘었거나
                                              (없고 notes.md 가 40KB 를 넘으면) 한 줄
                                              (읽기 전용, 세션 시작 훅용). 워크스페이스 밖이거나 알릴 것이 없으면 아무것도 출력하지 않는다.
+                                             워크스페이스를 묶은 저장소의 꼭대기에서는 upgrade 가 남은 그룹 이름만 한 줄로.
                                              항상 종료코드 0
   requires                                   requires.txt 의 선언 전체 (optional 포함) 와 이 장비의 상태를 표로 출력 (읽기 전용, 항상 종료코드 0)
 
@@ -162,6 +168,21 @@ find_root() {
     fi
     [[ "${dir}" == "/" ]] && return 1
     dir="$(dirname "${dir}")"
+  done
+}
+
+# 저장소 꼭대기 자신과 바로 아래 폴더 가운데 세팅된 taskspace 루트 (tasks/ 가 있음) 를 한 줄씩. 다른 git 저장소 · worktree 인 폴더는 뺀다
+repo_roots() {
+  local top=$1 dir
+
+  if is_root "${top}" && [[ -d "${top}/tasks" ]]; then
+    printf '%s\n' "${top}"
+  fi
+
+  for dir in "${top}"/*/; do
+    dir="${dir%/}"
+    [[ -d "${dir}/tasks" && ! -L "${dir}" && ! -e "${dir}/.git" ]] || continue
+    ! is_root "${dir}" || printf '%s\n' "${dir}"
   done
 }
 
@@ -2560,7 +2581,7 @@ upgrade_task_ids() {
 uncommitted_files() {
   {
     git -C "${ROOT}" -c core.quotePath=false diff --name-only --relative --no-renames --diff-filter=d HEAD -- "$1" 2>/dev/null
-    git -C "${ROOT}" -c core.quotePath=false ls-files --others --exclude-standard -- "$1" 2>/dev/null
+    git -C "${ROOT}" -c core.quotePath=false ls-files --others --exclude-standard -- "$1" 2>/dev/null || true
   } | awk '!seen[$0]++'
 }
 
@@ -2665,7 +2686,7 @@ report_uncommitted_archived() {
   local id ids
 
   ids="$(git -C "${ROOT}" -c core.quotePath=false status --porcelain --untracked-files=all -- archive 2>/dev/null \
-    | sed -n "s|^.. \"\{0,1\}\(.*/\)\{0,1\}archive/${MONTH_GLOB}/\([^/]*\)/.*|\2|p" | LC_ALL=C sort -u)"
+    | sed -n "s|^.. \"\{0,1\}\(.*/\)\{0,1\}archive/${MONTH_GLOB}/\([^/]*\)/.*|\2|p" | LC_ALL=C sort -u)" || return 0
 
   while IFS= read -r id; do
     [[ -z "${id}" ]] || log "ℹ️  [${id}] 달 폴더에 커밋하지 않은 변경이 있습니다 — 'commit ${id}' 로 올리세요"
@@ -2683,7 +2704,7 @@ cmd_upgrade() {
   UPGRADE_EDITED=""
   UPGRADE_MOVED=()
   UPGRADE_UNMOVABLE=()
-  upgrade_sync_remote || die 1 "upgrade 를 미뤘습니다 (위 사유) — 아무것도 옮기지 않았습니다"
+  upgrade_sync_remote || die 1 "${UPGRADE_DEFERRED} (위 사유) — 아무것도 옮기지 않았습니다"
   clean_stale_temps
   fill_default_ignores
 
@@ -2750,7 +2771,83 @@ cmd_upgrade() {
     log "⚠️  기록이 두 곳에 있는 태스크: ${id} — 견줘 보고 하나만 남기세요"
   done < <(duplicate_tasks)
 
-  log "✅ upgrade 요약: 달 폴더로 옮김 ${#UPGRADE_MOVED[@]}건${skipped_cwd:+ · cwd 로 건너뜀: ${skipped_cwd}}${idle_list:+ · 수동 처리 필요(완료 일시 없는 idle): ${idle_list}}$([[ ${#UPGRADE_UNMOVABLE[@]} -eq 0 ]] || printf ' · 수동 처리 필요(옮길 수 없음): %s' "${UPGRADE_UNMOVABLE[*]}") · CLAUDE.md: ${claude_result}"
+  log "✅ upgrade 요약: 달 폴더로 옮김 ${#UPGRADE_MOVED[@]}건${skipped_cwd:+ · cwd 로 건너뜀: ${skipped_cwd}}${idle_list:+ · 수동 처리 필요(완료 일시 없는 idle): ${idle_list}}$([[ ${#UPGRADE_UNMOVABLE[@]} -eq 0 ]] || printf ' · %s: %s' "${UPGRADE_UNMOVABLE_LABEL}" "${UPGRADE_UNMOVABLE[*]}") · CLAUDE.md: ${claude_result}"
+}
+
+# upgrade 가 처리할 루트를 한 줄씩 — 지금 루트가 든 저장소 (루트 밖이면 cwd 의 저장소) 의 루트 모두.
+# 저장소가 없거나 지금 루트가 찾는 범위 밖이면 지금 루트 하나. TASKSPACE_ROOT 를 주면 그 하나
+upgrade_roots() {
+  local current="" top="" root roots="" found=0
+
+  current="$(find_root 2>/dev/null)" || current=""
+  if [[ -z "${TASKSPACE_ROOT:-}" ]]; then
+    top="$(git -C "${current:-.}" rev-parse --show-toplevel 2>/dev/null)" || top=""
+  fi
+
+  if [[ -n "${top}" ]]; then
+    while IFS= read -r root; do
+      # 지금 루트는 cwd 와 같은 표기로 둔다 — cwd 가 든 태스크를 옮기지 않는 판정이 경로 글자를 견준다
+      if [[ -n "${current}" && "${root}" -ef "${current}" ]]; then
+        root="${current}"
+        found=1
+      fi
+      roots="${roots}${root}"$'\n'
+    done < <(repo_roots "${top}")
+  fi
+
+  if [[ -n "${current}" && "${found}" -eq 0 ]]; then
+    roots="${current}"$'\n'
+  fi
+
+  printf '%s' "${roots}"
+}
+
+# 같은 저장소의 워크스페이스를 모두 upgrade 한다. 하나면 그대로 돌리고, 여럿이면 전역 상태가 섞이지 않게 그룹마다 자기 스크립트를 따로 부른다
+cmd_upgrade_all() {
+  local root roots=() output status line summary="" failed=0 deferred=0
+
+  while IFS= read -r root; do
+    roots+=("${root}")
+  done < <(upgrade_roots)
+
+  if [[ ${#roots[@]} -le 1 ]]; then
+    [[ ${#roots[@]} -eq 0 ]] || TASKSPACE_ROOT="${roots[0]}"
+    cmd_upgrade
+    return
+  fi
+
+  output="$(mktemp)" || die 1 "임시 파일을 만들지 못했습니다"
+
+  for root in "${roots[@]}"; do
+    # 원격 확인 · 합치기는 저장소 전체의 일이라 남은 그룹도 같은 이유로 멈춘다
+    if [[ "${deferred}" -eq 1 ]]; then
+      failed=$((failed + 1))
+      summary="${summary}  ⛔ ${root##*/}: 위와 같은 이유로 미룸"$'\n'
+      continue
+    fi
+
+    log "── [${root##*/}]"
+    status=0
+    TASKSPACE_ROOT="${root}" /bin/bash "${SCRIPT_DIR}/taskspace.sh" upgrade 2>&1 | tee "${output}" >&2 || status=$?
+    line="$(sed -n 's/^✅ upgrade 요약: //p' "${output}" | tail -n 1)"
+
+    if [[ "${status}" -ne 0 ]]; then
+      failed=$((failed + 1))
+      line="$(grep '^❌ ' "${output}" | tail -n 1)" || line="❌ 멈춤 (종료코드 ${status})"
+      summary="${summary}  ⛔ ${root##*/}: ${line#❌ }"$'\n'
+      [[ "${line}" != "❌ ${UPGRADE_DEFERRED}"* ]] || deferred=1
+    elif [[ "${line}" == *"${UPGRADE_UNMOVABLE_LABEL}"* ]]; then
+      failed=$((failed + 1))
+      summary="${summary}  ⚠️  ${root##*/}: ${line}"$'\n'
+    else
+      summary="${summary}  ✅ ${root##*/}: ${line}"$'\n'
+    fi
+  done
+
+  rm -f -- "${output}"
+  log "── 그룹 ${#roots[@]}개 중 $((${#roots[@]} - failed))개 끝남"
+  log "${summary%$'\n'}"
+  [[ "${failed}" -eq 0 ]] || exit 1
 }
 
 # 이미 추적 중인 archive 하위 폴더 (archive/<ID>/<폴더>/ · archive/<달>/<ID>/<폴더>/) 의 수. 태스크 문서 자리 (_docs/) 는 규칙대로 추적되는 것이라 세지 않는다. git repo 밖이면 0
@@ -3095,15 +3192,31 @@ cmd_requires() {
   return 0
 }
 
+# 워크스페이스를 묶은 저장소의 꼭대기에서 연 세션에, upgrade 가 남은 그룹 이름을 한 줄로 (cmd_check 용)
+groups_notice() {
+  local top root names=""
+
+  [[ -z "${TASKSPACE_ROOT:-}" ]] || return 0
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
+  [[ "$(pwd -P)" == "$(cd "${top}" && pwd -P)" ]] || return 0
+
+  while IFS= read -r root; do
+    [[ -z "$(ROOT="${root}"; MONTH_RULES_OK=0; upgrade_reasons 2>/dev/null)" ]] || names="${names}${names:+, }${root##*/}"
+  done < <(repo_roots "${top}")
+
+  [[ -n "${names}" ]] || return 0
+  printf 'taskspace 워크스페이스를 묶은 저장소 (%s) 의 그룹에 플러그인 업데이트 반영이 남아 있습니다: %s. 사용자에게 한 줄로 알리고, 수락하면 taskspace 스킬의 upgrade 를 여기에서 한 번 실행하세요 (그룹을 모두 처리합니다).\n' "${top}" "${names}"
+}
+
 # 세션 시작 훅이 부른다. 워크스페이스 안에서 연 세션이면 한 줄 안내를 stdout 으로 (세션 컨텍스트에 실린다):
 # upgrade 사유가 있으면 한 줄, requires.txt 의 필수 항목이 이 장비에 없으면 한 줄. 둘은 서로 막지 않는다.
 # 파일을 만들거나 고치지 않는다 (require_root 를 쓰지 않는 이유). 훅이 세션을 방해하지 않게 항상 exit 0
 cmd_check() {
   local reasons duplicates
 
-  ROOT="$(find_root 2>/dev/null)" || return 0
+  ROOT="$(find_root 2>/dev/null)" || { groups_notice 2>/dev/null || true; return 0; }
   # repos.txt 만 우연히 있는 다른 프로젝트를 워크스페이스로 보지 않는다 (세팅된 워크스페이스에는 tasks/ 가 있다)
-  [[ -d "${ROOT}/tasks" ]] || return 0
+  [[ -d "${ROOT}/tasks" ]] || { groups_notice 2>/dev/null || true; return 0; }
   # TASKSPACE_ROOT 를 전역으로 둔 장비에서, 워크스페이스 밖에서 연 세션에는 알리지 않는다
   case "$(pwd -P)/" in
     "$(cd "${ROOT}" && pwd -P)/"*) ;;
@@ -5103,7 +5216,7 @@ case "${cmd}" in
   docs)  cmd_docs "$@" ;;
   statusline-link) cmd_statusline_link "$@" ;;
   handoff) cmd_handoff "$@" ;;
-  upgrade) cmd_upgrade ;;
+  upgrade) cmd_upgrade_all ;;
   check) cmd_check ;;
   requires) cmd_requires ;;
   -h|--help|help) usage ;;

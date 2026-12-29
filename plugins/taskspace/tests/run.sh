@@ -2793,6 +2793,152 @@ testSameUntracked() {
   check "내용이 같은 미추적 파일: 지운 뒤 됨" "0" "${rc}"
 }
 
+# moGroups <이름> — 그룹 둘 (옛 자리의 끝난 태스크 하나씩) 과 루트가 아닌 폴더 하나, 다른 저장소 하나가 있는 저장소를 만들어 push
+moGroups() {
+  local base="${MO}/$1" top="${MO}/$1/one" group
+
+  mkdir -p "${base}"
+  git init -q --bare "${base}/remote.git"
+  git init -q "${top}"
+  for group in grpA grpB; do
+    runTs "${top}" init "${top}/${group}" >/dev/null 2>&1
+    runTs "${top}/${group}" new "${group}-1" >/dev/null 2>&1
+    moOld "${top}/${group}"
+    moTask "${top}/${group}/archive/${group}-9" "2026-05-06 10:00"
+    : >>"${top}/${group}/repos.txt"
+  done
+  mkdir -p "${top}/docs/tasks"
+  echo "문서" >"${top}/docs/tasks/memo.md"
+  moCommit "${top}" "옛 구조"
+  git -C "${top}" remote add origin "file://${base}/remote.git"
+  git -C "${top}" push -q -u origin HEAD 2>/dev/null
+
+  # 바로 아래의 다른 저장소는 워크스페이스처럼 생겼어도 이 저장소의 그룹이 아니다
+  git init -q "${top}/other"
+  mkdir -p "${top}/other/.bares"
+  moTask "${top}/other/archive/O-9" "2026-05-06 10:00"
+}
+
+# upgrade 한 번이 저장소의 그룹을 모두 처리한다 — 부른 자리와 무관하게
+testGroupUpgrade() {
+  local name="groups-$1" top="${MO}/groups-$1/one" from out rc
+
+  moGroups "${name}"
+  case "$1" in
+    top)   from="${top}" ;;
+    group) from="${top}/grpB" ;;
+    task)  from="${top}/grpA/tasks/grpA-1" ;;
+    code)
+      moRepo "${name}" "${top}/grpA"
+      runTs "${top}/grpA" new grpA-2 app >/dev/null 2>&1
+      from="${top}/grpA/tasks/grpA-2/app"
+      ;;
+  esac
+
+  out="$(runTs "${from}" upgrade 2>&1)" && rc=0 || rc=$?
+  check "그룹 upgrade ($1): 종료코드" "0" "${rc}"
+  checkContains "그룹 upgrade ($1): 첫 그룹" "grpA/archive/2026-05/grpA-9/notes.md" "$(moRemoteFiles "${name}")"
+  checkContains "그룹 upgrade ($1): 둘째 그룹" "grpB/archive/2026-05/grpB-9/notes.md" "$(moRemoteFiles "${name}")"
+  check "그룹 upgrade ($1): 커밋은 그룹마다 하나" "2" "$(git -C "${MO}/${name}/remote.git" log --format=%s | grep -c '달 폴더로 옮김')"
+  check "그룹 upgrade ($1): 그룹마다 요약 한 줄" "2" "$(grep -c '^  ✅ grp[AB]: 달 폴더로 옮김 1건' <<<"${out}")"
+  check "그룹 upgrade ($1): 그룹 이름을 앞에" "2" "$(grep -c '^── \[grp[AB]\]' <<<"${out}")"
+  check "그룹 upgrade ($1): 다른 저장소는 그대로" "있음" "$(exists "${top}/other/archive/O-9/notes.md")"
+  check "그룹 upgrade ($1): 루트가 아닌 폴더는 그대로" "memo.md" "$(ls "${top}/docs/tasks")"
+}
+
+# TASKSPACE_ROOT 면 하나만, 단독 워크스페이스의 출력은 그대로, 한 그룹이 멈춰도 나머지는 끝난다
+testGroupStops() {
+  local top="${MO}/groups-stop/one" alone="${MO}/alone/one" out rc
+
+  moGroups groups-stop
+  out="$(cd "${top}" && TASKSPACE_ROOT="${top}/grpB" HOME="${FAKE_HOME}" /bin/bash "${TS}" upgrade 2>&1)"
+  check "TASKSPACE_ROOT: 그 그룹만" "있음 있음" "$(exists "${top}/grpA/archive/grpA-9") $(exists "${top}/grpB/archive/2026-05/grpB-9")"
+  checkLacks "TASKSPACE_ROOT: 그룹 요약 없음" "── " "${out}"
+
+  # 옮길 수 없는 태스크가 있는 그룹
+  moTask "${top}/grpA/archive/grpA-8" "언젠가"
+  moTask "${top}/grpB/archive/grpB-8" "2026-06-06 10:00"
+  moCommit "${top}/grpA" "하나씩 더"
+  out="$(runTs "${top}" upgrade 2>&1)" && rc=0 || rc=$?
+  check "옮길 수 없는 그룹: 종료코드" "1" "${rc}"
+  check "옮길 수 없는 그룹: 나머지 그룹은 끝남" "있음" "$(exists "${top}/grpB/archive/2026-06/grpB-8")"
+  checkContains "옮길 수 없는 그룹: 요약" "⚠️  grpA: " "${out}"
+  checkContains "옮길 수 없는 그룹: 태스크 이름" "grpA-8" "$(tail -2 <<<"${out}")"
+
+  # 앞 그룹이 도중에 멈춤 — 커밋 훅이 그 그룹의 커밋만 막는다
+  moTask "${top}/grpA/archive/grpA-7" "2026-07-06 10:00"
+  moTask "${top}/grpB/archive/grpB-7" "2026-07-06 10:00"
+  moCommit "${top}" "하나씩 더"
+  printf '#!/bin/sh\n! git diff --cached --name-only | grep -q ^grpA/\n' >"${top}/.git/hooks/pre-commit"
+  chmod +x "${top}/.git/hooks/pre-commit"
+  out="$(runTs "${top}" upgrade 2>&1)" && rc=0 || rc=$?
+  check "멈춘 그룹: 종료코드" "1" "${rc}"
+  checkContains "멈춘 그룹: 요약" "⛔ grpA: 커밋 실패" "${out}"
+  checkContains "멈춘 그룹: 나머지는 올라감" "grpB/archive/2026-07/grpB-7/notes.md" "$(moRemoteFiles groups-stop)"
+  rm "${top}/.git/hooks/pre-commit"
+
+  # 원격 확인 실패는 저장소 전체의 일 — 한 번만 길게 알린다
+  git -C "${top}" remote set-url origin "file://${MO}/groups-stop/없는 곳.git"
+  out="$(runTs "${top}" upgrade 2>&1)" && rc=0 || rc=$?
+  check "원격 확인 실패: 종료코드" "1" "${rc}"
+  check "원격 확인 실패: 까닭은 한 번" "1" "$(grep -c '\[offline\]' <<<"${out}")"
+  checkContains "원격 확인 실패: 남은 그룹" "⛔ grpB: 위와 같은 이유로 미룸" "${out}"
+
+  moInit alone
+  moOld "${alone}"
+  moTask "${alone}/archive/A-1" "2026-05-06 10:00"
+  moPush "${alone}" "옛 구조"
+  out="$(runTs "${alone}" upgrade 2>&1)" && rc=0 || rc=$?
+  check "단독 워크스페이스: 종료코드" "0" "${rc}"
+  check "단독 워크스페이스: 옮김" "있음" "$(exists "${alone}/archive/2026-05/A-1/notes.md")"
+  checkLacks "단독 워크스페이스: 그룹 줄 없음" "── " "${out}"
+  checkContains "단독 워크스페이스: 끝줄 그대로" "✅ upgrade 요약: " "$(tail -1 <<<"${out}")"
+  rm -rf "${MO}/alone/plain" && mkdir -p "${MO}/alone/plain/.bares" "${MO}/alone/plain/tasks"
+  moTask "${MO}/alone/plain/archive/A-1" "2026-05-06 10:00"
+  runTs "${MO}/alone/plain" upgrade >/dev/null 2>&1
+  check "git 이 아닌 워크스페이스: 옮김" "있음" "$(exists "${MO}/alone/plain/archive/2026-05/A-1/notes.md")"
+  runTs "${MO}/groups-stop" upgrade >/dev/null 2>&1 && rc=0 || rc=$?
+  check "워크스페이스가 없는 곳: 종료코드 그대로" "2" "${rc}"
+}
+
+# 둘째 장비도 꼭대기에서 한 번이면 같은 결과가 된다
+testGroupSecondClone() {
+  local base="${MO}/groups-two" one="${MO}/groups-two/one" two="${MO}/groups-two/two" group
+
+  moGroups groups-two
+  moClone groups-two two
+  for group in grpA grpB; do
+    mkdir -p "${two}/${group}/archive/${group}-9/attachments"
+    echo "${group} 첨부" >"${two}/${group}/archive/${group}-9/attachments/raw.txt"
+  done
+  runTs "${one}" upgrade >/dev/null 2>&1
+  runTs "${two}" upgrade >/dev/null 2>&1
+  check "둘째 clone: 같은 커밋" "$(git -C "${one}" rev-parse HEAD)" "$(git -C "${two}" rev-parse HEAD)"
+  check "둘째 clone: 원격과도 같음" "$(git -C "${base}/remote.git" rev-parse HEAD)" "$(git -C "${two}" rev-parse HEAD)"
+  check "둘째 clone: 남은 변경 없음" "" "$(git -C "${two}" status --porcelain)"
+  check "둘째 clone: 그룹마다 첨부도 모음" "grpA 첨부 grpB 첨부" \
+    "$(cat "${two}/grpA/archive/2026-05/grpA-9/attachments/raw.txt") $(cat "${two}/grpB/archive/2026-05/grpB-9/attachments/raw.txt")"
+}
+
+# 꼭대기에서 연 세션에는 upgrade 가 남은 그룹 이름을, 그룹 안에서는 자기 것만 알린다
+testGroupCheck() {
+  local top="${MO}/groups-check/one" plain="${MO}/groups-check/plain" out
+
+  moGroups groups-check
+  (cd "${top}" && TASKSPACE_ROOT="${top}/grpB" HOME="${FAKE_HOME}" /bin/bash "${TS}" upgrade) >/dev/null 2>&1
+  out="$(runTs "${top}" check 2>&1)"
+  checkContains "꼭대기 check: 남은 그룹" "남아 있습니다: grpA. " "${out}"
+  check "꼭대기 check: 한 줄" "1" "$(grep -c . <<<"${out}")"
+  check "그룹 안 check: 자기 것만" "" "$(runTs "${top}/grpB" check 2>&1)"
+  check "루트가 아닌 폴더 check: 조용" "" "$(runTs "${top}/docs" check 2>&1)"
+  runTs "${top}" upgrade >/dev/null 2>&1
+  check "끝난 뒤 꼭대기 check: 조용" "" "$(runTs "${top}" check 2>&1)"
+
+  git init -q "${plain}"
+  mkdir -p "${plain}/app/tasks" "${plain}/lib"
+  check "무관한 저장소 check: 조용" "" "$(runTs "${plain}" check 2>&1)"
+}
+
 # 다른 장비에서 옮겨진 뒤 남은 파일 — 모으되, 같은 이름의 다른 내용은 지우지 않는다
 testLeftover() {
   local ws="${MO}/left/one" out
@@ -2996,6 +3142,7 @@ parts=(
   testUpgradeLayout testUpgradeResume testUpgradeStops testExposedFile testLeftover testCheckReasons testIgnoreMerge testIndexMerge
   testMergeKeepsRecords testUntrackedStays testExposedMoves testSameContentEdit testUncommittedMove testTaskLeftover testLinkForms testUpgradeEdited testStaleTemps
   testDivergedMoves testDuplicateNotice testLeftoverRepo testHiddenIndex testHiddenButTracked testSameUntracked
+  "testGroupUpgrade top" "testGroupUpgrade group" "testGroupUpgrade task" "testGroupUpgrade code" testGroupStops testGroupSecondClone testGroupCheck
   "testTwoMachines beforePull" "testTwoMachines afterPull" "testTwoMachines indexCommitted" "testTwoMachines onlyThere"
 )
 
