@@ -2,6 +2,16 @@
 
 최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절.
 
+## 2026-12-29 — 스크립트 시험을 더한다 (1.0.0, 동작 변경 없음)
+
+자료: 2026-12-28 주간 점검 보고 — 스크립트 둘이 있는데 `tests/run.sh` 도, 두지 않는 이유도 없다는 지적.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 (시험) | `tests/run.sh` · `tests/test_transcripts.py` 19건 — 지어낸 기록으로 `extract_transcript.py` 가 남기고 빼는 것과 `list_sessions.py` 의 순서 · 집계 · 현재 세션 제외 · 종료 코드를 본다 | 스크립트를 잠깐 망가뜨려 시험이 실패하는 것을 확인했다. 지어낸 기록이라 우리 스크립트의 회귀만 잡고, Claude Code 가 기록 형식을 바꾼 것은 잡지 못한다. 지금 형식의 실제 기록 셋은 손으로 돌려 읽히는 것을 보았다 | 기록 형식이 바뀌어 이어받기가 깨지면 그 모양을 시험에 더한다 |
+| 보류 | `extract_transcript.py` 가 `<command-message>` 로 시작하는 슬래시 명령을 줄이지 못하고 태그째 남긴다 (`<command-name>` 으로 시작할 때만 줄인다) | 시험을 쓰다 찾았다. 태그가 남을 뿐 내용은 빠지지 않아 요약은 된다. 이번에는 동작을 바꾸지 않기로 했다 | 다음에 이 스크립트를 고칠 때, 또는 요약이 태그 때문에 틀리면 |
+| 기록 | eval 추가 안 함, 버전 그대로 | 시험만 더했다 | — |
+
 ## 2026-11-02 — 공식 "이전 대화 조회" 문구 검토 (1.0.0, 변경 없음)
 
 자료: Claude Code CHANGELOG (https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md — "Added a warning on Pro and Max plans when resuming an inactive conversation … start a new conversation and Claude can look up the previous one if you refer to it"), 공식 문서 https://code.claude.com/docs/en/sessions.md · https://code.claude.com/docs/en/interactive-mode.md#session-recap. 정기 sweep 이 후보로 올림.
