@@ -56,7 +56,7 @@ description: "하네스 개선 — 자료 반영, 최신 자료 찾아서 반영
 
 특정 플러그인 · 스킬을 고르게 하지 않고 **자동 판단**한다. 모호하면 전체 장비로 본다. `--scope repo` 는 쓰기 범위만 저장소로 제한하고 `~/.claude/projects` 사용 기록 · `~/.claude/settings.json` 은 읽기 전용 참고로만 본다.
 
-점검 결과는 [`references/checks.md`](references/checks.md) 의 소유표대로 모은다. 저장소 검사는 각 저장소 CI 와 필요할 때 `bash scripts/verify.sh`, 같은 저장소 점검은 `bash scripts/health.sh` (수동 · 온디맨드), 장비 점검은 내 dotfiles 관리 장비의 로컬 주 1회 `machine-check-scheduled.sh` 보고서만 본다. `analyze --usage --json` 은 진단 데이터로만 쓴다. `health.sh` · `verify.sh` · `analyze` 를 매번 전부 돌리지 않고 범위에 맞는 것만 부른다.
+점검 결과는 [`references/checks.md`](references/checks.md) 의 소유표대로 모은다. 저장소 검사는 각 저장소 CI 와 필요할 때 `bash scripts/verify.sh`, 같은 저장소 점검은 `bash scripts/health.sh` (읽기 전용), 장비 점검은 내 dotfiles 관리 장비의 로컬 주 1회 `machine-check-scheduled.sh` 보고서만 본다. cc-marketplace 월간 전체 점검 보고서가 있으면 함께 본다. `analyze --usage --json` 은 진단 데이터로만 쓴다. `health.sh` · `verify.sh` · `analyze` 를 매번 전부 돌리지 않고 범위에 맞는 것만 부른다.
 
 ### 3. 전체 대조
 
@@ -156,6 +156,6 @@ description: "하네스 개선 — 자료 반영, 최신 자료 찾아서 반영
 - 승인 없이 파일 삭제 · 초기화 · 되돌릴 수 없는 변경을 하지 않는다
 - 검증이 하나라도 실패한 cc-marketplace 변경을 병합하지 않는다
 - 설치 캐시 (`~/.claude/plugins/cache/…`) · 설치본을 직접 수정하지 않는다
-- cc-marketplace 플러그인을 설치한 다른 사람에게 로컬 예약 (launchd · cron) · 주기 점검을 심지 않는다. 점검은 이 스킬을 부를 때만 실행한다
+- cc-marketplace 플러그인을 설치한 다른 사람에게 로컬 예약 (launchd · cron) · 주기 점검을 심지 않는다. 그 장비에서는 이 스킬을 부를 때만 점검한다
 - 공개 저장소에 회사 · 프로젝트 고유 규칙 · 실제 장비 경로를 넣지 않는다
 - 새 플러그인은 `skill-creator` 또는 `plugin-authoring` 절차로 안내한다

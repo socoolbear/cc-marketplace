@@ -431,6 +431,8 @@ testScopeBoundary() {
     checkContains "경계: checks.md unusedSkills 표현 통일" "unusedSkills" "${content}"
     checkContains "경계: checks.md 스킬 단위 검토 후보(개별 삭제 아님) 표현" "스킬 단위 검토 후보(개별 삭제 아님)" "${content}"
     checkNotContains "경계: checks.md 스킬 제거 후보 표현 없음" "스킬 제거 후보" "${content}"
+    checkContains "경계: checks.md 월간 전체 점검은 켜 둔 한 대의 로컬 예약" "| cc-marketplace 원본의 월간 전체 점검 (아래 「전체 점검 항목」) | 내 dotfiles 가 관리하는 장비 가운데 켜 둔 한 대의 로컬 예약 (launchd) |" "${content}"
+    checkContains "경계: checks.md 다른 사람 장비에는 예약을 심지 않음" "| 다른 사람 장비의 주기 점검 예약 | 없음 | **심지 않는다** — 이 플러그인을 설치한 제3자에게 launchd · cron 을 만들지 않는다 |" "${content}"
 
     content="$(cat "${targets}")"
     checkContains "경계: targets.md 가 rebuild analysis.md 를 원본으로 가리킴" "skills/harness-rebuild/references/analysis.md" "${content}"

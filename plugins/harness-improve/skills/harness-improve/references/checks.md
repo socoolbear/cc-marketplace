@@ -7,14 +7,15 @@
 | 점검 | 소유자 | 언제 도나 | 부르는 법 |
 |---|---|---|---|
 | 저장소 검사 (매니페스트 JSON · 버전 일치 · 스킬 링크 · 임시 폴더 지우기 보호 · 플러그인 시험, cc-marketplace 는 시험 묶음 유무도) | `dotfiles` · `cc-marketplace` 저장소의 CI | push · PR, 주 1회 예약, 손 실행 | CI (`.github/workflows/verify.yml`), 손으로는 각 repo 에서 `bash scripts/verify.sh` |
-| 저장소 상태 점검 (최근 CI · 지워진 이름 참조 · `--verify`) | 사람 또는 harness-improve | **수동 · 온디맨드** — 주기 실행에 연결하지 않는다 | `bash scripts/health.sh` (`--verify` 를 주면 `verify.sh` 도 돈다) |
+| 저장소 상태 점검 (최근 CI · 지워진 이름 참조 · `--verify`) | 사람 또는 harness-improve | **수동 · 온디맨드** — 주기 실행에서는 아래 월간 전체 점검만 읽기 전용으로 부른다 | `bash scripts/health.sh` (`--verify` 를 주면 `verify.sh` 도 돈다) |
 | 로컬 주기 장비 점검 (`machine.sh` + 기존 자동 수리 + `doctor.sh --device-only` + analyze 진단) | 내 dotfiles 가 관리하는 장비의 로컬 예약 (launchd, 주 1회) | 주 1회 예약만 (`machine-check-scheduled.sh`) | 보고서 `~/.local/state/dotfiles-machine-check/report.json` · `report.md` 를 읽는다 |
 | 세션 훅 (배포 확인 · 규칙 복사 · session start 알림 등) | 훅이 설치된 세션 | 세션 안 즉시 — 주기 점검이 아니다 | 직접 점검 대상으로 돌리지 않는다 |
 | 스킬 비용 · 사용 기록 진단 (`analyze --usage`) | `harness-rebuild` `analyze` | 진단 데이터로만 | 아래 호출 방법 |
-| cc-marketplace 원본의 로컬 주기 검사 | 없음 | 두지 않는다 (저장소 검사는 CI) | — |
+| cc-marketplace 원본의 월간 전체 점검 (아래 「전체 점검 항목」) | 내 dotfiles 가 관리하는 장비 가운데 켜 둔 한 대의 로컬 예약 (launchd) | 월 1회 (`harness-monthly-check.sh`). 기본은 꺼짐 | 보고서 `~/.local/state/harness-monthly-check/report.md` 를 읽는다 |
 | 다른 사람 장비의 주기 점검 예약 | 없음 | **심지 않는다** — 이 플러그인을 설치한 제3자에게 launchd · cron 을 만들지 않는다 | 이 스킬을 부를 때만 실행 |
 
-- `health.sh` 는 **수동 · 온디맨드** 도구다. 주기 실행에 연결하지 않는다.
+- `health.sh` 는 **수동 · 온디맨드** 도구다. 주기 실행에서는 월간 전체 점검만 `--verify` 없이 읽기 전용으로 부른다.
+- 월간 전체 점검은 저장소를 새로 clone 해 읽기 도구만 준 Claude 로 훑는다. 아무것도 고치지 않고 PR 도 만들지 않는다. 새 지적이 있을 때만 메일을 보낸다.
 - `analyze` 결과는 **진단 데이터로만** 쓴다. 미사용 후보 · 짧은 description 같은 휴리스틱은 `[FAIL]` · `[WARN]` 으로 올리지 않고 메일 트리거가 아니다.
 - 로컬 주기 점검 보고서에는 analyze 상태가 `ok` · `missing` · `error` 로 붙을 수 있다. `missing` 이어도 계속 진행하고 "확인 불가" 로 다룬다.
 
@@ -52,7 +53,7 @@ PY
 
 ```bash
 bash scripts/verify.sh        # cc-marketplace 또는 dotfiles repo 루트에서
-bash scripts/health.sh        # 수동 · 온디맨드
+bash scripts/health.sh        # 읽기 전용
 bash scripts/health.sh --verify
 ```
 
@@ -60,9 +61,15 @@ bash scripts/health.sh --verify
 
 `~/.local/state/dotfiles-machine-check/report.json` 이 있으면 `sources.machine` · `sources.doctor` · `sources.analyze` 와 `summary` 를 읽는다. 비밀 값 · 토큰은 들어 있지 않다. 필요하면 `doctor.sh --device-only` · `machine.sh` 를 직접 부른다.
 
+### 월간 전체 점검 보고서
+
+`~/.local/state/harness-monthly-check/report.md` 가 있으면 추천을 읽어 제안의 재료로 쓴다. 점검한 날짜를 먼저 보고, 그 뒤 고쳐진 것이 있는지 지금 원본과 대조한다. 파일이 없으면 이 장비에서 켜지 않았거나 아직 돌지 않은 것이므로 "확인 불가" 로 적고 계속한다.
+
 ## 전체 점검 항목 (전체 훑기 · 주기 점검)
 
 전체를 얕게 훑을 때는 플러그인마다 아래를 보고 **후보만** 보고한다. 이 목록은 이전 evolve sweep 점검 항목을 빠짐없이 옮긴 것이다. 파일은 승인 전에 쓰지 않는다.
+
+dotfiles 의 월간 점검 스크립트가 아래 표를 읽는다. 이 절의 제목이나 표의 열을 바꾸면 그 점검이 실패로 알리므로 스크립트도 함께 고친다.
 
 얕은 clone (`git rev-parse --is-shallow-repository` 가 `true`) 이면 먼저 `git fetch --unshallow` 하고, 안 되면 커밋 날짜를 쓰는 점검은 확인 불가로 적는다.
 
