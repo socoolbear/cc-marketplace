@@ -6,7 +6,7 @@
 
 | 점검 | 소유자 | 언제 도나 | 부르는 법 |
 |---|---|---|---|
-| 저장소 검사 (매니페스트 JSON · 버전 일치 · 스킬 링크 · 임시 폴더 지우기 보호 · 플러그인 시험) | `dotfiles` · `cc-marketplace` 저장소의 CI | push · PR, 주 1회 예약, 손 실행 | CI (`.github/workflows/verify.yml`), 손으로는 각 repo 에서 `bash scripts/verify.sh` |
+| 저장소 검사 (매니페스트 JSON · 버전 일치 · 스킬 링크 · 임시 폴더 지우기 보호 · 플러그인 시험, cc-marketplace 는 시험 묶음 유무도) | `dotfiles` · `cc-marketplace` 저장소의 CI | push · PR, 주 1회 예약, 손 실행 | CI (`.github/workflows/verify.yml`), 손으로는 각 repo 에서 `bash scripts/verify.sh` |
 | 저장소 상태 점검 (최근 CI · 지워진 이름 참조 · `--verify`) | 사람 또는 harness-improve | **수동 · 온디맨드** — 주기 실행에 연결하지 않는다 | `bash scripts/health.sh` (`--verify` 를 주면 `verify.sh` 도 돈다) |
 | 로컬 주기 장비 점검 (`machine.sh` + 기존 자동 수리 + `doctor.sh --device-only` + analyze 진단) | 내 dotfiles 가 관리하는 장비의 로컬 예약 (launchd, 주 1회) | 주 1회 예약만 (`machine-check-scheduled.sh`) | 보고서 `~/.local/state/dotfiles-machine-check/report.json` · `report.md` 를 읽는다 |
 | 세션 훅 (배포 확인 · 규칙 복사 · session start 알림 등) | 훅이 설치된 세션 | 세션 안 즉시 — 주기 점검이 아니다 | 직접 점검 대상으로 돌리지 않는다 |
@@ -73,8 +73,8 @@ bash scripts/health.sh --verify
 | 결정 기록의 보류 건 중 재검토 조건이 충족됐는가 | 그 보류 건 |
 | 결정 기록이 있는 플러그인에서, 마지막 회차 이후 동작을 바꾼 커밋이 있는데 eval 이 없고 기록에 생략 사유도 없는가 (기록이 없으면 이 점검은 건너뛴다) | 반영 (eval) |
 | 마지막 커밋 (`git log -1 --format=%cs -- plugins/<n> docs/evolution/<n>.md` — 기각만 하고 끝난 회차도 기준이 되도록 기록 파일 포함) 이후 Claude Code CHANGELOG 에 추가된 줄 중 플러그인 · 스킬 · 명령 이름이 들어간 줄이 있는가. CHANGELOG 에는 날짜가 없으므로 기간은 git 이력으로 구한다: `git clone --filter=blob:none --no-checkout --shallow-since=<가장 이른 기준일 - 30일> https://github.com/anthropics/claude-code` (기준일 당일로 자르면 기준 커밋이 빠진다) 후 `git log -1 --format=%H --until=<날짜> -- CHANGELOG.md` 로 기준 커밋을 찾아 `git diff <커밋> HEAD -- CHANGELOG.md` 의 추가 줄을 본다 (GitHub API 는 클라우드 루틴에서 막힌다). 이름이 일반 단어 (`resume` · `extract` · `sessions` 등) 면 줄을 읽고 실제로 관련 있을 때만 올린다 | evolve 권장 → harness-improve 권장 |
-| `hooks/` · `bin/` · `skills/*/scripts/` 에 코드가 있는데 `tests/run.sh` 가 없는가. 결정 기록에 시험을 두지 않는 이유가 있으면 제외 | 반영 (시험) |
-| `health.sh` 의 검증 명령 · CI 실패 (JSON · 버전 일치 · 링크 · 임시 폴더 보호 · 시험), 지워진 플러그인이나 없는 스킬을 가리키는 참조 | 모순 해결 |
+| `hooks/` · `bin/` · `skills/*/scripts/` 에 코드가 있는데 `tests/run.sh` 가 없는가. 결정 기록에 시험을 두지 않는 이유가 있으면 제외. cc-marketplace 는 `scripts/verify.sh` 가 실패로 잡으므로 따로 훑지 않는다 (예외는 `docs/evolution/<플러그인>.md` 의 `시험 없음: <이유>` 로 시작하는 줄) | 반영 (시험) |
+| `health.sh` 의 검증 명령 · CI 실패 (JSON · 버전 일치 · 링크 · 임시 폴더 보호 · 시험 묶음 유무 · 시험), 지워진 플러그인이나 없는 스킬을 가리키는 참조 | 모순 해결 |
 | 마지막 회차 이후 플러그인 · 스킬을 새로 더했거나 `description` 을 바꿨는가 — 아래 「상시 로드 비용 · description 트리거」 로 본다 | 정리 (비대) · 반영 (트리거) |
 
 보고는 위 표의 순서 (deprecate → 미사용 제거 → 보류 재검토 → eval → CHANGELOG → 시험 없음 → 검증 실패 · 참조) 로 상위 5건을 표로: `플러그인 | 후보 판정 | 근거 | 다음 행동 (harness-improve <n>)`. 후보가 없으면 "후보 없음" 한 줄.

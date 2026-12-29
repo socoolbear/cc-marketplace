@@ -4,13 +4,14 @@ socoolbear 의 개인용 Claude Code 플러그인 마켓플레이스. 플러그�
 
 ## 검증 명령 (완료 주장 전 반드시 실행)
 
-`bash scripts/verify.sh` 가 아래 다섯 가지를 한 번에 돈다. push · PR 때 GitHub Actions (`.github/workflows/verify.yml`, macOS 러너) 도 같은 스크립트를 돈다. 주 1회 (월 10:00 KST) 예약 실행과 손 실행 (`workflow_dispatch`) 도 있다 — 예약 실행이 실패하면 GitHub 가 cron 줄을 마지막으로 고친 사람에게 알린다 (계정의 Actions 알림 설정을 따름). 공개 저장소라 60일 동안 활동이 없으면 GitHub 가 예약을 끈다 (Actions 탭에서 다시 켬). 끄려면 Actions 탭에서 이 workflow 를 Disable. macOS 러너를 배정받지 못해 시작도 못 한 실행만 `verify-rerun.yml` 이 다시 돌린다 (처음 실행까지 최대 6회). 시험이 실패한 실행은 다시 돌리지 않는다 — 로그의 `-- 실패한 줄` 로 원인을 찾는다.
+`bash scripts/verify.sh` 가 아래 여섯 가지를 한 번에 돈다. push · PR 때 GitHub Actions (`.github/workflows/verify.yml`, macOS 러너) 도 같은 스크립트를 돈다. 주 1회 (월 10:00 KST) 예약 실행과 손 실행 (`workflow_dispatch`) 도 있다 — 예약 실행이 실패하면 GitHub 가 cron 줄을 마지막으로 고친 사람에게 알린다 (계정의 Actions 알림 설정을 따름). 공개 저장소라 60일 동안 활동이 없으면 GitHub 가 예약을 끈다 (Actions 탭에서 다시 켬). 끄려면 Actions 탭에서 이 workflow 를 Disable. macOS 러너를 배정받지 못해 시작도 못 한 실행만 `verify-rerun.yml` 이 다시 돌린다 (처음 실행까지 최대 6회). 시험이 실패한 실행은 다시 돌리지 않는다 — 로그의 `-- 실패한 줄` 로 원인을 찾는다.
 
 - 매니페스트 JSON 파싱: `.claude-plugin/marketplace.json` 과 각 `plugins/*/.claude-plugin/plugin.json`
 - 버전 일치: 각 `plugins/<n>/.claude-plugin/plugin.json` 의 `version` == `marketplace.json` 의 동명 플러그인 `version`, 목록과 폴더가 같은지 (예외: `workstyle` 은 두 곳 모두 `version` 을 두지 않는다 — 아래 경계)
 - 스킬 내부 링크 실재: 각 `skills/*/` 아래 마크다운의 상대 링크가 실재하는지
 - 임시 폴더 지우기 보호: `mktemp` 로 만든 경로를 `rm -r` 하는 셸 파일이 `mktemp` 실패를 막는지 (빈 값이면 저장소를 지운다)
-- 플러그인 시험: `plugins/*/tests/run.sh`
+- 시험 묶음 유무: `hooks/` · `bin/` · `skills/*/scripts/` 에 코드가 있는 플러그인에 `tests/run.sh` 가 있는지. 두지 않기로 했으면 `docs/evolution/<플러그인>.md` 에 `시험 없음: <이유>` 로 시작하는 줄을 적는다 (이 줄만 예외로 본다)
+- 시험: `scripts/tests/run.sh` (검증 명령 자체) 와 `plugins/*/tests/run.sh`
 
 ## 경계
 

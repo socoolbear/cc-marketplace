@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AGENTS.md 「검증 명령」 다섯 가지를 한 번에 돈다. 로컬과 GitHub Actions 가 같이 쓴다.
+# AGENTS.md 「검증 명령」 여섯 가지를 한 번에 돈다. 로컬과 GitHub Actions 가 같이 쓴다.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -133,8 +133,58 @@ for problem in problems:
 sys.exit(1 if problems else 0)
 PY
 
-echo "== 플러그인 시험"
-for suite in plugins/*/tests/run.sh; do
+echo "== 시험 묶음 유무"
+# plugins/<n>/ 의 hooks · bin · skills/*/scripts 에 코드 (.json .md .txt 가 아닌 파일) 가 있으면 tests/run.sh 가 있어야 한다.
+# 예외는 docs/evolution/<n>.md 에 줄 머리가 "시험 없음: " 이고 이유가 적힌 줄 하나뿐이다 — 그 밖의 글은 해석하지 않는다.
+python3 - <<'PY' || fail "시험 묶음 유무"
+import os, subprocess, sys
+
+listing = subprocess.run(["git", "ls-files", "-z", "-co", "--exclude-standard", "--", "plugins"], capture_output=True, text=True, check=True).stdout
+data_suffixes = (".json", ".md", ".txt")
+exemption = "시험 없음: "
+first_code = {}
+problems = []
+
+
+def is_code(path):
+    parts = path.split("/")
+    in_hooks_or_bin = len(parts) > 3 and parts[2] in ("hooks", "bin")
+    in_skill_scripts = len(parts) > 5 and parts[2] == "skills" and parts[4] == "scripts"
+
+    return (in_hooks_or_bin or in_skill_scripts) and not path.endswith(data_suffixes) and os.path.isfile(path)
+
+
+def is_exempted(name):
+    record = f"docs/evolution/{name}.md"
+
+    if not os.path.isfile(record):
+        return False
+
+    lines = open(record, encoding="utf-8").read().splitlines()
+
+    return any(line.startswith(exemption) and line[len(exemption):].strip() for line in lines)
+
+
+for path in sorted(filter(is_code, listing.split("\0"))):
+    first_code.setdefault(path.split("/")[1], path)
+
+for name, path in sorted(first_code.items()):
+    if os.path.isfile(f"plugins/{name}/tests/run.sh") or is_exempted(name):
+        continue
+
+    problems.append(f'{name}: 코드 ({path}) 가 있는데 tests/run.sh 가 없다 — 시험을 만들거나 docs/evolution/{name}.md 에 "시험 없음: <이유>" 줄을 적는다')
+
+for problem in problems:
+    print(problem)
+
+sys.exit(1 if problems else 0)
+PY
+
+echo "== 시험"
+# 없는 파일 (맞는 것이 없는 glob 포함) 은 건너뛴다. 플러그인에 시험이 없는 것은 위 「시험 묶음 유무」 가 잡는다
+for suite in scripts/tests/run.sh plugins/*/tests/run.sh; do
+  [[ -f "${suite}" ]] || continue
+
   if ! output="$(bash "${suite}" 2>&1)"; then
     echo "-- 실패한 줄 (${suite})"
     echo "${output}" | showFailedLines
