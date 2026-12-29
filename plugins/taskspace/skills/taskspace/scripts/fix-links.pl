@@ -7,7 +7,8 @@
 #   incoming <ROOT> <꼭대기>            옮기지 않은 문서에서, 옮긴 태스크를 가리키다 끊긴 링크를 '<파일>:<줄>␟<링크>␟<새 링크>' 로 출력 (쓰지 않음)
 #
 # 자리와 파일은 ROOT 기준 경로다. 보는 md 는 태스크 폴더 바로 아래와 _docs/ 바로 아래뿐이다 (repo worktree · attachments/ 는 보지 않는다).
-# 고치는 것은 '](../…)' 꼴뿐이고 코드 블록 · 백틱 안은 건드리지 않는다. 대상이 실재할 때만 고친다.
+# 고치는 것은 '../' 로 시작하는 [글자](경로) · [이름]: 경로 · <a href="경로"> 뿐이고, 코드 블록 (들여쓴 것 포함) · 백틱 · HTML 주석 · \[ 로
+# 시작한 것은 건드리지 않는다. 링크인지 애매하면 그대로 둔다. 대상이 실재할 때만 고친다.
 use strict;
 use warnings;
 use Cwd qw(abs_path);
@@ -29,8 +30,7 @@ sub resolve_link {
     for my $part (split m{/}, $link) {
         next if $part eq '' || $part eq '.';
         if ($part eq '..') { pop @parts; next; }
-        $part =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
-        push @parts, $part;
+        push @parts, decode_part($part);
     }
 
     return '/' . join '/', @parts;
@@ -48,14 +48,26 @@ sub relative_path {
     return $path eq '' ? '.' : $path;
 }
 
-# 새 상대 경로를 원래 링크와 같은 표기로 (% 표기 · 끝 '/')
+sub decode_part {
+    my ($part) = @_;
+    $part =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
+    return $part;
+}
+
+# 새 상대 경로를 원래 링크와 같은 표기로. 뒤쪽의 같은 조각은 원래 글자를 그대로 쓰고, 새로 생긴 조각은 링크를 끊는 글자만 % 로 적는다
 sub render_link {
     my ($dir, $target, $link) = @_;
-    my $path = relative_path($dir, $target);
+    my @parts = split m{/}, relative_path($dir, $target);
+    my @written = grep { $_ ne '' && $_ ne '.' } split m{/}, $link;
+    my @kept;
 
-    $path =~ s/([%\s()<>])/sprintf '%%%02X', ord $1/ge if $link =~ /%[0-9A-Fa-f]{2}/;
-    $path .= '/' if $link =~ m{/$};
-    return $path;
+    while (@parts && @written && $parts[-1] ne '..' && decode_part($written[-1]) eq $parts[-1]) {
+        unshift @kept, pop @written;
+        pop @parts;
+    }
+
+    s/([%\s()<>#?])/sprintf '%%%02X', ord $1/ge for @parts;
+    return join('/', @parts, @kept) . ($link =~ m{/$} ? '/' : '');
 }
 
 sub has_generated_mark {
@@ -142,57 +154,159 @@ sub month_task_docs {
     return @files;
 }
 
-# 코드 블록 · 백틱을 뺀 링크마다 <고치는 함수>(경로, 줄 번호) 를 부르고, 돌려준 경로로 바꾼 본문과 바꾼 수를 낸다
-sub rewrite {
-    my ($file, $change) = @_;
-    my ($text, $count, $fence) = ('', 0, undef);
+# 앞 공백의 폭 (탭은 네 칸 자리까지)
+sub indent_width {
+    my ($line) = @_;
+    my $width = 0;
 
-    open my $handle, '<:raw', $file or return (undef, 0);
+    for my $char (split //, ($line =~ /^([ \t]*)/)[0]) {
+        $width += $char eq "\t" ? 4 - $width % 4 : 1;
+    }
+
+    return $width;
+}
+
+# 파일을 [시작 줄, 본문, 링크를 볼지] 덩어리로 나눈다. 코드 블록 (울타리 · 들여쓰기) 과 여러 줄 HTML 주석은 보지 않는 덩어리다.
+# 여러 줄에 걸친 백틱을 알아보게 이어진 줄은 한 덩어리로 묶고, 목록 항목 · 제목 · 표 줄에서 끊는다
+sub split_blocks {
+    my ($handle) = @_;
+    my (@blocks, @items, $fence, $comment);
+    my ($open, $blank, $code) = (0, 1, 0);
 
     while (my $line = <$handle>) {
+        my $skip = sub { push @blocks, [$., $line, 0]; $open = 0; };
+
         if (defined $fence) {
             my ($char, $length) = (substr($fence, 0, 1), length $fence);
             undef $fence if $line =~ /^[\s>]*\Q$char\E{$length,}\s*$/;
-            $text .= $line;
+            $skip->();
             next;
         }
+
+        if ($comment) {
+            $comment = 0 if $line =~ /-->/;
+            $skip->();
+            next;
+        }
+
+        if ($line !~ /\S/) {
+            $skip->();
+            $blank = 1;
+            next;
+        }
+
+        my $indent = indent_width($line);
+        my $is_item = $line =~ /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]/;
+        if ($blank || $is_item) { pop @items while @items && $indent < $items[-1]; }
+
+        if (($blank || $code) && $indent >= (@items ? $items[-1] : 0) + 4) {
+            $skip->();
+            ($blank, $code) = (0, 1);
+            next;
+        }
+
+        ($blank, $code) = (0, 0);
 
         if ($line =~ /^[\s>]*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})/) {
             $fence = $1;
-            $text .= $line;
+            $skip->();
             next;
         }
 
-        my $number = $.;
-        my $replace = sub {
-            my ($whole, $open, $link, $close) = @_;
-            my ($path, $tail) = $link =~ /^([^#]*)(.*)$/s;
-            my $new = $path eq '' ? undef : $change->($path, $number);
-            return $whole unless defined $new && $new ne $path;
-            $count++;
-            return "$open$new$tail$close";
-        };
+        if ($is_item) {
+            my ($marker) = $line =~ /^([ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)/;
+            push @items, length($marker) + $indent - length(($line =~ /^([ \t]*)/)[0]);
+        }
 
-        $line =~ s{
-            (?<code>(?<!`)(?<ticks>`+)(?!`).*?(?<!`)\k<ticks>(?!`))
-          | (?<angle>\]\(<)(?<alink>[^<>\n]+)(?<aclose>>)
-          | (?<open>\]\()(?<link>(?:[^()<>\s]|\([^()\s]*\))+)
-        }{
-            defined $+{code}  ? $+{code}
-          : defined $+{angle} ? $replace->($&, $+{angle}, $+{alink}, $+{aclose})
-          :                     $replace->($&, $+{open}, $+{link}, '')
-        }gex;
-        $text .= $line;
+        $open = 0 if $is_item || $line =~ /^\s*(?:#|\||>)/;
+        if ($open) { $blocks[-1][1] .= $line; } else { push @blocks, [$., $line, 1]; }
+        $open = $line =~ /^\s*(?:#|\|)/ ? 0 : 1;
+
+        # 닫히지 않은 주석이 시작되면 닫힐 때까지 보지 않는다 (백틱 안의 것은 주석이 아니다)
+        (my $plain = $blocks[-1][1]) =~ s/(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)//gs;
+        $plain =~ s/<!--.*?-->//gs;
+        $comment = 1 if $plain =~ /<!--/;
     }
 
+    return @blocks;
+}
+
+# 링크마다 <고치는 함수>(경로, 줄 번호) 를 부르고, 돌려준 경로로 바꾼 본문과 바꾼 수를 낸다.
+# 보는 꼴은 [글자](경로) · [이름]: 경로 · <a href="경로"> 셋이고, 코드 · 백틱 · 주석 · \[ 로 시작한 것은 그대로 둔다
+sub rewrite {
+    my ($file, $change) = @_;
+    my ($text, $count) = ('', 0);
+
+    open my $handle, '<:raw', $file or return (undef, 0);
+    my @blocks = split_blocks($handle);
     close $handle;
+
+    for my $block (@blocks) {
+        my ($first, $body, $visible) = @$block;
+
+        if (!$visible) {
+            $text .= $body;
+            next;
+        }
+
+        my $depth = 0;
+        my $replace = sub {
+            my ($link, $at) = @_;
+            my ($path, $tail) = $link =~ /^([^#?]*)(.*)$/s;
+            my $number = $first + (substr($body, 0, $at) =~ tr/\n//);
+            my $new = $path eq '' ? undef : $change->($path, $number);
+            return $link unless defined $new && $new ne $path;
+            $count++;
+            return "$new$tail";
+        };
+
+        pos($body) = 0;
+        while (pos($body) < length $body) {
+            my $at = pos $body;
+
+            if ($body =~ /\G(`+)/gc) {
+                my $ticks = $1;
+                $text .= $body =~ /\G(.*?(?<!`)\Q$ticks\E(?!`))/gcs ? "$ticks$1" : $ticks;
+            } elsif ($body =~ /\G(<!--.*?(?:-->|\z))/gcs) {
+                $text .= $1;
+            } elsif ($body =~ /\G(\\[[:punct:]])/gc) {
+                $text .= $1;
+            } elsif ($depth == 0 && ($at == 0 || substr($body, $at - 1, 1) eq "\n")
+                && $body =~ /\G([ ]{0,3}\[(?!\^)(?:[^\[\]\\\n]|\\.)+\]:[ \t]*<?)([^\s<>]+)(?=>?[ \t]*(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))?[ \t]*\r?(?:\n|\z))/gc) {
+                my ($open, $link) = ($1, $2);
+                $text .= $open . $replace->($link, $at);
+            } elsif ($body =~ /\G(<a\s(?:[^<>]*?\s)?href\s*=\s*(["']))([^"'<>&]*)(?=\2[^<>]*>)/gci) {
+                my ($open, $link) = ($1, $3);
+                $text .= $open . $replace->($link, $at);
+            } elsif ($body =~ m{\G(</?[A-Za-z][^<>]*>)}gc) {
+                $text .= $1;
+            } elsif ($body =~ /\G\[/gc) {
+                $depth++;
+                $text .= '[';
+            } elsif ($depth && $body =~ /\G(\]\([ \t]*<)([^<>\n]+)(?=>(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\))/gc) {
+                my ($open, $link) = ($1, $2);
+                $depth--;
+                $text .= $open . $replace->($link, $at);
+            } elsif ($depth && $body =~ /\G(\]\([ \t]*)((?:[^()<>\s\\]|\([^()<>\s\\]*\))+)(?=(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\))/gc) {
+                my ($open, $link) = ($1, $2);
+                $depth--;
+                $text .= $open . $replace->($link, $at);
+            } elsif ($body =~ /\G\]/gc) {
+                $depth-- if $depth;
+                $text .= ']';
+            } elsif ($body =~ /\G([^`<\\\[\]\n]+|.)/gcs) {
+                $text .= $1;
+            }
+        }
+    }
+
     return ($text, $count);
 }
 
 sub write_file {
     my ($file, $text) = @_;
     my $permissions = (stat $file)[2] & 07777;
-    my $temporary = "$file.tmp.$$";
+    my $temporary = "$file.fix-links.tmp.$$";
 
     open my $handle, '>:raw', $temporary or die "쓸 수 없습니다: $file\n";
     print {$handle} $text or die "쓸 수 없습니다: $file\n";

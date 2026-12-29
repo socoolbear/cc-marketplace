@@ -1810,6 +1810,11 @@ moClone() {       # moClone <이름> <폴더>
   git clone -q "file://${MO}/$1/remote.git" "${MO}/$1/$2" 2>/dev/null
 }
 
+moRepo() {        # moRepo <이름> <워크스페이스> — 코드 repo app 을 등록
+  [[ -d "${MO}/$1/app.git" ]] || hoRemote "${MO}/$1/app.git"
+  runTs "$2" add "file://${MO}/$1/app.git" >/dev/null 2>&1
+}
+
 moFiles() {       # moFiles <repo> — 추적 파일 목록
   git -C "$1" -c core.quotePath=false ls-files
 }
@@ -2262,6 +2267,332 @@ testExposedFile() {
   checkLacks "규칙을 넣은 뒤: 원격에 없음" "raw.csv" "$(moRemoteFiles exposed)"
 }
 
+# 원격이 더한 자리에 이 장비의 커밋하지 않은 기록이 있으면 합치지 않는다 (무시되는 파일은 git 이 묻지 않고 덮는다)
+testMergeKeepsRecords() {
+  local base="${MO}/keep" one="${MO}/keep/one" two="${MO}/keep/two" out rc
+
+  moInit keep
+  moOld "${one}"
+  runTs "${one}" new X-1 >/dev/null 2>&1
+  moOld "${one}"
+  moTask "${one}/archive/T-1" "2026-05-06 10:00"
+  moPush "${one}" "옛 구조"
+  moClone keep two
+  mkdir -p "${two}/.bares"
+
+  # 첫 장비가 먼저 옮겨 올린 태스크를 둘째 장비도 옮기고, 커밋하지 않은 기록이 있다
+  runTs "${one}" done X-1 >/dev/null 2>&1
+  runTs "${one}" commit X-1 >/dev/null 2>&1
+  runTs "${one}" upgrade >/dev/null 2>&1
+  echo "둘째만의 기록" >>"${two}/tasks/X-1/notes.md"
+  runTs "${two}" done X-1 >/dev/null 2>&1
+  echo "둘째만의 옛 기록" >>"${two}/archive/T-1/notes.md"
+  mkdir -p "${two}/archive/2026-05"
+  mv "${two}/archive/T-1" "${two}/archive/2026-05/T-1"
+
+  out="$(runTs "${two}" upgrade 2>&1)" && rc=0 || rc=$?
+  check "덮을 기록: upgrade 가 멈춤" "1" "${rc}"
+  checkContains "덮을 기록: 까닭과 경로" "archive/${NOW_MONTH}/X-1/notes.md" "$(grep -A4 '\[conflict\]' <<<"${out}")"
+  checkContains "덮을 기록: 할 일" "밖으로 옮겨 두고" "${out}"
+  checkContains "덮을 기록: done 한 기록 그대로" "둘째만의 기록" "$(cat "${two}/archive/${NOW_MONTH}/X-1/notes.md")"
+  checkContains "덮을 기록: 옮긴 기록 그대로" "둘째만의 옛 기록" "$(cat "${two}/archive/2026-05/T-1/notes.md")"
+
+  out="$(runTs "${two}" commit T-1 2>&1)" && rc=0 || rc=$?
+  check "덮을 기록: commit 의 합치기도 멈춤" "1" "${rc}"
+  checkContains "덮을 기록: commit 뒤에도 그대로" "둘째만의 기록" "$(cat "${two}/archive/${NOW_MONTH}/X-1/notes.md")"
+  checkContains "덮을 기록: 커밋한 것도 그대로" "둘째만의 옛 기록" "$(git -C "${two}" show HEAD:archive/2026-05/T-1/notes.md)"
+
+  # 안내대로 옮겨 두면 이어진다
+  moClone keep three
+  mkdir -p "${base}/three/.bares" "${base}/aside"
+  git -C "${base}/three" reset -q --hard HEAD~2
+  echo "셋째만의 기록" >>"${base}/three/tasks/X-1/notes.md"
+  runTs "${base}/three" done X-1 >/dev/null 2>&1
+  runTs "${base}/three" upgrade >/dev/null 2>&1 && rc=0 || rc=$?
+  check "옮겨 두기 전: 멈춤" "1" "${rc}"
+  mv "${base}/three/archive/${NOW_MONTH}/X-1/notes.md" "${base}/aside/notes.md"
+  runTs "${base}/three" upgrade >/dev/null 2>&1 && rc=0 || rc=$?
+  check "옮겨 둔 뒤: upgrade 됨" "0" "${rc}"
+  check "옮겨 둔 뒤: 원격의 기록" "있음" "$(exists "${base}/three/archive/${NOW_MONTH}/X-1/notes.md")"
+  check "옮겨 둔 뒤: 옛 자리 없음" "없음" "$(exists "${base}/three/tasks/X-1/notes.md")"
+}
+
+# git rm --cached 로 추적을 끊은 파일은 옮긴 뒤에도 원격에 올리지 않는다
+testUntrackedStays() {
+  local ws="${MO}/untrack/one" files rc
+
+  moInit untrack
+  runTs "${ws}" new H-1 >/dev/null 2>&1
+  runTs "${ws}" new H-2 >/dev/null 2>&1
+  moTask "${ws}/archive/H-3" "2026-05-06 10:00"
+  mkdir -p "${ws}/tasks/H-2/kept"
+  echo "그대로 추적" >"${ws}/tasks/H-2/kept/a.txt"
+  echo "끊을 것" >"${ws}/tasks/H-2/kept/b.txt"
+  git -C "${ws}" add -f tasks/H-2/kept
+  moPush "${ws}" "모두 추적"
+
+  git -C "${ws}" rm -rq --cached tasks/H-1 tasks/H-2/kept/b.txt archive/H-3
+  printf 'tasks/H-1/\narchive/H-3/\n' >>"${ws}/.gitignore"
+  runTs "${ws}" done H-1 >/dev/null 2>&1
+  runTs "${ws}" commit H-1 >/dev/null 2>&1
+  runTs "${ws}" done H-2 >/dev/null 2>&1
+  runTs "${ws}" commit H-2 >/dev/null 2>&1
+  runTs "${ws}" upgrade >/dev/null 2>&1
+
+  files="$(moRemoteFiles untrack)"
+  checkLacks "추적을 끊고 숨긴 태스크: done · commit 뒤 원격에 없음" "H-1/" "${files}"
+  check "추적을 끊고 숨긴 태스크: 이 장비에는 있음" "있음" "$(exists "${ws}/archive/${NOW_MONTH}/H-1/notes.md")"
+  checkLacks "추적을 끊고 숨긴 태스크: upgrade 뒤 원격에 없음" "H-3/" "${files}"
+  checkContains "하위 폴더의 추적 파일은 이음" "archive/${NOW_MONTH}/H-2/kept/a.txt" "${files}"
+  checkLacks "그 옆의 추적을 끊은 파일은 잇지 않음" "kept/b.txt" "${files}"
+
+  # 추적을 끊은 커밋을 올리기 전에 원격이 다른 파일로 앞섰다
+  runTs "${ws}" new H-4 >/dev/null 2>&1
+  moPush "${ws}" "하나 더"
+  moClone untrack two
+  git -C "${ws}" rm -rq --cached tasks/H-4
+  echo 'tasks/H-4/' >>"${ws}/.gitignore"
+  git -C "${ws}" commit -qam "추적을 끊음"
+  echo "숨긴 내용" >>"${ws}/tasks/H-4/notes.md"
+  echo "안내" >"${MO}/untrack/two/README.md"
+  moPush "${MO}/untrack/two" "다른 파일"
+  runTs "${ws}" upgrade >/dev/null 2>&1 && rc=0 || rc=$?
+  check "추적 끊기를 커밋한 뒤 원격이 앞섬: upgrade 됨" "0" "${rc}"
+  checkContains "추적 끊기를 커밋한 뒤 원격이 앞섬: 이 장비의 파일 그대로" "숨긴 내용" "$(cat "${ws}/tasks/H-4/notes.md")"
+  checkLacks "추적 끊기를 커밋한 뒤 원격이 앞섬: 원격에 없음" "H-4/" "$(moRemoteFiles untrack)"
+}
+
+# 파일 하나만 가린 규칙이 새 자리에 닿지 않으면 옮기지 않는다 — done · upgrade · resume
+testExposedMoves() {
+  local ws="${MO}/bare/one" out rc
+
+  moInit bare
+  moRepo bare "${ws}"
+  printf 'tasks/*/raw.csv\narchive/*/raw.csv\n' >>"${ws}/.gitignore"
+  runTs "${ws}" new E-1 app >/dev/null 2>&1
+  moTask "${ws}/tasks/E-2" "2026-05-06 10:00"
+  moPush "${ws}" "파일 하나만 가림"
+  echo "올리지 않을 것" >"${ws}/tasks/E-1/raw.csv"
+  echo "올리지 않을 것" >"${ws}/tasks/E-2/raw.csv"
+
+  out="$(runTs "${ws}" done E-1 2>&1)" && rc=0 || rc=$?
+  check "done: 드러날 파일이 있으면 거절" "1" "${rc}"
+  checkContains "done: 파일과 할 일" "raw.csv" "${out}"
+  check "done: 태스크 그대로" "있음" "$(exists "${ws}/tasks/E-1/notes.md")"
+  check "done: worktree 도 그대로" "있음" "$(exists "${ws}/tasks/E-1/app/.git")"
+  runTs "${ws}" commit E-1 >/dev/null 2>&1
+  runTs "${ws}" upgrade >/dev/null 2>&1 || true
+  check "upgrade: 옮기지 않음" "있음" "$(exists "${ws}/tasks/E-2/raw.csv")"
+  checkLacks "거절 뒤: 원격에 없음" "raw.csv" "$(moRemoteFiles bare)"
+
+  echo 'archive/**/raw.csv' >>"${ws}/.gitignore"
+  runTs "${ws}" done E-1 >/dev/null 2>&1
+  runTs "${ws}" commit E-1 >/dev/null 2>&1
+  runTs "${ws}" upgrade >/dev/null 2>&1
+  check "규칙을 넣은 뒤: done 됨" "있음" "$(exists "${ws}/archive/${NOW_MONTH}/E-1/raw.csv")"
+  check "규칙을 넣은 뒤: upgrade 가 옮김" "있음" "$(exists "${ws}/archive/2026-05/E-2/raw.csv")"
+  checkLacks "규칙을 넣은 뒤: 원격에 없음" "raw.csv" "$(moRemoteFiles bare)"
+
+  # 거꾸로 archive 쪽만 가린 파일
+  echo 'archive/**/only.csv' >>"${ws}/.gitignore"
+  echo "올리지 않을 것" >"${ws}/archive/2026-05/E-2/only.csv"
+  runTs "${ws}" resume E-2 >/dev/null 2>&1 && rc=0 || rc=$?
+  check "resume: 드러날 파일이 있으면 거절" "1" "${rc}"
+  check "resume: 그대로" "있음" "$(exists "${ws}/archive/2026-05/E-2/only.csv")"
+  checkContains "resume: 기록의 상태도 그대로" "상태: 완료" "$(cat "${ws}/archive/2026-05/E-2/notes.md")"
+}
+
+# 여러 태스크에 내용이 같은 파일이 있어도 편집은 그 태스크로 간다. 겹쳐 고친 것은 합치지 않고 멈춘다
+testSameContentEdit() {
+  local base="${MO}/twin" one="${MO}/twin/one" two="${MO}/twin/two" id before rc
+
+  moInit twin
+  moOld "${one}"
+  for id in 1 2 3; do
+    moTask "${one}/archive/R-${id}" "2026-0${id}-05 10:00"
+    printf '공통 안내\n줄 하나\n줄 둘\n줄 셋\n' >"${one}/archive/R-${id}/CLAUDE.md"
+  done
+  moPush "${one}" "내용이 같은 파일"
+  moClone twin two
+  moClone twin three
+  mkdir -p "${two}/.bares" "${base}/three/.bares"
+
+  echo "둘째 태스크에만" >>"${two}/archive/R-2/CLAUDE.md"
+  moCommit "${two}" "옛 자리에서 고침"
+  runTs "${one}" upgrade >/dev/null 2>&1
+  runTs "${two}" upgrade >/dev/null 2>&1
+  check "같은 내용의 파일: 편집이 그 태스크에만" "archive/2026-02/R-2/CLAUDE.md" "$(cd "${two}" && grep -rl "둘째 태스크에만" archive)"
+  check "같은 내용의 파일: 옛 자리 없음" "없음" "$(exists "${two}/archive/R-2")"
+  check "같은 내용의 파일: 원격에도" "공통 안내 줄 하나 줄 둘 줄 셋 둘째 태스크에만" \
+    "$(git -C "${base}/remote.git" show HEAD:archive/2026-02/R-2/CLAUDE.md | paste -sd ' ' -)"
+
+  echo "셋째 장비가 겹쳐 고침" >>"${base}/three/archive/R-2/CLAUDE.md"
+  moCommit "${base}/three" "겹쳐 고침"
+  before="$(git -C "${base}/three" rev-parse HEAD)"
+  runTs "${base}/three" upgrade >/dev/null 2>&1 && rc=0 || rc=$?
+  check "겹쳐 고침: 멈춤" "1" "${rc}"
+  check "겹쳐 고침: 커밋 그대로" "${before}" "$(git -C "${base}/three" rev-parse HEAD)"
+  checkContains "겹쳐 고침: 편집 그대로" "셋째 장비가 겹쳐 고침" "$(cat "${base}/three/archive/R-2/CLAUDE.md")"
+}
+
+# 끝내고 커밋하지 않은 태스크를 다른 장비가 고쳤으면 합치기 전에 멈춘다 — 한 태스크가 두 곳에 생기지 않게
+testUncommittedMove() {
+  local ws="${MO}/pending/one" two="${MO}/pending/two" out rc
+
+  moInit pending
+  runTs "${ws}" new X-1 >/dev/null 2>&1
+  runTs "${ws}" new Y-1 >/dev/null 2>&1
+  moPush "${ws}" "진행 중 둘"
+  moClone pending two
+  echo "둘째 장비의 기록" >>"${two}/tasks/X-1/notes.md"
+  moPush "${two}" "기록 더함"
+
+  runTs "${ws}" done X-1 >/dev/null 2>&1
+  out="$(runTs "${ws}" upgrade 2>&1)" && rc=0 || rc=$?
+  check "커밋하지 않은 이동: upgrade 가 멈춤" "1" "${rc}"
+  checkContains "커밋하지 않은 이동: 할 일" "commit X-1" "${out}"
+  check "커밋하지 않은 이동: 두 곳이 아님" "없음" "$(exists "${ws}/tasks/X-1")"
+  echo "기록" >>"${ws}/tasks/Y-1/notes.md"
+  out="$(runTs "${ws}" commit Y-1 2>&1)" && rc=0 || rc=$?
+  check "커밋하지 않은 이동: 다른 태스크의 commit 도 멈춤" "1" "${rc}"
+  checkContains "커밋하지 않은 이동: 그때도 할 일" "commit X-1" "${out}"
+
+  runTs "${ws}" commit X-1 >/dev/null 2>&1 && rc=0 || rc=$?
+  check "안내대로 commit: 됨" "0" "${rc}"
+  check "안내대로 commit: 원격에 한 곳" "archive/${NOW_MONTH}/X-1/notes.md" "$(moRemoteFiles pending | grep X-1/notes.md)"
+  checkContains "안내대로 commit: 다른 장비의 기록도" "둘째 장비의 기록" "$(cat "${ws}/archive/${NOW_MONTH}/X-1/notes.md")"
+  check "안내대로 commit: 이 장비에도 한 곳" "없음" "$(exists "${ws}/tasks/X-1")"
+}
+
+# 다른 장비에서 끝낸 태스크의 tasks/<ID>/ 에 남은 첨부 — 모으고, 그 전에도 진행 중으로 세지 않는다
+testTaskLeftover() {
+  local ws="${MO}/rest/one" two="${MO}/rest/two" out
+
+  moInit rest
+  runTs "${ws}" new X-1 >/dev/null 2>&1
+  runTs "${ws}" new X-2 >/dev/null 2>&1
+  moPush "${ws}" "진행 중 둘"
+  moClone rest two
+  mkdir -p "${two}/.bares" "${two}/tasks/X-1/attachments"
+  moRepo rest "${two}"
+  echo "그림" >"${two}/tasks/X-1/attachments/p.png"
+  runTs "${two}" new X-2 app >/dev/null 2>&1
+  git -C "${two}" checkout -q -- tasks INDEX.md
+  runTs "${ws}" done X-1 >/dev/null 2>&1
+  runTs "${ws}" commit X-1 >/dev/null 2>&1
+  runTs "${ws}" done X-2 >/dev/null 2>&1
+  runTs "${ws}" commit X-2 >/dev/null 2>&1
+  git -C "${two}" pull -q 2>/dev/null
+
+  checkContains "남은 첨부: check 가 알림" "남은 파일 있음" "$(runTs "${two}" check 2>&1)"
+  runTs "${two}" index >/dev/null 2>&1
+  check "남은 첨부: 색인에 한 번만" "1" "$(grep -c '\[X-1\]' "${two}/INDEX.md")"
+  checkContains "남은 첨부: resume 은 upgrade 를 알림" "upgrade" "$(runTs "${two}" resume X-1 2>&1)"
+
+  out="$(runTs "${two}" upgrade 2>&1)"
+  check "남은 첨부: 모음" "그림" "$(cat "${two}/archive/${NOW_MONTH}/X-1/attachments/p.png")"
+  check "남은 첨부: 옛 폴더 없음" "없음" "$(exists "${two}/tasks/X-1")"
+  check "worktree 가 남은 폴더: 그대로" "있음" "$(exists "${two}/tasks/X-2/app/.git")"
+  checkContains "worktree 가 남은 폴더: 알림" "[X-2]" "${out}"
+  check "모은 뒤: check 조용" "" "$(runTs "${two}" check 2>&1)"
+  runTs "${two}" resume X-1 >/dev/null 2>&1
+  check "모은 뒤: resume 됨" "그림" "$(cat "${two}/tasks/X-1/attachments/p.png")"
+}
+
+# 링크로 볼 것과 그대로 둘 것
+testLinkForms() {
+  local ws="${MO}/forms/one" file
+
+  moInit forms
+  moOld "${ws}"
+  moTask "${ws}/archive/K-1" "2026-05-06 10:00"
+  echo "읽기" >"${ws}/README.md"
+  echo "샵" >"${ws}/a#b.md"
+  echo "물음" >"${ws}/q?x.md"
+  cat >>"${ws}/archive/K-1/notes.md" <<'EOF'
+[샵](../../a%23b.md)
+[물음](../../q%3Fx.md)
+[쿼리](../../README.md?plain=1#top)
+[제목](../../README.md "제목")
+<a href="../../README.md">닻</a>
+
+[참조]: ../../README.md
+
+- 목록
+    - [깊은 목록](../../README.md)
+
+문단
+
+    [들여쓴 코드](../../README.md)
+
+여러 줄 `코드 시작
+[백틱](../../README.md) 끝`
+
+<!-- [한 줄 주석](../../README.md) -->
+<!--
+[여러 줄 주석](../../README.md)
+-->
+
+\[글자](../../README.md)
+EOF
+  moPush "${ws}" "링크 꼴"
+  runTs "${ws}" upgrade >/dev/null 2>&1
+  file="$(cat "${ws}/archive/2026-05/K-1/notes.md")"
+
+  checkContains "링크: %23 보존" "[샵](../../../a%23b.md)" "${file}"
+  checkContains "링크: %3F 보존" "[물음](../../../q%3Fx.md)" "${file}"
+  checkContains "링크: 쿼리와 앵커" "[쿼리](../../../README.md?plain=1#top)" "${file}"
+  checkContains "링크: 제목" '[제목](../../../README.md "제목")' "${file}"
+  checkContains "링크: a href" '<a href="../../../README.md">' "${file}"
+  checkContains "링크: 참조 꼴" "[참조]: ../../../README.md" "${file}"
+  checkContains "링크: 깊은 목록은 코드가 아님" "[깊은 목록](../../../README.md)" "${file}"
+  checkContains "그대로: 들여쓴 코드" "[들여쓴 코드](../../README.md)" "${file}"
+  checkContains "그대로: 여러 줄 백틱" "[백틱](../../README.md)" "${file}"
+  checkContains "그대로: 한 줄 주석" "[한 줄 주석](../../README.md)" "${file}"
+  checkContains "그대로: 여러 줄 주석" "[여러 줄 주석](../../README.md)" "${file}"
+  checkContains "그대로: 역슬래시" '\[글자](../../README.md)' "${file}"
+}
+
+# 옮기는 태스크의 커밋하지 않은 편집이 이전 커밋에 함께 오르면 이름을 알린다
+testUpgradeEdited() {
+  local ws="${MO}/edited/one" out
+
+  moInit edited
+  moOld "${ws}"
+  moTask "${ws}/archive/T-1" "2026-05-06 10:00"
+  moTask "${ws}/archive/T-2" "2026-05-06 10:00"
+  moPush "${ws}" "옛 구조"
+  echo "쓰는 중" >>"${ws}/archive/T-1/notes.md"
+  echo "초안" >"${ws}/archive/T-1/draft.md"
+  out="$(runTs "${ws}" upgrade 2>&1 | grep -A3 '함께 올라갔습니다')"
+  checkContains "함께 오른 편집: 태스크 이름" "T-1:" "${out}"
+  checkContains "함께 오른 편집: 고친 파일" "notes.md" "${out}"
+  checkContains "함께 오른 편집: 새 파일" "draft.md" "${out}"
+  checkLacks "함께 오른 편집: 고치지 않은 태스크는 빼고" "T-2:" "${out}"
+}
+
+# 강제로 끝난 명령의 임시 파일만 치운다
+testStaleTemps() {
+  local ws="${MO}/temps/one" ended
+
+  moInit temps
+  runTs "${ws}" new P-1 >/dev/null 2>&1
+  bash -c 'exit 0' &
+  ended=$!
+  wait "${ended}"
+  echo "반쯤" >"${ws}/INDEX.md.tmp.${ended}"
+  echo "반쯤" >"${ws}/tasks/P-1/notes.md.tmp.${ended}"
+  echo "쓰는 중" >"${ws}/INDEX.md.tmp.$$"
+  echo "사용자 파일" >"${ws}/tasks/P-1/memo.tmp.${ended}"
+  runTs "${ws}" check >/dev/null 2>&1
+  check "임시 파일: check 는 지우지 않음" "있음" "$(exists "${ws}/INDEX.md.tmp.${ended}")"
+  runTs "${ws}" index >/dev/null 2>&1
+  check "임시 파일: 끝난 프로세스의 색인" "없음" "$(exists "${ws}/INDEX.md.tmp.${ended}")"
+  check "임시 파일: 끝난 프로세스의 기록" "없음" "$(exists "${ws}/tasks/P-1/notes.md.tmp.${ended}")"
+  check "임시 파일: 도는 프로세스의 것은 둠" "있음" "$(exists "${ws}/INDEX.md.tmp.$$")"
+  check "임시 파일: 다른 이름은 둠" "있음" "$(exists "${ws}/tasks/P-1/memo.tmp.${ended}")"
+}
+
 # 다른 장비에서 옮겨진 뒤 남은 파일 — 모으되, 같은 이름의 다른 내용은 지우지 않는다
 testLeftover() {
   local ws="${MO}/left/one" out
@@ -2311,7 +2642,7 @@ testCheckReasons() {
   moTask "${ws}/archive/2026-05/P-3" "2026-05-06 10:00"
   mkdir -p "${ws}/archive/P-3"
   echo "남음" >"${ws}/archive/P-3/raw.txt"
-  checkContains "남은 파일" "달 폴더로 옮겨진 태스크의 남은 파일 있음" "$(runTs "${ws}" check 2>&1)"
+  checkContains "남은 파일" "archive 로 옮겨진 태스크의 남은 파일 있음" "$(runTs "${ws}" check 2>&1)"
 }
 
 # 끝난 태스크가 많아도 세션 시작 점검이 훅 제한 안에 끝난다 — 옮길 수 없는 태스크만 있어 끝까지 도는 경우
@@ -2462,6 +2793,7 @@ parts=(
   testHandoffRoundTrip testHandoffSameMachine testHandoffPushFail testHandoffBlocked testHandoffArrivalStops testHandoffSecrets testHandoffCommands
   testMonthMove testMonthRefuse testMonthCommit testIndexPlace testMixedLayouts testHiddenTask testMoveLinks
   testUpgradeLayout testUpgradeResume testUpgradeStops testExposedFile testLeftover testCheckReasons testCheckSpeed testIgnoreMerge testIndexMerge
+  testMergeKeepsRecords testUntrackedStays testExposedMoves testSameContentEdit testUncommittedMove testTaskLeftover testLinkForms testUpgradeEdited testStaleTemps
   "testTwoMachines beforePull" "testTwoMachines afterPull" "testTwoMachines indexCommitted" "testTwoMachines onlyThere"
 )
 
