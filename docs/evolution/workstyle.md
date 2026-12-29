@@ -2,6 +2,15 @@
 
 최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절. 이 플러그인은 `version` 이 없어 회차를 날짜로 적는다.
 
+## 2026-12-29 (마흔일곱째 회차) — 마켓플레이스 목록 설명에 빠진 스킬을 채운다
+
+자료: 2026-12-29 월간 점검 보고 — `code-conventions` 가 `plugin.json` 설명에만 있고 `marketplace.json` 설명에는 없다는 지적.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 모순 해결 | `marketplace.json` 의 workstyle 설명에 `plugin.json` 과 같은 `code-conventions` 구절을 더함 | 스물여덟째 회차에서 스킬을 더할 때 `plugin.json` 과 README 만 고치고 목록을 빠뜨렸다 | — |
+| 기록 | eval 추가 안 함 | 목록 설명은 스킬이 불리는 조건이 아니고 동작도 그대로다 | — |
+
 ## 2026-12-29 (마흔여섯째 회차) — 두 스킬 설명의 같은 제외 목록은 그대로 둔다
 
 자료: 2026-12-28 주간 점검 보고. `requirements-analysis` 와 `result-verification` 의 `description` 에 "대상이 아니다" 문장이 글자까지 똑같이 (279바이트) 들어 있다는 지적.
