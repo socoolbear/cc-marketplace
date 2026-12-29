@@ -56,7 +56,7 @@ description: "하네스 개선 — 자료 반영, 최신 자료 찾아서 반영
 
 특정 플러그인 · 스킬을 고르게 하지 않고 **자동 판단**한다. 모호하면 전체 장비로 본다. `--scope repo` 는 쓰기 범위만 저장소로 제한하고 `~/.claude/projects` 사용 기록 · `~/.claude/settings.json` 은 읽기 전용 참고로만 본다.
 
-점검 결과는 [`references/checks.md`](references/checks.md) 의 소유표대로 모은다. 저장소 검사는 각 저장소 CI 와 필요할 때 `bash scripts/verify.sh`, 같은 저장소 점검은 `bash scripts/health.sh` (읽기 전용), 장비 점검은 내 dotfiles 관리 장비의 로컬 주 1회 `machine-check-scheduled.sh` 보고서만 본다. cc-marketplace 월간 전체 점검 보고서가 있으면 함께 본다. `analyze --usage --json` 은 진단 데이터로만 쓴다. `health.sh` · `verify.sh` · `analyze` 를 매번 전부 돌리지 않고 범위에 맞는 것만 부른다.
+점검 결과는 [`references/checks.md`](references/checks.md) 의 소유표대로 모은다. 저장소 검사는 각 저장소 CI 와 필요할 때 `bash scripts/verify.sh`, 같은 저장소 점검은 `bash scripts/health.sh` (읽기 전용), 장비 점검은 내 dotfiles 관리 장비의 로컬 주 1회 `machine-check-scheduled.sh` 보고서만 본다. cc-marketplace 전체 점검 보고서가 있으면 함께 본다. `analyze --usage --json` 은 진단 데이터로만 쓴다. `health.sh` · `verify.sh` · `analyze` 를 매번 전부 돌리지 않고 범위에 맞는 것만 부른다.
 
 ### 3. 전체 대조
 

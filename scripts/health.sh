@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 저장소 상태 점검 — 사용자나 harness-improve 가 필요할 때 부른다. 주기 실행에서는 내 dotfiles 의 월간 전체 점검만 --verify 없이 부른다.
+# 저장소 상태 점검 — 사용자나 harness-improve 가 필요할 때 부른다. 주기 실행에서는 내 dotfiles 의 전체 점검만 --verify 없이 부른다.
 # (저장소 검사는 CI, 장비 점검은 내 dotfiles 관리 장비의 로컬 주 1회 예약이 맡는다.)
 # 기본은 정적 점검만 한다 (최근 CI 결과 · 지워진 이름 참조). 파일을 만들거나 지우지 않는다.
 # --verify 를 주면 scripts/verify.sh (플러그인 시험 포함) 도 돈다 — 시험은 임시 폴더를 만들고 지우므로
