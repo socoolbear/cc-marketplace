@@ -2586,11 +2586,208 @@ testStaleTemps() {
   echo "사용자 파일" >"${ws}/tasks/P-1/memo.tmp.${ended}"
   runTs "${ws}" check >/dev/null 2>&1
   check "임시 파일: check 는 지우지 않음" "있음" "$(exists "${ws}/INDEX.md.tmp.${ended}")"
+  mkdir -p "${MO}/temps/bin"
+  printf '#!/bin/sh\nexit 1\n' >"${MO}/temps/bin/ps"
+  chmod +x "${MO}/temps/bin/ps"
+  TEST_PATH="${MO}/temps/bin:${FAKE_BIN}:${JQ_DIR}:/usr/bin:/bin" runTs "${ws}" index >/dev/null 2>&1
+  check "임시 파일: ps 를 쓸 수 없으면 지우지 않음" "있음 있음" "$(exists "${ws}/INDEX.md.tmp.$$") $(exists "${ws}/INDEX.md.tmp.${ended}")"
   runTs "${ws}" index >/dev/null 2>&1
   check "임시 파일: 끝난 프로세스의 색인" "없음" "$(exists "${ws}/INDEX.md.tmp.${ended}")"
   check "임시 파일: 끝난 프로세스의 기록" "없음" "$(exists "${ws}/tasks/P-1/notes.md.tmp.${ended}")"
   check "임시 파일: 도는 프로세스의 것은 둠" "있음" "$(exists "${ws}/INDEX.md.tmp.$$")"
   check "임시 파일: 다른 이름은 둠" "있음" "$(exists "${ws}/tasks/P-1/memo.tmp.${ended}")"
+}
+
+# 이 장비의 커밋과 원격이 같은 태스크를 다른 자리로 옮겼으면 합치지 않고, 알린 순서대로 하면 한 곳으로 끝난다
+testDivergedMoves() {
+  local base="${MO}/diverged" one="${MO}/diverged/one" two="${MO}/diverged/two" out rc
+
+  moInit diverged
+  moOld "${one}"
+  runTs "${one}" new X-1 >/dev/null 2>&1
+  moOld "${one}"
+  moTask "${one}/archive/T-1" "2026-05-06 10:00"
+  moTask "${one}/archive/T-2" "2026-05-06 10:00"
+  moPush "${one}" "옛 구조"
+  moClone diverged two
+  moClone diverged both
+  mkdir -p "${two}/.bares" "${base}/both/.bares" "${base}/aside"
+  moRepo diverged "${two}"
+
+  # 단순 upgrade 이동끼리는 막지 않는다
+  mkdir -p "${base}/both/archive/2026-05"
+  mv "${base}/both/archive/T-2" "${base}/both/archive/2026-05/T-2"
+  cp "${one}/.gitignore" "${base}/both/.gitignore"
+  git -C "${base}/both" add -f archive && git -C "${base}/both" commit -qm "같은 자리로 옮김"
+  runTs "${one}" upgrade >/dev/null 2>&1
+  runTs "${one}" done X-1 >/dev/null 2>&1
+  runTs "${one}" commit X-1 >/dev/null 2>&1
+  runTs "${base}/both" upgrade >/dev/null 2>&1 && rc=0 || rc=$?
+  check "같은 달 폴더로 옮긴 것끼리: 막지 않음" "0" "${rc}"
+
+  # resume 과 upgrade
+  runTs "${two}" resume T-1 app >/dev/null 2>&1
+  echo "둘째만의 기록" >>"${two}/tasks/T-1/notes.md"
+  out="$(runTs "${two}" commit T-1 2>&1)" && rc=0 || rc=$?
+  check "다른 자리로 옮김: 멈춤" "1" "${rc}"
+  checkContains "다른 자리로 옮김: 두 자리" "이 장비: tasks/T-1 · 원격: archive/2026-05/T-1" "${out}"
+  checkContains "다른 자리로 옮김: worktree 가 있으면 hold 부터" "0. hold T-1" "${out}"
+  check "다른 자리로 옮김: 원격은 한 곳" "archive/2026-05/T-1/notes.md" "$(moRemoteFiles diverged | grep T-1/notes.md)"
+  runTs "${two}" hold T-1 --discard-untracked >/dev/null 2>&1
+  mv "${two}/archive/${NOW_MONTH}/T-1" "${base}/aside/T-1"
+  (cd "${two}" && eval "$(sed -n 's/^ *2\. \(git checkout [0-9a-f]* -- archive\/T-1\)$/\1/p' <<<"${out}")") >/dev/null 2>&1
+  runTs "${two}" commit T-1 >/dev/null 2>&1 && rc=0 || rc=$?
+  check "순서대로 한 뒤: push 됨" "0" "${rc}"
+  check "순서대로 한 뒤: 원격에 한 곳" "archive/2026-05/T-1/notes.md" "$(moRemoteFiles diverged | grep T-1/notes.md)"
+  check "순서대로 한 뒤: 이 장비에도 한 곳" "archive/2026-05/T-1/notes.md" "$(cd "${two}" && find tasks archive -path '*T-1/notes.md')"
+  checkContains "순서대로 한 뒤: 옮겨 둔 기록" "둘째만의 기록" "$(cat "${base}/aside/T-1/notes.md")"
+
+  # 서로 다른 달에 done
+  moClone diverged three
+  mkdir -p "${base}/three/.bares"
+  runTs "${one}" new Z-1 >/dev/null 2>&1
+  git -C "${one}" pull -q 2>/dev/null
+  runTs "${one}" commit Z-1 >/dev/null 2>&1
+  git -C "${base}/three" pull -q 2>/dev/null
+  moTask "${base}/three/tasks/Z-1" "2026-04-06 10:00"
+  runTs "${base}/three" done Z-1 >/dev/null 2>&1
+  runTs "${one}" done Z-1 >/dev/null 2>&1
+  runTs "${one}" commit Z-1 >/dev/null 2>&1
+  out="$(runTs "${base}/three" commit Z-1 2>&1)" && rc=0 || rc=$?
+  check "다른 달에 끝냄: 멈춤" "1" "${rc}"
+  checkLacks "다른 달에 끝냄: worktree 가 없으면 hold 없이" "hold Z-1" "${out}"
+  mv "${base}/three/archive/2026-04/Z-1" "${base}/aside/Z-1"
+  (cd "${base}/three" && eval "$(sed -n 's/^ *2\. \(git checkout [0-9a-f]* -- tasks\/Z-1\)$/\1/p' <<<"${out}")") >/dev/null 2>&1
+  runTs "${base}/three" commit Z-1 >/dev/null 2>&1
+  check "다른 달에 끝냄: 순서대로 한 뒤 원격에 한 곳" "archive/${NOW_MONTH}/Z-1/notes.md" "$(moRemoteFiles diverged | grep Z-1/notes.md)"
+  check "다른 달에 끝냄: 이 장비에도 한 곳" "archive/${NOW_MONTH}/Z-1/notes.md" "$(cd "${base}/three" && find tasks archive -path '*Z-1/notes.md')"
+}
+
+# 이미 두 곳에 있는 태스크는 check · upgrade 가 알리고, done · hold 는 하나만 남기라고 한다
+testDuplicateNotice() {
+  local ws="${MO}/dup/one"
+
+  moInit dup
+  moTask "${ws}/archive/2026-05/D-1" "2026-05-06 10:00"
+  runTs "${ws}" new D-2 >/dev/null 2>&1
+  moPush "${ws}" "한 곳씩"
+  check "한 곳씩: check 조용" "" "$(runTs "${ws}" check 2>&1)"
+  mkdir -p "${ws}/tasks/D-1"
+  cp "${ws}/archive/2026-05/D-1/notes.md" "${ws}/tasks/D-1/notes.md"
+  checkContains "두 곳: check 가 알림" "D-1 (tasks/D-1, archive/2026-05/D-1)" "$(runTs "${ws}" check 2>&1)"
+  checkContains "두 곳: upgrade 가 알림" "두 곳에 있는 태스크: D-1" "$(runTs "${ws}" upgrade 2>&1)"
+  checkContains "두 곳: done 안내" "하나만 남기세요" "$(runTs "${ws}" done D-1 2>&1)"
+  checkContains "두 곳: hold 안내" "하나만 남기세요" "$(runTs "${ws}" hold D-1 2>&1)"
+}
+
+# 첨부 안의 git 저장소도 통째로 모은다. 못 모으는 자리는 archive 쪽도 알린다
+testLeftoverRepo() {
+  local ws="${MO}/nested/one" out
+
+  moInit nested
+  moTask "${ws}/archive/2026-05/G-1" "2026-05-06 10:00"
+  moTask "${ws}/archive/2026-05/G-2" "2026-05-06 10:00"
+  moPush "${ws}" "새 구조"
+  mkdir -p "${ws}/archive/G-1/attachments" "${ws}/archive/G-2"
+  git init -q "${ws}/archive/G-1/attachments/clone"
+  echo "받아 둔 것" >"${ws}/archive/G-1/attachments/clone/r.txt"
+  git init -q "${ws}/archive/G-2/repo"
+
+  checkContains "첨부 안의 저장소: check 사유" "남은 파일 있음" "$(runTs "${ws}" check 2>&1)"
+  out="$(runTs "${ws}" upgrade 2>&1)"
+  check "첨부 안의 저장소: 모음" "받아 둔 것" "$(cat "${ws}/archive/2026-05/G-1/attachments/clone/r.txt")"
+  check "첨부 안의 저장소: 옮긴 뒤에도 저장소" "?? r.txt" "$(git -C "${ws}/archive/2026-05/G-1/attachments/clone" status --short)"
+  check "첨부 안의 저장소: 옛 폴더 없음" "없음" "$(exists "${ws}/archive/G-1")"
+  check "바로 아래의 저장소: 그대로" "있음" "$(exists "${ws}/archive/G-2/repo/.git/HEAD")"
+  checkContains "바로 아래의 저장소: archive 자리도 알림" "[G-2]" "${out}"
+
+  # 새 자리에 같은 이름의 저장소가 있으면 섞지 않는다
+  mkdir -p "${ws}/archive/G-1/attachments"
+  git init -q "${ws}/archive/G-1/attachments/clone"
+  out="$(runTs "${ws}" upgrade 2>&1)"
+  check "이름이 겹치는 저장소: 온전히 둠" "" "$(git -C "${ws}/archive/G-1/attachments/clone" status --short 2>&1)"
+  checkContains "이름이 겹치는 저장소: 알림" "archive/G-1/attachments/clone" "${out}"
+  check "이름이 겹치는 저장소: check 는 되풀이하지 않음" "" "$(runTs "${ws}" check 2>&1)"
+}
+
+# 숨긴 태스크는 추적하는 색인에 넣지 않고 list 가 보여 준다. 두 장비의 색인이 같아 커밋이 오가지 않는다
+testHiddenIndex() {
+  local base="${MO}/veil" one="${MO}/veil/one" two="${MO}/veil/two" before out machine loose
+
+  moInit veil
+  runTs "${one}" new V-1 >/dev/null 2>&1
+  printf 'tasks/H-1/\ntasks/H-2/\n' >>"${one}/.gitignore"
+  moPush "${one}" "숨김 줄"
+  moClone veil two
+  mkdir -p "${two}/.bares"
+  runTs "${one}" new H-1 --title "비밀 제목" >/dev/null 2>&1
+  runTs "${one}" new H-2 --title "비밀 둘" >/dev/null 2>&1
+  runTs "${one}" done H-1 >/dev/null 2>&1
+  runTs "${one}" commit H-1 >/dev/null 2>&1
+  runTs "${one}" upgrade >/dev/null 2>&1
+  checkLacks "숨긴 태스크: 원격 색인에 제목 없음" "비밀" "$(git -C "${base}/remote.git" show HEAD:INDEX.md)"
+  checkLacks "숨긴 태스크: 원격 색인에 ID 없음" "[H-" "$(git -C "${base}/remote.git" show HEAD:INDEX.md)"
+  runTs "${two}" upgrade >/dev/null 2>&1
+  checkContains "숨기지 않은 태스크: 색인에 있음" "[V-1]" "$(cat "${one}/INDEX.md")"
+  out="$(runTs "${one}" list 2>/dev/null)"
+  checkContains "숨긴 태스크: list 가 보여 줌" "숨김 (색인에 없음)" "$(grep '^H-2 ' <<<"${out}")"
+  checkContains "끝난 숨긴 태스크: list 가 보여 줌" "숨김 (색인에 없음)" "$(grep "archive/${NOW_MONTH}/H-1 " <<<"${out}")"
+  checkLacks "숨기지 않은 태스크: 표시 없음" "숨김" "$(grep '^V-1 ' <<<"${out}")"
+
+  before="$(git -C "${base}/remote.git" rev-parse HEAD)"
+  for machine in "${two}" "${one}" "${two}" "${one}"; do
+    runTs "${machine}" upgrade >/dev/null 2>&1
+    runTs "${machine}" commit V-1 >/dev/null 2>&1
+  done
+  check "두 장비가 번갈아 돌려도 커밋이 늘지 않음" "${before}" "$(git -C "${base}/remote.git" rev-parse HEAD)"
+
+  # git repo 가 아니면 모두 넣는다
+  loose="${base}/loose"
+  mkdir -p "${loose}/.bares" "${loose}/tasks"
+  cp "${one}/.gitignore" "${loose}/.gitignore"
+  moTask "${loose}/archive/2026-05/N-1" "2026-05-06 10:00"
+  moTask "${loose}/tasks/H-1" ""
+  runTs "${loose}" index >/dev/null 2>&1
+  checkContains "git repo 가 아님: 모두 색인에" "[H-1]" "$(cat "${loose}/INDEX.md")"
+}
+
+# 숨김 줄만 있고 추적 중인 태스크는 계속 올라간다고 알린다
+testHiddenButTracked() {
+  local ws="${MO}/half/one" out before
+
+  moInit half
+  runTs "${ws}" new H-1 >/dev/null 2>&1
+  moPush "${ws}" "추적 중"
+  echo 'tasks/H-1/' >>"${ws}/.gitignore"
+  out="$(runTs "${ws}" done H-1 2>&1)"
+  checkContains "숨김 줄만 있는 추적 태스크: 알림" "이미 추적 중이라 계속 원격에 올라갑니다" "${out}"
+  checkLacks "숨김 줄만 있는 추적 태스크: 숨겼다고 하지 않음" "도 숨김" "${out}"
+  checkContains "숨김 줄만 있는 추적 태스크: 색인에 있음" "[H-1]" "$(cat "${ws}/INDEX.md")"
+  runTs "${ws}" commit H-1 >/dev/null 2>&1
+  checkContains "숨김 줄만 있는 추적 태스크: 원격에 이어짐" "archive/${NOW_MONTH}/H-1/notes.md" "$(moRemoteFiles half)"
+  before="$(cat "${ws}/INDEX.md")"
+  runTs "${ws}" index >/dev/null 2>&1
+  check "숨김 줄만 있는 추적 태스크: 커밋 뒤 색인 그대로" "${before}" "$(cat "${ws}/INDEX.md")"
+}
+
+# 원격이 더한 파일과 내용이 같은 미추적 파일 때문에 멈추면 이름을 알린다
+testSameUntracked() {
+  local ws="${MO}/equal/one" two="${MO}/equal/two" out rc
+
+  moInit equal
+  moTask "${ws}/archive/2026-05/S-0" "2026-05-06 10:00"
+  moPush "${ws}" "새 구조"
+  moClone equal two
+  mkdir -p "${two}/.bares"
+  moTask "${ws}/archive/2026-05/S-1" "2026-05-06 10:00"
+  moPush "${ws}" "하나 더"
+  moTask "${two}/archive/2026-05/S-1" "2026-05-06 10:00"
+  out="$(runTs "${two}" upgrade 2>&1)" && rc=0 || rc=$?
+  check "내용이 같은 미추적 파일: 멈춤" "1" "${rc}"
+  checkContains "내용이 같은 미추적 파일: 이름" "archive/2026-05/S-1/notes.md" "${out}"
+  rm "${two}/archive/2026-05/S-1/notes.md"
+  runTs "${two}" upgrade >/dev/null 2>&1 && rc=0 || rc=$?
+  check "내용이 같은 미추적 파일: 지운 뒤 됨" "0" "${rc}"
 }
 
 # 다른 장비에서 옮겨진 뒤 남은 파일 — 모으되, 같은 이름의 다른 내용은 지우지 않는다
@@ -2794,6 +2991,7 @@ parts=(
   testMonthMove testMonthRefuse testMonthCommit testIndexPlace testMixedLayouts testHiddenTask testMoveLinks
   testUpgradeLayout testUpgradeResume testUpgradeStops testExposedFile testLeftover testCheckReasons testCheckSpeed testIgnoreMerge testIndexMerge
   testMergeKeepsRecords testUntrackedStays testExposedMoves testSameContentEdit testUncommittedMove testTaskLeftover testLinkForms testUpgradeEdited testStaleTemps
+  testDivergedMoves testDuplicateNotice testLeftoverRepo testHiddenIndex testHiddenButTracked testSameUntracked
   "testTwoMachines beforePull" "testTwoMachines afterPull" "testTwoMachines indexCommitted" "testTwoMachines onlyThere"
 )
 

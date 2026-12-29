@@ -188,14 +188,17 @@ require_root() {
 # 강제로 끝난 명령이 남긴 임시 파일 (<파일>.tmp.<pid>) 을 치운다. 다 쓴 뒤 이름을 바꾸는 방식이라 원본은 따로 있다.
 # 이 스크립트가 쓰는 이름이고, 추적하지 않고, 그 프로세스가 끝난 것만
 clean_stale_temps() {
-  local file
+  local file ended
 
   for file in "${ROOT}"/{INDEX.md,.gitignore}.tmp.* "${ROOT}"/tasks/{INDEX.md,CLAUDE.md}.tmp.* \
     "${ROOT}"/{tasks,archive}/*/{notes.md,.statusline-link}.tmp.* "${ROOT}"/archive/*/*/{notes.md,.statusline-link}.tmp.* \
     "${ROOT}"/{tasks,archive}/*/*.fix-links.tmp.* "${ROOT}"/{tasks,archive}/*/"${DOCS_DIR}"/*.fix-links.tmp.* \
     "${ROOT}"/archive/*/*/*.fix-links.tmp.* "${ROOT}"/archive/*/*/"${DOCS_DIR}"/*.fix-links.tmp.*; do
     [[ -f "${file}" && "${file}" =~ \.tmp\.([0-9]+)$ ]] || continue
-    ! ps -p "${BASH_REMATCH[1]}" >/dev/null 2>&1 || continue
+    ended="${BASH_REMATCH[1]}"
+    # ps 를 쓸 수 없는 환경에서는 모두 끝난 것처럼 보인다 — 자기 자신이 보일 때만 믿는다
+    ps -p "$$" >/dev/null 2>&1 || return 0
+    ! ps -p "${ended}" >/dev/null 2>&1 || continue
     [[ -z "$(git -C "${ROOT}" ls-files -- "${file}" 2>/dev/null)" ]] || continue
     rm -f -- "${file}" 2>/dev/null || true
   done
@@ -673,6 +676,22 @@ upgrade_reasons() {
   return 0
 }
 
+# 기록 (notes.md) 이 두 곳 이상에 있는 태스크를 '<ID> (<자리>, <자리>)' 로 한 줄씩. 세션 시작마다 도므로 태스크마다 fork 하지 않는다
+duplicate_tasks() {
+  ( cd "${ROOT}" && printf '%s\n' tasks/*/notes.md archive/*/notes.md archive/${MONTH_GLOB}/*/notes.md ) 2>/dev/null \
+    | LC_ALL=C awk '
+      /\*/ { next }
+      {
+        sub(/\/notes\.md$/, "")
+        count = split($0, parts, "/")
+        id = parts[count]
+        places[id] = places[id] (places[id] == "" ? "" : ", ") $0
+        if (++seen[id] == 2) order[++found] = id
+      }
+      END { for (i = 1; i <= found; i++) printf "%s (%s)\n", order[i], places[order[i]] }
+    '
+}
+
 # upgrade 사유가 하나라도 있으면 0 — list·new 끝의 안내용 싼 검사
 upgrade_needed() {
   [[ -n "$(upgrade_reasons)" ]]
@@ -767,11 +786,56 @@ archive_status() {
   printf '%s\n' "${status:-완료}"
 }
 
+# 원격에 올리지 않는 숨긴 태스크의 자리를 HIDDEN_PLACES 에 담는다 (줄마다 하나, ROOT 기준) — notes.md 가 무시되고 추적되지도 않는 것.
+# 이 장비에만 있는 것이 추적하는 색인에 들어가면 장비마다 색인이 달라지고 제목이 원격에 오른다. 태스크마다 git 을 부르지 않게 한 번에 묻는다.
+# git repo 가 아니거나 색인도 무시되는 워크스페이스면 비운다
+HIDDEN_PLACES=""
+load_hidden_places() {
+  local dir source line pattern path place tracked month_rule="" ignored=""
+
+  HIDDEN_PLACES=$'\n'
+  while IFS= read -r -d '' source && IFS= read -r -d '' line && IFS= read -r -d '' pattern && IFS= read -r -d '' path; do
+    [[ "${pattern}" != '!'* ]] || continue
+
+    case "${path}" in
+      INDEX.md) return 0 ;;
+      archive/0000-00/_/notes.md) month_rule="${source}:${line}" ;;
+      # 달 폴더 추적 규칙이 빠져 달 폴더째 무시되는 것은 숨긴 것이 아니다
+      archive/${MONTH_GLOB}/*) [[ "${source}:${line}" == "${month_rule}" ]] || ignored="${ignored}${path%/notes.md}"$'\n' ;;
+      *) ignored="${ignored}${path%/notes.md}"$'\n' ;;
+    esac
+  done < <(
+    {
+      printf 'INDEX.md\0archive/0000-00/_/notes.md\0'
+      while IFS= read -r dir; do
+        dir="${dir%/}"
+        # 심링크 너머의 경로를 주면 git 이 묻는 것 전체를 거절한다
+        [[ ! -d "${dir}" || -L "${dir}" ]] || printf '%s/notes.md\0' "${dir#"${ROOT}/"}"
+      done < <(printf '%s\n' "${ROOT}"/tasks/*/; archive_dirs)
+    } | git -C "${ROOT}" check-ignore -v -z --stdin 2>/dev/null
+  )
+  [[ -n "${ignored}" ]] || return 0
+
+  # 옮기고 아직 커밋하지 않은 태스크는 옛 자리가 추적된다 — 다음 commit 이 새 자리로 잇는다
+  tracked=$'\n'"$(git -C "${ROOT}" -c core.quotePath=false ls-files -- tasks archive 2>/dev/null \
+    | sed -n -e 's|^tasks/\([^/]*\)/notes\.md$|\1|p' -e 's|^archive/\([^/]*\)/notes\.md$|\1|p' -e "s|^archive/${MONTH_GLOB}/\([^/]*\)/notes\.md\$|\1|p")"$'\n'
+
+  while IFS= read -r place; do
+    [[ -z "${place}" || "${tracked}" == *$'\n'"${place##*/}"$'\n'* ]] || HIDDEN_PLACES="${HIDDEN_PLACES}${place}"$'\n'
+  done <<< "${ignored}"
+}
+
+# load_hidden_places 로 담은 숨긴 태스크면 0. 인자: 태스크 자리 (ROOT 기준)
+is_hidden_place() {
+  [[ "${HIDDEN_PLACES}" == *$'\n'"$1"$'\n'* ]]
+}
+
 # archive/ 의 한 상태 섹션 (보류·폐기·완료) 출력. 인자: 섹션명 종료일시라벨
 write_index_archive_section() {
   local section=$1 date_label=$2 d id notes title created finished reason rows=""
 
   while IFS= read -r d; do
+    ! is_hidden_place "${d#"${ROOT}/"}" || continue
     notes="${d}/notes.md"
     [[ "$(archive_status "${notes}")" == "${section}" ]] || continue
 
@@ -812,7 +876,7 @@ index_writable() {
   [[ ! -e "${ROOT}/INDEX.md" && ! -L "${ROOT}/INDEX.md" ]] || is_generated_index "${ROOT}/INDEX.md"
 }
 
-# 루트의 INDEX.md 를 notes.md 만으로 다시 쓴다 (머신 로컬 상태는 넣지 않는다). 쓴 뒤에는 옛 자리의 생성 색인 (tasks/INDEX.md) 을 지운다.
+# 루트의 INDEX.md 를 notes.md 만으로 다시 쓴다 (머신 로컬 상태와 숨긴 태스크는 넣지 않는다). 쓴 뒤에는 옛 자리의 생성 색인 (tasks/INDEX.md) 을 지운다.
 # 섹션: 진행 중(tasks/) · 보류 · 폐기 · 완료(archive/, notes.md 의 '- 상태:' 로 분류)
 write_index() {
   local index="${ROOT}/INDEX.md" tmp d id notes title created rows=""
@@ -822,6 +886,7 @@ write_index() {
     return 0
   fi
 
+  load_hidden_places
   tmp="${index}.tmp.$$"
   {
     printf '# 태스크 색인\n\n'
@@ -832,7 +897,8 @@ write_index() {
       [[ -d "${d}" ]] || continue
       id="$(basename "${d}")"
       notes="${d}notes.md"
-      ! is_finished_leftover "${id}" || continue
+      ! is_hidden_place "tasks/${id}" || continue
+      ! is_finished_leftover "tasks/${id}" || continue
       title="$(notes_title "${notes}" "${id}")"
       created="$(notes_field "${notes}" '생성 일시')"
       rows="${rows}$(printf '| [%s](tasks/%s/notes.md) | %s | %s | %s |' \
@@ -1051,6 +1117,11 @@ prepare_move() {
       return 1
     fi
 
+    if [[ -n "$(git -C "${ROOT}" ls-files -- "${from}" 2>/dev/null | head -n 1)" ]]; then
+      log "⚠️  [${id}] 숨김 줄이 있지만 이미 추적 중이라 계속 원격에 올라갑니다 — 끊으려면 'git rm -r --cached <태스크 폴더>' 를 커밋하세요 (받는 다른 장비에서는 그 파일이 지워집니다)"
+      return 0
+    fi
+
     log "🙈 숨긴 태스크: ${to} 도 숨김 (${line})"
     return 0
   fi
@@ -1131,14 +1202,34 @@ leftover_target() {
   printf '%s\n' "${places}"
 }
 
-# 폴더 안에 worktree 나 저장소가 있으면 0
+# 태스크 폴더 바로 아래에 worktree 나 저장소가 있으면 0. 더 깊은 곳 (첨부로 받아 둔 저장소 등) 은 남은 파일로 본다
 has_git_dir() {
-  [[ -n "$(find "${ROOT}/$1" -name .git -print 2>/dev/null | head -n 1)" ]]
+  [[ -n "$(find "${ROOT}/$1" -maxdepth 2 -name .git -print 2>/dev/null | head -n 1)" ]]
 }
 
-# 끝난 태스크인데 tasks/<ID>/ 가 남은 것이면 0 (진행 중으로 세지 않는다)
+# 끝난 태스크인데 notes.md 없이 남은 자리 (tasks/<ID> · archive/<ID>) 면 0 — 진행 중으로 세지 않는다. 인자: 자리 (ROOT 기준)
 is_finished_leftover() {
-  [[ ! -f "${ROOT}/tasks/$1/notes.md" && -n "$(archived_places "$1")" ]]
+  [[ ! -f "${ROOT}/$1/notes.md" && -n "$(archived_places "${1##*/}")" ]]
+}
+
+# 남은 자리를 훑는다. 안에 있는 git 저장소는 통째로 한 항목이다 — 파일로 나눠 옮기면 빈 폴더 (refs 등) 가 빠져 못 쓰게 된다.
+# items: 옮길 항목 (파일 · 심링크 · 저장소) 을 NUL 로 구분해, empty: 빈 폴더를 한 줄씩, clean: 빈 폴더를 지운다. 인자: 자리 · 할 일
+leftover_walk() {
+  ( cd "${ROOT}/$1" && LEFTOVER_ROOT="${ROOT}/$1" perl -MFile::Find -e '
+    my $mode = shift;
+    my @dirs;
+    find({ no_chdir => 1, wanted => sub {
+      my $path = $_;
+      if (-l $path || !-d _) { print "$path\0" if $mode eq "items"; return; }
+      if ($path ne "." && -e "$path/.git") { print "$path\0" if $mode eq "items"; $File::Find::prune = 1; return; }
+      push @dirs, $path;
+    } }, ".");
+    for my $dir (reverse @dirs) {
+      if ($mode eq "clean") { rmdir($dir eq "." ? $ENV{LEFTOVER_ROOT} : $dir); next; }
+      next unless $mode eq "empty" && opendir my $handle, $dir;
+      print "$dir\n" unless grep { !/^\.\.?$/ } readdir $handle;
+    }
+  ' "$2" ) 2>/dev/null
 }
 
 # 두 파일이 똑같으면 0 (심링크는 가리키는 글자로 견준다)
@@ -1174,11 +1265,11 @@ leftover_mergeable() {
 
   target="$(leftover_target "${from}")"
   [[ -n "${target}" ]] || return 1
-  [[ -z "$(find "${ROOT}/${from}" -type d -empty -print 2>/dev/null | head -n 1)" ]] || return 0
+  [[ -z "$(leftover_walk "${from}" empty)" ]] || return 0
 
   while IFS= read -r -d '' file; do
     [[ "$(leftover_verdict "${from}/${file#./}" "${target}/${file#./}")" == "keep" ]] || return 0
-  done < <(cd "${ROOT}/${from}" && find . \( -type f -o -type l \) -print0)
+  done < <(leftover_walk "${from}" items)
 
   return 1
 }
@@ -1203,9 +1294,9 @@ merge_leftover() {
         ;;
       *) kept="${kept}${kept:+, }${from}" ;;
     esac
-  done < <(cd "${ROOT}/${place}" && find . \( -type f -o -type l \) -print0)
+  done < <(leftover_walk "${place}" items)
 
-  find "${ROOT}/${place}" -depth -type d -empty -delete 2>/dev/null || true
+  leftover_walk "${place}" clean || true
   log "📥 [${id}] ${place} 에 남은 파일 ${moved}개를 ${target} 로 모음"
   [[ -z "${kept}" ]] || log "⚠️  [${id}] 같은 이름의 다른 내용이거나 새 자리에서 숨길 수 없어 그대로 둠: ${kept} — 견줘 보고 하나로 합치세요"
 }
@@ -1966,6 +2057,7 @@ run_finish() {
     hold)    date_label="보류 일시" ;;
     abandon) date_label="폐기 일시" ;;
   esac
+  [[ -z "${archived}" || ! -f "${notes}" ]] || die 1 "같은 ID 의 기록이 두 곳에 있습니다: tasks/${id} · ${archived} — 견줘 보고 하나만 남기세요"
   [[ -z "${archived}" ]] || die 1 "같은 ID 가 archive 에 이미 있습니다: ${archived} — tasks/${id} 가 옮긴 뒤 남은 폴더면 upgrade 가 모읍니다"
   [[ -f "${notes}" ]] || die 1 "notes.md 가 없어 끝난 때를 기록할 수 없습니다: ${notes} — 'new ${id}' 로 만든 뒤 다시"
   finished="$(notes_field "${notes}" "${date_label}")"
@@ -2167,8 +2259,9 @@ run_finish() {
 cmd_list() {
   require_root
 
-  local d id n created status st hold_n=0 abandon_n=0 done_n=0
+  local d id n created status st hidden hidden_rows="" hold_n=0 abandon_n=0 done_n=0
 
+  load_hidden_places
   printf '%-20s %-12s %-16s %s\n' "TASK" "STATUS" "CREATED" "TITLE"
 
   for d in "${ROOT}"/tasks/*/; do
@@ -2176,14 +2269,16 @@ cmd_list() {
     id="$(basename "${d}")"
     n="$(task_worktrees "${d}" | grep -c . || true)"
     # 끝난 태스크의 남은 폴더는 목록에 넣지 않는다 (worktree 가 남았으면 보여 준다)
-    [[ "${n}" -gt 0 ]] || ! is_finished_leftover "${id}" || continue
+    [[ "${n}" -gt 0 ]] || ! is_finished_leftover "tasks/${id}" || continue
     created="$(grep -m1 '생성 일시' "${d}notes.md" 2>/dev/null || true)"
     created="${created#*: }"
     status="active(${n})"
 
     [[ "${n}" -eq 0 ]] && status="idle"
 
-    printf '%-20s %-12s %-16s %s\n' "${id}" "${status}" "${created:--}" "$(notes_title "${d}notes.md" "${id}")"
+    hidden=""
+    ! is_hidden_place "tasks/${id}" || hidden=" · 숨김 (색인에 없음)"
+    printf '%-20s %-12s %-16s %s%s\n' "${id}" "${status}" "${created:--}" "$(notes_title "${d}notes.md" "${id}")" "${hidden}"
   done
 
   while IFS= read -r d; do
@@ -2193,8 +2288,12 @@ cmd_list() {
       폐기) abandon_n=$((abandon_n + 1)) ;;
       *)   done_n=$((done_n + 1)) ;;
     esac
+
+    # 색인에 없는 끝난 태스크는 여기에서만 볼 수 있다
+    ! is_hidden_place "${d#"${ROOT}/"}" || hidden_rows="${hidden_rows}  ${d#"${ROOT}/"} — ${st} · $(notes_title "${d}/notes.md" "${d##*/}") · 숨김 (색인에 없음)"$'\n'
   done < <(archived_task_dirs)
   printf 'archive: 보류 %s · 폐기 %s · 완료 %s — INDEX.md 참고\n' "${hold_n}" "${abandon_n}" "${done_n}"
+  printf '%s' "${hidden_rows}"
 
   if upgrade_needed; then
     log "ℹ️  워크스페이스가 현재 스킬 버전보다 오래됐습니다 — 'upgrade' 로 반영"
@@ -2224,7 +2323,7 @@ cmd_resume() {
 
   [[ -n "${archived}" ]] || die 1 "archive 에 태스크가 없습니다: ${id}"
   if [[ -d "${task_dir}" ]]; then
-    ! is_finished_leftover "${id}" || die 1 "tasks/${id} 에 다른 장비에서 끝낸 뒤 남은 파일이 있습니다 — upgrade 로 모은 뒤 다시 resume 하세요"
+    ! is_finished_leftover "tasks/${id}" || die 1 "tasks/${id} 에 다른 장비에서 끝낸 뒤 남은 파일이 있습니다 — upgrade 로 모은 뒤 다시 resume 하세요"
     die 1 "이미 tasks/ 에 있는 태스크입니다: ${task_dir}"
   fi
   prepare_move "${archived}" "tasks/${id}" || die 1 "tasks/ 로 옮길 수 없습니다 (위 사유)"
@@ -2380,8 +2479,8 @@ upgrade_leftovers() {
     target="$(leftover_target "${place}")"
 
     if [[ -z "${target}" ]]; then
-      [[ "${place}" == archive/* ]] || ! is_finished_leftover "${id}" \
-        || log "ℹ️  [${id}] 끝난 태스크인데 ${place} 에 worktree 가 남아 있거나 archive 의 자리가 둘이라 두었습니다 — 필요한 변경을 옮기고 worktree 를 지운 뒤 upgrade 를 다시 실행하세요"
+      ! is_finished_leftover "${place}" \
+        || log "ℹ️  [${id}] 끝난 태스크인데 ${place} 바로 아래에 worktree · 저장소가 남아 있거나 archive 의 자리가 둘이라 두었습니다 — 필요한 변경을 옮기고 정리한 뒤 upgrade 를 다시 실행하세요"
       continue
     fi
 
@@ -2593,7 +2692,7 @@ cmd_upgrade() {
     id="$(basename "${d}")"
     n="$(task_worktrees "${d}" | grep -c . || true)"
     [[ "${n}" -eq 0 ]] || continue
-    ! is_finished_leftover "${id}" || continue
+    ! is_finished_leftover "tasks/${id}" || continue
 
     finished="$(notes_field "${d}notes.md" '완료 일시')"
     if [[ -z "${finished}" ]]; then
@@ -2647,6 +2746,9 @@ cmd_upgrade() {
   commit_upgrade ${task_ids[@]+"${task_ids[@]}"}
   report_incoming_links
   report_uncommitted_archived
+  while IFS= read -r id; do
+    log "⚠️  기록이 두 곳에 있는 태스크: ${id} — 견줘 보고 하나만 남기세요"
+  done < <(duplicate_tasks)
 
   log "✅ upgrade 요약: 달 폴더로 옮김 ${#UPGRADE_MOVED[@]}건${skipped_cwd:+ · cwd 로 건너뜀: ${skipped_cwd}}${idle_list:+ · 수동 처리 필요(완료 일시 없는 idle): ${idle_list}}$([[ ${#UPGRADE_UNMOVABLE[@]} -eq 0 ]] || printf ' · 수동 처리 필요(옮길 수 없음): %s' "${UPGRADE_UNMOVABLE[*]}") · CLAUDE.md: ${claude_result}"
 }
@@ -2997,7 +3099,7 @@ cmd_requires() {
 # upgrade 사유가 있으면 한 줄, requires.txt 의 필수 항목이 이 장비에 없으면 한 줄. 둘은 서로 막지 않는다.
 # 파일을 만들거나 고치지 않는다 (require_root 를 쓰지 않는 이유). 훅이 세션을 방해하지 않게 항상 exit 0
 cmd_check() {
-  local reasons
+  local reasons duplicates
 
   ROOT="$(find_root 2>/dev/null)" || return 0
   # repos.txt 만 우연히 있는 다른 프로젝트를 워크스페이스로 보지 않는다 (세팅된 워크스페이스에는 tasks/ 가 있다)
@@ -3011,6 +3113,12 @@ cmd_check() {
 
   if [[ -n "${reasons}" ]]; then
     printf 'taskspace 워크스페이스 (%s) 에 플러그인 업데이트 반영이 남아 있습니다: %s. 사용자에게 한 줄로 알리고, 수락하면 taskspace 스킬의 upgrade 를 실행하세요.\n' "${ROOT}" "${reasons}"
+  fi
+
+  # upgrade 가 고를 수 없는 것이라 upgrade 사유와 따로 알린다
+  duplicates="$(duplicate_tasks | paste -sd '|' - | sed 's/|/, /g')" || duplicates=""
+  if [[ -n "${duplicates}" ]]; then
+    printf 'taskspace 워크스페이스 (%s) 에 기록이 두 곳에 있는 태스크가 있습니다: %s. 사용자에게 한 줄로 알리고, 견줘 보고 하나만 남기세요.\n' "${ROOT}" "${duplicates}"
   fi
 
   # upgrade 안내를 먼저 낸 뒤에 본다 — 요구 점검 쪽의 실패가 위 안내를 막지 않게 격리한다
@@ -3564,9 +3672,66 @@ uncommitted_moves_changed_by_remote() {
   done < <(git -C "${top}" diff --name-only --no-renames --diff-filter=d -z HEAD "${remote}" 2>/dev/null) | awk '!seen[$0]++'
 }
 
+# 이 장비의 커밋과 원격이 같은 태스크를 서로 다른 자리로 옮겨, 합치면 두 곳에 남거나 둘 다 지워지는 것을
+# '<ID>\t<이 장비의 자리>\t<원격의 자리>\t<갈라지기 전 자리들 (없으면 -)>' 로 한 줄씩 (꼭대기 기준). 한쪽이 이미 두 곳이면 고르지 않는다
+conflicting_moves() {
+  local top=$1 remote=$2 base=$3 side
+
+  for side in "base ${base}" "local HEAD" "remote ${remote}"; do
+    [[ -n "${side#* }" ]] || continue
+    git -C "${top}" -c core.quotePath=false ls-tree -r --name-only "${side#* }" | sed -n "s|/notes\.md\$||p" | sed "s|^|${side%% *}\t|"
+  done | LC_ALL=C awk -F '\t' '
+    {
+      count = split($2, parts, "/")
+      parent = count - 1
+      if (parent >= 2 && parts[parent - 1] == "archive" && parts[parent] ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]$/) parent--
+      if (parent < 1 || (parts[parent] != "tasks" && parts[parent] != "archive")) next
+      key = parts[count]
+      for (i = 1; i < parent; i++) key = key "/" parts[i]
+      if (!(key in known)) { known[key] = parts[count]; keys[++total] = key }
+      has[$1, $2] = 1
+      number[$1, key]++
+      if (!((key, $2) in listed)) { listed[key, $2] = 1; places[key, ++size[key]] = $2 }
+    }
+    END {
+      for (k = 1; k <= total; k++) {
+        key = keys[k]
+        if (number["local", key] != 1 || number["remote", key] != 1) continue
+        merged = 0
+        before = mine = theirs = ""
+        for (i = 1; i <= size[key]; i++) {
+          place = places[key, i]
+          was = (("base", place) in has); here = (("local", place) in has); there = (("remote", place) in has)
+          merged += (here == was) ? there : here
+          if (was) before = before (before == "" ? "" : " ") place
+          if (here) mine = place
+          if (there) theirs = place
+        }
+        if (merged != 1) printf "%s\t%s\t%s\t%s\n", known[key], mine, theirs, (before == "" ? "-" : before)
+      }
+    }
+  '
+}
+
+# 서로 다른 자리로 옮긴 태스크를 원격 자리로 맞추는 순서를 알린다. 이 장비의 이동을 되돌려 커밋하면 원격의 이동만 남는다
+log_conflicting_moves() {
+  local top=$1 base=$2 moves=$3 id mine theirs before
+
+  log "⛔ [conflict] 이 장비의 커밋과 원격이 같은 태스크를 서로 다른 자리로 옮겼습니다 — 합치면 두 곳에 남거나 둘 다 지워져 멈췄습니다. 태스크마다 아래 순서로 원격의 자리에 맞추세요 (경로 기준: ${top}):"
+  while IFS=$'\t' read -r id mine theirs before; do
+    log "  [${id}] 이 장비: ${mine} · 원격: ${theirs}"
+    [[ -z "$(task_worktrees "${top}/${mine}")" ]] \
+      || log "    0. hold ${id} — worktree 를 먼저 지운다 (브랜치는 남음). 1 에서는 hold 가 옮긴 archive 의 폴더를 옮긴다"
+    log "    1. mv ${mine} <워크스페이스 밖의 폴더>"
+    [[ "${before}" == "-" ]] || log "    2. git checkout ${base:0:12} -- ${before}"
+    log "    3. commit ${id}"
+    log "    4. 옮겨 둔 폴더를 ${theirs} 와 견줘 이 장비에만 있던 기록 · 첨부를 더하고 다시 commit ${id} (이어서 일할 태스크면 resume ${id})"
+  done <<< "${moves}"
+}
+
 # 합치면 이 장비에만 있는 내용을 잃거나 태스크가 두 곳에 생기면 까닭과 할 일을 알리고 1. 아무것도 고치기 전에 부른다
 check_before_integrate() {
-  local top=$1 remote=$2 moved blocked place
+  local top=$1 remote=$2 moved blocked place base
 
   moved="$(uncommitted_moves_changed_by_remote "${top}" "${remote}")"
   if [[ -n "${moved}" ]]; then
@@ -3574,6 +3739,13 @@ check_before_integrate() {
     while IFS= read -r place; do
       log "    commit ${place##*/}    (${place})"
     done <<< "${moved}"
+    return 1
+  fi
+
+  base="$(git -C "${top}" merge-base HEAD "${remote}" 2>/dev/null)" || base=""
+  moved="$(conflicting_moves "${top}" "${remote}" "${base}")"
+  if [[ -n "${moved}" ]]; then
+    log_conflicting_moves "${top}" "${base}" "${moved}"
     return 1
   fi
 
@@ -3585,16 +3757,27 @@ check_before_integrate() {
   return 1
 }
 
-# 이 장비의 커밋이 추적을 끊었지만 작업 폴더에는 남은 파일이 있으면 0 — rebase 는 커밋을 하나씩 다시 얹으며 그 파일을 덮고 지운다
-has_untracked_history_files() {
+# 이 장비의 커밋들이 도중에 지운 파일이 지금 작업 폴더에 있으면 0 — 추적만 끊었거나, 옮겼다가 되돌린 것. rebase 는 커밋을 하나씩
+# 다시 얹으므로 추적을 끊은 파일을 덮고 지우거나, 원격이 옮긴 태스크를 옛 자리에 되살린다
+has_deleted_history_files() {
+  local top=$1 remote=$2 path
+
+  while IFS= read -r -d '' path; do
+    [[ ! -e "${top}/${path}" && ! -L "${top}/${path}" ]] || return 0
+  done < <(git -C "${top}" log --format= --name-only --no-renames --diff-filter=D -z "${remote}..HEAD" 2>/dev/null)
+
+  return 1
+}
+
+# 원격이 더한 파일과 내용까지 같은 미추적 파일을 한 줄씩 (꼭대기 기준) — 내용이 같아도 git 은 합치기를 거절한다
+untracked_same_as_remote() {
   local top=$1 remote=$2 path
 
   while IFS= read -r -d '' path; do
     [[ -e "${top}/${path}" || -L "${top}/${path}" ]] || continue
-    git -C "${top}" cat-file -e "HEAD:${path}" 2>/dev/null || return 0
-  done < <(git -C "${top}" log --format= --name-only --no-renames --diff-filter=D -z "${remote}..HEAD" 2>/dev/null)
-
-  return 1
+    [[ -n "$(git -C "${top}" ls-files --others --exclude-standard -- ":(literal)${path}" 2>/dev/null)" ]] || continue
+    ! same_as_remote "${top}" "${remote}" "${path}" || printf '%s\n' "${path}"
+  done < <(git -C "${top}" diff --name-only --no-renames --diff-filter=A -z HEAD "${remote}" 2>/dev/null)
 }
 
 # 받아 둔 (fetch) 원격 변경을 합친다. 원격이 앞서지 않으면 아무것도 하지 않는다. 다른 세션의 미커밋 변경은 건드리지 않는다 (stash 를 쓰지 않음):
@@ -3602,7 +3785,7 @@ has_untracked_history_files() {
 # 까닭을 알리고 시작하지 않는다 (2). 실패하면 되돌리고 1 —
 # 합치기 전에 HEAD 로 되돌린 설정 파일 · 색인은 되돌리기 전 내용으로 다시 써 둔다. 합쳤으면 이 ROOT 의 색인을 다시 생성해 따로 커밋한다
 integrate_fetched_remote() {
-  local top remote reverted integrated=0
+  local top remote reverted same integrated=0
 
   # rebase 하는 동안에는 @{u} 를 쓸 수 없어 커밋 해시를 먼저 잡아 둔다
   remote="$(git -C "${ROOT}" rev-parse -q --verify '@{u}' 2>/dev/null)" || return 1
@@ -3612,15 +3795,19 @@ integrate_fetched_remote() {
   check_before_integrate "${top}" "${remote}" || return 2
   reverted="$(revert_settings_same_as_remote "${top}" "${remote}"; revert_generated_indexes "${top}" "${remote}")"
 
-  if [[ -z "$(git -C "${ROOT}" status --porcelain --untracked-files=no)" ]] && ! has_untracked_history_files "${top}" "${remote}"; then
+  if [[ -z "$(git -C "${ROOT}" status --porcelain --untracked-files=no)" ]] && ! has_deleted_history_files "${top}" "${remote}"; then
     rebase_onto_remote "${top}" "${remote}" || integrated=1
   else
     merge_from_remote "${top}" "${remote}" || integrated=1
   fi
 
   if [[ "${integrated}" -ne 0 ]]; then
+    same="$(untracked_same_as_remote "${top}" "${remote}")"
     restore_reverted_settings "${top}" "${reverted}"
-    return 1
+    [[ -n "${same}" ]] || return 1
+    log "⛔ [conflict] 원격이 더한 파일과 내용이 같은 미추적 파일이 있어 git 이 합치지 않았습니다 — 아래 파일을 지운 뒤 (같은 내용이 원격에서 옵니다) 다시 (경로 기준: ${top}):"
+    sed 's/^/    /' <<< "${same}" >&2
+    return 2
   fi
 
   commit_index
