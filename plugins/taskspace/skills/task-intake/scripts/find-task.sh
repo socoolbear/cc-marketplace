@@ -45,7 +45,8 @@ read_status() {
 results=""
 
 for kind in tasks archive; do
-    for notes in "${ROOT}/${kind}"/*/notes.md; do
+    # 끝난 태스크는 달 폴더 (archive/<YYYY-MM>/<ID>/) 와 옛 자리 (archive/<ID>/) 를 모두 본다
+    for notes in "${ROOT}/${kind}"/*/notes.md "${ROOT}/${kind}"/[0-9][0-9][0-9][0-9]-[0-9][0-9]/*/notes.md; do
         [[ -f "${notes}" ]] || continue
 
         id="$(basename "$(dirname "${notes}")")"

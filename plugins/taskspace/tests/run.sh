@@ -24,6 +24,8 @@ readonly MARKER="${SANDBOX}/evaluated"       # 셸로 평가됐으면 생기는 
 
 readonly JQ_DIR="$(dirname "$(command -v jq 2>/dev/null || echo /usr/bin/jq)")"   # jq 가 /usr/bin 밖에 있는 장비
 
+readonly NOW_MONTH="$(date '+%Y-%m')"         # 지금 끝낸 태스크가 놓이는 달 폴더
+
 trap 'rm -rf "${SANDBOX}"' EXIT
 
 failures=0
@@ -660,9 +662,9 @@ testArchiveSubdirs() {
   runTs "${ws}" done S-1 >/dev/null 2>&1
   runTs "${ws}" commit S-1 -m "S-1 완료" >/dev/null 2>&1
   files="$(git -C "${ws}" ls-files)"
-  checkContains "done → commit: 바로 아래 파일은 올라감" "archive/S-1/design.md" "${files}"
-  checkLacks "done → commit: 무시되던 하위 폴더는 올라가지 않음" "archive/S-1/scratch" "${files}"
-  checkContains "done → commit: 일부러 추적하던 하위 폴더 파일은 옮긴 쪽에서 이어 추적" "archive/S-1/kept/plan.md" "${files}"
+  checkContains "done → commit: 바로 아래 파일은 올라감" "archive/${NOW_MONTH}/S-1/design.md" "${files}"
+  checkLacks "done → commit: 무시되던 하위 폴더는 올라가지 않음" "S-1/scratch" "${files}"
+  checkContains "done → commit: 일부러 추적하던 하위 폴더 파일은 옮긴 쪽에서 이어 추적" "archive/${NOW_MONTH}/S-1/kept/plan.md" "${files}"
   checkLacks "done → commit: 옮기기 전 경로는 지워짐" "tasks/S-1/" "${files}"
 
   # 첨부 줄만 있는 옛 워크스페이스 — upgrade 가 줄을 채우고, 이미 추적 중인 archive 하위 폴더는 그대로 둔다
@@ -707,12 +709,12 @@ testTaskDocs() {
   check "new: 이미 notes 가 있는 태스크에는 progress.md 를 만들지 않음" "없음" "$([[ -e "${ws}/tasks/D-2/progress.md" ]] && echo 있음 || echo 없음)"
 
   # 새 틀의 머리말 — INDEX · list · done 이 그대로 읽는다
-  checkContains "머리말: INDEX 의 제목" "| [D-1](D-1/notes.md) | 문서 시험 |" "$(cat "${ws}/tasks/INDEX.md")"
+  checkContains "머리말: INDEX 의 제목" "| [D-1](tasks/D-1/notes.md) | 문서 시험 |" "$(cat "${ws}/INDEX.md")"
   checkContains "머리말: list 의 제목" "문서 시험" "$(runTs "${ws}" list 2>/dev/null)"
   runTs "${ws}" new D-9 --slug nine --title "끝낼 것" >/dev/null 2>&1
   runTs "${ws}" done D-9 >/dev/null 2>&1
-  check "머리말: done 이 머리말에 상태를 씀" "- 상태: 완료" "$(sed -n '/^## /q;p' "${ws}/archive/D-9/notes.md" | grep '^- 상태:')"
-  checkContains "머리말: INDEX 완료 절" "[D-9](../archive/D-9/notes.md) | 끝낼 것" "$(sed -n '/^## 완료/,$p' "${ws}/tasks/INDEX.md")"
+  check "머리말: done 이 머리말에 상태를 씀" "- 상태: 완료" "$(sed -n '/^## /q;p' "${ws}/archive/${NOW_MONTH}/D-9/notes.md" | grep '^- 상태:')"
+  checkContains "머리말: INDEX 완료 절" "[D-9](archive/${NOW_MONTH}/D-9/notes.md) | 끝낼 것" "$(sed -n '/^## 완료/,$p' "${ws}/INDEX.md")"
   checkContains "머리말: 슬러그를 읽음" "슬러그는 이미 'docs-one'" "$(runTs "${ws}" new D-1 --slug other 2>&1)"
 
   out="$(runTs "${ws}" docs D-1 2>&1)"
@@ -804,8 +806,8 @@ testTaskDocsDir() {
   runTs "${ws}" done N-1 >/dev/null 2>&1
   runTs "${ws}" commit N-1 -m "N-1 완료" >/dev/null 2>&1
   files="$(git -C "${ws}" ls-files)"
-  checkContains "done → commit: archive/_docs 의 md 추적" "archive/N-1/_docs/a.md" "${files}"
-  checkLacks "done → commit: archive/_docs 의 하위 폴더는 무시" "archive/N-1/_docs/sub" "${files}"
+  checkContains "done → commit: archive/_docs 의 md 추적" "archive/${NOW_MONTH}/N-1/_docs/a.md" "${files}"
+  checkLacks "done → commit: archive/_docs 의 하위 폴더는 무시" "N-1/_docs/sub" "${files}"
   checkLacks "done → commit: 옮기기 전 경로는 지워짐" "tasks/N-1/" "${files}"
   out="$(runTs "${ws}" upgrade 2>&1)"
   checkLacks "upgrade: _docs 는 이미 추적 중인 archive 하위 폴더로 세지 않음" "이미 추적 중인 archive 하위 폴더" "${out}"
@@ -940,13 +942,13 @@ testDocsRemoteMerge() {
   git clone -q "${remote}" "${one}"
   git clone -q "${remote}" "${two}"
 
-  # 첫 장비: upgrade → 두 파일을 경로를 지정해 커밋 · push
+  # 첫 장비: upgrade 가 두 파일을 커밋 · push 한다
   runTs "${one}/grp" upgrade >/dev/null 2>&1
-  git -C "${one}" commit -qm "설정 반영" -- grp/.gitignore grp/tasks/CLAUDE.md
-  git -C "${one}" push -q 2>/dev/null
+  check "첫 장비: upgrade 가 설정 파일을 커밋 · push" "$(cat "${one}/grp/.gitignore")" "$(git -C "${remote}" show HEAD:grp/.gitignore)"
 
-  # 둘째 장비: pull 없이 플러그인만 갱신 → 같은 내용이 미커밋으로 생김 → 태스크 기록 commit
-  runTs "${two}/grp" upgrade >/dev/null 2>&1
+  # 둘째 장비: 같은 내용이 미커밋으로 있음 (2.34.0 까지의 upgrade 는 커밋하지 않았다) → 태스크 기록 commit
+  cp "${one}/grp/.gitignore" "${two}/grp/.gitignore"
+  cp "${one}/grp/tasks/CLAUDE.md" "${two}/grp/tasks/CLAUDE.md"
   check "둘째 장비: 같은 내용이 미커밋으로" "$(git -C "${one}" show HEAD:grp/.gitignore)" "$(cat "${two}/grp/.gitignore")"
   echo "둘째 장비 기록" >>"${two}/grp/tasks/M-1/notes.md"
   out="$(runTs "${two}/grp" commit M-1 -m "M-1 둘째" 2>&1)"
@@ -957,7 +959,6 @@ testDocsRemoteMerge() {
   checkContains "같은 설정 줄: _docs 줄 그대로" '!tasks/*/_docs/*.md' "$(cat "${two}/grp/.gitignore")"
 
   # 내용이 다르면 되돌리지 않는다 — 합치지 못하고 멈추며 미커밋 변경은 그대로
-  rm -f "${one}/grp/tasks/INDEX.md"   # upgrade 가 쓴 미추적 색인 — 둘째 장비가 올린 것과 겹쳐 pull 이 멈추지 않게
   git -C "${one}" pull -q --no-rebase --no-edit 2>/dev/null
   echo "# 첫 장비 줄" >>"${one}/grp/.gitignore"
   git -C "${one}" commit -qm "첫 장비 줄" -- grp/.gitignore && git -C "${one}" push -q 2>/dev/null
@@ -991,18 +992,26 @@ testDocsRemoteMergeGroups() {
   git clone -q "${remote}" "${two}"
   git clone -q "${remote}" "${three}"
 
-  # 첫 장비: 두 그룹 upgrade + grpA 기록 → 경로를 지정해 커밋 · push
+  # copySettings <워크스페이스 묶음> — 첫 장비와 같은 설정을 미커밋으로 둔다 (2.34.0 까지의 upgrade 는 커밋하지 않았다)
+  copySettings() {
+    local group
+
+    for group in grpA grpB; do
+      cp "${one}/${group}/.gitignore" "$1/${group}/.gitignore"
+      cp "${one}/${group}/tasks/CLAUDE.md" "$1/${group}/tasks/CLAUDE.md"
+    done
+  }
+
+  # 첫 장비: 두 그룹 upgrade (스스로 커밋 · push) + grpA 기록
   for group in grpA grpB; do
     runTs "${one}/${group}" upgrade >/dev/null 2>&1
   done
   echo "첫 장비 기록" >>"${one}/grpA/tasks/M-1/notes.md"
-  git -C "${one}" commit -qm "설정 반영" -- grpA/.gitignore grpA/tasks/CLAUDE.md grpB/.gitignore grpB/tasks/CLAUDE.md grpA/tasks/M-1/notes.md
+  git -C "${one}" commit -qm "첫 장비 기록" -- grpA/tasks/M-1/notes.md
   git -C "${one}" push -q 2>/dev/null
 
   # 셋째 장비: 두 그룹 모두 같은 설정이 미커밋 → grpA 에서 commit → 두 그룹 것을 다 되돌리고 합쳐 push
-  for group in grpA grpB; do
-    runTs "${three}/${group}" upgrade >/dev/null 2>&1
-  done
+  copySettings "${three}"
   echo "셋째 장비 문서" >"${three}/grpA/tasks/M-1/plan.md"
   out="$(runTs "${three}/grpA" commit M-1 -m "M-1 셋째" 2>&1)"
   checkContains "그룹 둘: 합친 뒤 push" "push 완료 (원격 변경을 합친 뒤)" "${out}"
@@ -1010,9 +1019,7 @@ testDocsRemoteMergeGroups() {
   check "그룹 둘: 다른 그룹 설정도 미커밋 변경 없음" "" "$(git -C "${three}" status --porcelain -- grpA/.gitignore grpA/tasks/CLAUDE.md grpB/.gitignore grpB/tasks/CLAUDE.md)"
 
   # 둘째 장비: 같은 설정이 미커밋인데 notes 가 원격과 충돌 → 멈추고, 설정 파일은 되돌리기 전 내용으로 남는다
-  for group in grpA grpB; do
-    runTs "${two}/${group}" upgrade >/dev/null 2>&1
-  done
+  copySettings "${two}"
   echo "둘째 장비 기록" >>"${two}/grpA/tasks/M-1/notes.md"
   out="$(runTs "${two}/grpA" commit M-1 -m "M-1 둘째" 2>&1)"
   checkContains "합치기 실패: 멈춤" "합치지 못했습니다" "${out}"
@@ -1074,7 +1081,7 @@ testStatuslineLink() {
   check "check: 링크 파일이 있어도 조용" "" "${out}"
   runTs "${ws}" done L-1 >/dev/null 2>&1
   runTs "${ws}" commit L-1 -m "L-1 완료" >/dev/null 2>&1
-  checkContains "done → commit: 링크 파일이 archive 로 함께" "archive/L-1/.statusline-link" "$(git -C "${ws}" ls-files)"
+  checkContains "done → commit: 링크 파일이 archive 로 함께" "archive/${NOW_MONTH}/L-1/.statusline-link" "$(git -C "${ws}" ls-files)"
   rc="$(runTs "${ws}" statusline-link L-1 "https://example.com/browse/PROJ-123" >/dev/null 2>&1; echo $?)"
   check "statusline-link: archive 로 옮긴 태스크 → 오류" "1" "${rc}"
 }
@@ -1084,7 +1091,7 @@ testStatuslineLink() {
 
 readonly HO="${SANDBOX}/handoff"
 
-# 전역 git 설정 (서명 등) 에 걸리지 않게 시험 전용 설정만 쓴다. handoff 시험이 마지막이라 export 가 앞 시험에 닿지 않는다
+# 전역 git 설정 (서명 등) 에 걸리지 않게 시험 전용 설정만 쓴다. 동시에 도는 시험이 모두 물려받게 그 앞에서 한 번 부른다
 hoGitConfig() {
   mkdir -p "${HO}"
   export GIT_CONFIG_GLOBAL="${HO}/gitconfig" GIT_CONFIG_NOSYSTEM=1
@@ -1749,6 +1756,683 @@ EOF
   checkContains "intake 창: 그 경우에도 예약함" "kill-window" "$(cat "${log}" 2>/dev/null)"
 }
 
+# ---------------------------------------------------------------- archive 의 달 폴더 · 루트 색인 (2.35.0)
+
+readonly MO="${SANDBOX}/month"
+readonly MO_RULE='!archive/[0-9][0-9][0-9][0-9]-[0-9][0-9]/*/'
+readonly MO_SECRET='password: hunter2-correct-horse'
+
+# moInit <이름> — ${MO}/<이름>/ 에 원격 remote.git 과 그 워크스페이스 one 을 만든다 (지금 판의 .gitignore)
+moInit() {
+  local base="${MO}/$1"
+
+  mkdir -p "${base}"
+  git init -q --bare "${base}/remote.git"
+  git init -q "${base}/one"
+  runTs "${base}/one" init >/dev/null 2>&1
+  moCommit "${base}/one" init
+  git -C "${base}/one" remote add origin "file://${base}/remote.git"
+  git -C "${base}/one" push -q -u origin HEAD 2>/dev/null
+}
+
+# moOld <루트> — 2.34.0 이 쓰던 모습으로 되돌린다 (달 폴더 줄이 없는 .gitignore · tasks/INDEX.md)
+moOld() {
+  grep -vF '[0-9]' "$1/.gitignore" >"$1/.gitignore.new"
+  mv "$1/.gitignore.new" "$1/.gitignore"
+  rm -f "$1/INDEX.md"
+  moIndex "옛 색인" >"$1/tasks/INDEX.md"
+}
+
+# moIndex <본문> — taskspace 가 쓴 색인의 머리
+moIndex() {
+  printf '# 태스크 색인\n\n<!-- 생성 파일 — `taskspace.sh index` 가 다시 씀. 손으로 고치지 않는다 -->\n\n%s\n' "$1"
+}
+
+# moTask <태스크 폴더> <종료 일시> [상태] — 끝난 태스크 기록
+moTask() {
+  local status="${3:-완료}"
+
+  mkdir -p "$1"
+  printf '# %s — 제목 %s\n\n- 생성 일시: 2026-01-01 10:00\n- 상태: %s\n- %s 일시: %s\n\n## 작업 기록\n' \
+    "$(basename "$1")" "$(basename "$1")" "${status}" "${status}" "$2" >"$1/notes.md"
+}
+
+moCommit() {      # moCommit <repo> <메시지> — 모두 커밋
+  git -C "$1" add -A && git -C "$1" commit -qm "$2"
+}
+
+moPush() {        # moPush <repo> <메시지> — 모두 커밋하고 push
+  moCommit "$1" "$2"
+  git -C "$1" push -q 2>/dev/null
+}
+
+moClone() {       # moClone <이름> <폴더>
+  git clone -q "file://${MO}/$1/remote.git" "${MO}/$1/$2" 2>/dev/null
+}
+
+moFiles() {       # moFiles <repo> — 추적 파일 목록
+  git -C "$1" -c core.quotePath=false ls-files
+}
+
+moRemoteFiles() { # moRemoteFiles <이름> — 원격에 올라간 파일 목록
+  git -C "${MO}/$1/remote.git" -c core.quotePath=false ls-tree -r --name-only HEAD
+}
+
+exists() {
+  if [[ -e "$1" ]]; then echo 있음; else echo 없음; fi
+}
+
+# 색인의 링크가 모두 열리는지 — 안 열리는 링크를 낸다
+moBrokenIndexLinks() {
+  local link
+
+  sed -n 's/^| \[[^]]*\](\([^)]*\)).*/\1/p' "$1/INDEX.md" | while IFS= read -r link; do
+    [[ -f "$1/${link}" ]] || echo "${link}"
+  done
+}
+
+# done · hold · abandon → commit → resume 왕복. 추적하던 파일 (하위 폴더 · 한글 이름 포함) 이 옮기기 앞뒤로 같다
+testMonthMove() {
+  local ws="${MO}/move/one" mode before after out
+
+  moInit move
+
+  for mode in "done" hold abandon; do
+    runTs "${ws}" new "V-${mode}" >/dev/null 2>&1
+    mkdir -p "${ws}/tasks/V-${mode}/kept" "${ws}/tasks/V-${mode}/_docs" "${ws}/tasks/V-${mode}/scratch"
+    echo "추적" >"${ws}/tasks/V-${mode}/kept/그림 파일.txt"
+    ln -s "그림 파일.txt" "${ws}/tasks/V-${mode}/kept/링크"
+    echo "문서" >"${ws}/tasks/V-${mode}/_docs/plan.md"
+    echo "버릴 것" >"${ws}/tasks/V-${mode}/scratch/x"
+    git -C "${ws}" add -f "tasks/V-${mode}/kept"
+    runTs "${ws}" commit "V-${mode}" -m "시작" >/dev/null 2>&1
+    before="$(moFiles "${ws}" | sed -n "s|^tasks/V-${mode}/||p")"
+
+    if [[ "${mode}" == "done" ]]; then
+      out="$(runTs "${ws}" done V-done 2>&1)"
+    else
+      out="$(runTs "${ws}" "${mode}" "V-${mode}" --reason "사유" 2>&1)"
+    fi
+    check "${mode}: 달 폴더로 이동" "있음" "$(exists "${ws}/archive/${NOW_MONTH}/V-${mode}/notes.md")"
+    runTs "${ws}" commit "V-${mode}" -m "끝" >/dev/null 2>&1
+    after="$(moRemoteFiles move | sed -n "s|^archive/${NOW_MONTH}/V-${mode}/||p")"
+    check "${mode} → commit: 추적 파일이 앞뒤로 같음" "${before}" "${after}"
+    checkLacks "${mode} → commit: 옛 자리는 지워짐" "tasks/V-${mode}/" "$(moRemoteFiles move)"
+
+    runTs "${ws}" resume "V-${mode}" >/dev/null 2>&1
+    check "${mode} → resume: tasks/ 로 돌아옴" "있음" "$(exists "${ws}/tasks/V-${mode}/notes.md")"
+    check "${mode} → resume: 빈 달 폴더를 남기지 않음" "없음" "$(exists "${ws}/archive/${NOW_MONTH}")"
+    runTs "${ws}" commit "V-${mode}" -m "재개" >/dev/null 2>&1
+    check "${mode} → resume → commit: 추적 파일이 그대로" "${before}" "$(moRemoteFiles move | sed -n "s|^tasks/V-${mode}/||p")"
+    checkLacks "${mode} → resume → commit: archive 쪽은 지워짐" "V-${mode}/notes.md" "$(moRemoteFiles move | grep '^archive/')"
+  done
+
+  # 완료 일시가 이미 적힌 레거시 태스크는 그 달로
+  mkdir -p "${ws}/tasks/V-past"
+  printf '# V-past — 지난 것\n\n- 생성 일시: 2026-01-01 10:00\n- 완료 일시: 2026-03-04 05:06\n' >"${ws}/tasks/V-past/notes.md"
+  runTs "${ws}" done V-past >/dev/null 2>&1
+  check "done: 적혀 있던 완료 일시의 달로" "있음" "$(exists "${ws}/archive/2026-03/V-past/notes.md")"
+  check "기록 왕복 뒤 작업 폴더에 남은 변경은 V-past 뿐" "" "$(git -C "${ws}" status --porcelain | grep -vxF -e '?? archive/' -e ' M INDEX.md')"
+}
+
+# 옮기지 않는 경우 — 새 자리가 무시됨 · 달을 모름 · 자리가 이미 있음. worktree 를 지우기 전에 멈춘다. 연-월 꼴 ID 는 거부
+testMonthRefuse() {
+  local ws="${MO}/refuse/one" out rc
+
+  moInit refuse
+  hoRemote "${MO}/refuse/code.git"
+  runTs "${ws}" add "file://${MO}/refuse/code.git" >/dev/null 2>&1
+  runTs "${ws}" new R-1 code=feature/r1 >/dev/null 2>&1
+
+  # 고쳐 쓴 .gitignore (worktree 줄이 taskspace 의 것이 아님) — 자동으로 채우지 않고 넣을 줄을 알린다
+  printf '.bares/\n.local/\nshared/\ntasks/*/code/\narchive/*/*/\n' >"${ws}/.gitignore"
+  moCommit "${ws}" "고쳐 쓴 규칙"
+  out="$(runTs "${ws}" done R-1 2>&1)"
+  rc=$?
+  check "새 자리가 무시됨: done 이 멈춤" "1" "${rc}"
+  checkContains "새 자리가 무시됨: 넣을 줄을 알림" "${MO_RULE}" "${out}"
+  check "새 자리가 무시됨: worktree 를 지우지 않음" "있음" "$(exists "${ws}/tasks/R-1/code/a.txt")"
+  checkLacks "새 자리가 무시됨: 상태를 쓰지 않음" "상태: 완료" "$(cat "${ws}/tasks/R-1/notes.md")"
+
+  runTs "${MO}/refuse/one" init >/dev/null 2>&1
+  git -C "${ws}" checkout -q HEAD~1 -- .gitignore 2>/dev/null
+  mkdir -p "${ws}/archive/${NOW_MONTH}/R-1"
+  echo "남의 것" >"${ws}/archive/${NOW_MONTH}/R-1/x.txt"
+  out="$(runTs "${ws}" done R-1 2>&1)"
+  checkContains "옮길 자리가 있음: 멈춤" "옮길 자리에 이미 파일이 있습니다" "${out}"
+  check "옮길 자리가 있음: worktree 그대로" "있음" "$(exists "${ws}/tasks/R-1/code/a.txt")"
+  rm -rf "${ws}/archive/${NOW_MONTH}/R-1"
+
+  printf '# R-1\n\n- 완료 일시: 어제\n' >"${ws}/tasks/R-1/notes.md"
+  out="$(runTs "${ws}" done R-1 2>&1)"
+  checkContains "달을 모름: 멈춤" "달을 알 수 없습니다" "${out}"
+  check "달을 모름: worktree 그대로" "있음" "$(exists "${ws}/tasks/R-1/code/a.txt")"
+
+  out="$(runTs "${ws}" new 2026-12 2>&1)"
+  rc=$?
+  check "연-월 꼴 ID: 거부" "1" "${rc}"
+  checkContains "연-월 꼴 ID: 까닭" "연-월 꼴은 쓸 수 없습니다" "${out}"
+  check "연-월 꼴 ID: 만들지 않음" "없음" "$(exists "${ws}/tasks/2026-12")"
+}
+
+# commit 이 함께 올리는 것과 올리지 않는 것 — .gitignore · 비밀 값 꼴 문서 · 다른 세션이 스테이징한 변경
+testMonthCommit() {
+  local ws="${MO}/commit/one" out
+
+  moInit commit
+  moOld "${ws}"
+  runTs "${ws}" new C-1 >/dev/null 2>&1
+  runTs "${ws}" new C-2 >/dev/null 2>&1
+  mkdir -p "${ws}/tasks/C-1/_docs"
+  printf '%s\n' "${MO_SECRET}" >"${ws}/tasks/C-1/_docs/brief.md"
+  echo "문서" >"${ws}/tasks/C-1/_docs/plan.md"
+  moPush "${ws}" "옛 모습"
+
+  echo "다른 세션" >>"${ws}/tasks/C-2/notes.md"
+  git -C "${ws}" add tasks/C-2/notes.md
+  runTs "${ws}" done C-1 >/dev/null 2>&1
+  checkContains "done: 달 폴더 규칙을 채움" "${MO_RULE}" "$(cat "${ws}/.gitignore")"
+  out="$(runTs "${ws}" commit C-1 -m "C-1 완료" 2>&1)"
+  checkContains "commit: 채운 .gitignore 를 함께 올림" "${MO_RULE}" "$(git -C "${MO}/commit/remote.git" show HEAD:.gitignore)"
+  checkContains "commit: 옮긴 기록" "archive/${NOW_MONTH}/C-1/_docs/plan.md" "$(moRemoteFiles commit)"
+  checkContains "비밀 값 꼴: 새 자리는 올리지 않고 알림" "archive/${NOW_MONTH}/C-1/_docs/brief.md" "${out}"
+  checkLacks "비밀 값 꼴: 새 자리는 원격에 없음" "archive/${NOW_MONTH}/C-1/_docs/brief.md" "$(moRemoteFiles commit)"
+  checkContains "비밀 값 꼴: 추적하던 옛 문서를 원격에서 지우지 않음" "tasks/C-1/_docs/brief.md" "$(moRemoteFiles commit)"
+  checkLacks "비밀 값 꼴: 값은 출력하지 않음" "hunter2" "${out}"
+  checkLacks "다른 세션이 스테이징한 변경은 커밋에 없음" "C-2/notes.md" "$(git -C "${ws}" show --name-only --format= HEAD)"
+  checkLacks "다른 세션이 스테이징한 내용은 원격에 없음" "다른 세션" "$(git -C "${MO}/commit/remote.git" show HEAD:tasks/C-2/notes.md)"
+  checkContains "다른 세션의 스테이징은 그대로" "다른 세션" "$(git -C "${ws}" diff --cached -- tasks/C-2)"
+
+  # 사용자가 고친 줄이 섞인 .gitignore 는 올리지 않는다
+  git -C "${ws}" commit -qm "C-2" -- tasks/C-2
+  moOld "${ws}"
+  moPush "${ws}" "다시 옛 규칙"
+  echo "my-notes/" >>"${ws}/.gitignore"
+  runTs "${ws}" done C-2 >/dev/null 2>&1
+  out="$(runTs "${ws}" commit C-2 -m "C-2 완료" 2>&1)"
+  checkContains "섞인 .gitignore: 알림" "taskspace 가 넣지 않은 미커밋 변경이 섞여" "${out}"
+  checkLacks "섞인 .gitignore: 올리지 않음" "my-notes/" "$(git -C "${MO}/commit/remote.git" show HEAD:.gitignore)"
+  checkContains "섞인 .gitignore: 기록은 올림" "archive/${NOW_MONTH}/C-2/notes.md" "$(moRemoteFiles commit)"
+}
+
+# 색인 — 루트에 생기고 링크가 열리며 옛 색인은 지워진다. 사용자가 쓴 INDEX.md 는 덮지 않는다. 그룹이면 그룹 폴더에만
+testIndexPlace() {
+  local ws="${MO}/index/one" bundle="${MO}/bundle" out
+
+  moInit index
+  moOld "${ws}"
+  runTs "${ws}" new I-1 >/dev/null 2>&1
+  moTask "${ws}/archive/I-2" "2026-05-06 10:00" 보류
+  moTask "${ws}/archive/2026-04/I-3" "2026-04-06 10:00"
+  runTs "${ws}" index >/dev/null 2>&1
+  check "색인: 옛 tasks/INDEX.md 는 지워짐" "없음" "$(exists "${ws}/tasks/INDEX.md")"
+  check "색인: 링크가 모두 열림" "" "$(moBrokenIndexLinks "${ws}")"
+  check "색인: 태스크 셋이 모두 있음" "3" "$(grep -c '^| \[I-' "${ws}/INDEX.md")"
+
+  printf '# 내 목차\n\n직접 쓴 글\n' >"${ws}/INDEX.md"
+  moIndex "옛 색인" >"${ws}/tasks/INDEX.md"
+  out="$(runTs "${ws}" index 2>&1)"
+  check "사용자가 쓴 INDEX.md: 그대로" "$(printf '# 내 목차\n\n직접 쓴 글')" "$(cat "${ws}/INDEX.md")"
+  checkContains "사용자가 쓴 INDEX.md: 알림" "덮지 않았습니다" "${out}"
+  check "사용자가 쓴 INDEX.md: 옛 색인도 남김" "있음" "$(exists "${ws}/tasks/INDEX.md")"
+  runTs "${ws}" commit I-1 -m "I-1" >/dev/null 2>&1
+  checkLacks "사용자가 쓴 INDEX.md: 커밋에 넣지 않음" "INDEX.md" "$(git -C "${ws}" show --name-only --format= HEAD | grep -x INDEX.md)"
+
+  git init -q "${bundle}"
+  runTs "${bundle}" init "${bundle}/grpA" >/dev/null 2>&1
+  runTs "${bundle}" init "${bundle}/grpB" >/dev/null 2>&1
+  runTs "${bundle}/grpA" new G-1 >/dev/null 2>&1
+  runTs "${bundle}/grpB" new G-2 >/dev/null 2>&1
+  check "그룹: 그룹마다 색인 하나" "있음 있음" "$(exists "${bundle}/grpA/INDEX.md") $(exists "${bundle}/grpB/INDEX.md")"
+  check "그룹: 상위 폴더에는 색인 없음" "없음" "$(exists "${bundle}/INDEX.md")"
+  moCommit "${bundle}" init
+  runTs "${bundle}/grpA" done G-1 >/dev/null 2>&1
+  runTs "${bundle}/grpA" commit G-1 -m "G-1" >/dev/null 2>&1
+  checkContains "그룹: 달 폴더 기록이 커밋됨" "grpA/archive/${NOW_MONTH}/G-1/notes.md" "$(moFiles "${bundle}")"
+  checkLacks "그룹: 옛 자리는 지워짐" "grpA/tasks/G-1/" "$(moFiles "${bundle}")"
+}
+
+# 옛 자리와 달 폴더가 섞인 워크스페이스를 명령이 모두 읽는다
+testMixedLayouts() {
+  local ws="${MO}/mixed/one" out rc finder="${PLUGIN_ROOT}/skills/task-intake/scripts/find-task.sh"
+
+  moInit mixed
+  runTs "${ws}" new 001 --slug one >/dev/null 2>&1
+  moTask "${ws}/archive/002" "2026-05-06 10:00"
+  moTask "${ws}/archive/2026-04/003" "2026-04-06 10:00" 폐기
+  echo "단서-낱말" >>"${ws}/archive/2026-04/003/notes.md"
+  runTs "${ws}" new next --slug four >/dev/null 2>&1
+  check "next: 두 자리를 모두 셈" "있음" "$(exists "${ws}/tasks/004")"
+  mkdir -p "${ws}/archive/007/attachments" "${ws}/archive/2026-04/008/attachments"
+  runTs "${ws}" new next --slug nine >/dev/null 2>&1
+  check "next: notes.md 없는 폴더의 번호도 다시 쓰지 않음" "있음" "$(exists "${ws}/tasks/009")"
+
+  out="$(runTs "${ws}" new 003 2>&1)"
+  rc=$?
+  check "new: 달 폴더에 있는 ID 거부" "1:없음" "${rc}:$(exists "${ws}/tasks/003")"
+  runTs "${ws}" new 002 >/dev/null 2>&1
+  check "new: 옛 자리에 있는 ID 거부" "없음" "$(exists "${ws}/tasks/002")"
+  checkContains "list: 두 자리를 셈 · notes.md 없는 폴더는 세지 않음" "보류 0 · 폐기 1 · 완료 1" "$(runTs "${ws}" list 2>/dev/null)"
+  checkContains "docs: 달 폴더의 태스크" "notes.md — " "$(runTs "${ws}" docs 003 2>&1)"
+  checkContains "docs: 옛 자리의 태스크" "notes.md — " "$(runTs "${ws}" docs 002 2>&1)"
+  checkContains "find-task: 달 폴더의 태스크" "003" "$(bash "${finder}" --root "${ws}" "단서-낱말" 2>&1)"
+  checkContains "find-task: 옛 자리의 태스크" "002" "$(bash "${finder}" --root "${ws}" "제목 002" 2>&1)"
+
+  runTs "${ws}" commit 002 -m "002" >/dev/null 2>&1
+  runTs "${ws}" commit 003 -m "003" >/dev/null 2>&1
+  checkContains "commit: 옛 자리" "archive/002/notes.md" "$(moRemoteFiles mixed)"
+  checkContains "commit: 달 폴더" "archive/2026-04/003/notes.md" "$(moRemoteFiles mixed)"
+
+  runTs "${ws}" resume 002 >/dev/null 2>&1
+  runTs "${ws}" resume 003 >/dev/null 2>&1
+  check "resume: 두 자리 모두" "있음 있음" "$(exists "${ws}/tasks/002/notes.md") $(exists "${ws}/tasks/003/notes.md")"
+
+  # 같은 ID 가 두 자리면 고르지 않고 멈춘다
+  moTask "${ws}/archive/010" "2026-05-06 10:00"
+  moTask "${ws}/archive/2026-05/010" "2026-05-06 10:00"
+  out="$(runTs "${ws}" resume 010 2>&1)"
+  rc=$?
+  check "두 자리: resume 멈춤" "1" "${rc}"
+  checkContains "두 자리: 자리를 모두 알림" "archive/010 archive/2026-05/010" "${out}"
+  out="$(runTs "${ws}" upgrade 2>&1)"
+  checkContains "두 자리: upgrade 는 건너뛰고 알림" "같은 ID 가 여러 자리에 있음" "${out}"
+  check "두 자리: 둘 다 그대로" "있음 있음" "$(exists "${ws}/archive/010/notes.md") $(exists "${ws}/archive/2026-05/010/notes.md")"
+}
+
+# 원격에 올리지 않게 숨긴 태스크 — done · resume · upgrade 뒤에도 원격에 오르지 않는다
+testHiddenTask() {
+  local ws="${MO}/hidden/one" id
+
+  moInit hidden
+  moOld "${ws}"
+  printf 'tasks/H-1/\ntasks/H-2/\narchive/H-2/\narchive/H-3/\narchive/*/H-4/\n' >>"${ws}/.gitignore"
+  moPush "${ws}" "숨김"
+
+  for id in H-1 H-2; do
+    runTs "${ws}" new "${id}" >/dev/null 2>&1
+    echo "숨길 글" >"${ws}/tasks/${id}/plan.md"
+    runTs "${ws}" commit "${id}" -m "${id}" >/dev/null 2>&1
+    runTs "${ws}" done "${id}" >/dev/null 2>&1
+    check "숨긴 ${id}: 달 폴더로 옮김" "있음" "$(exists "${ws}/archive/${NOW_MONTH}/${id}/notes.md")"
+    runTs "${ws}" commit "${id}" -m "${id} 완료" >/dev/null 2>&1
+    checkLacks "숨긴 ${id}: done 뒤 원격에 없음" "${id}/" "$(moRemoteFiles hidden)"
+    runTs "${ws}" resume "${id}" >/dev/null 2>&1
+    runTs "${ws}" commit "${id}" -m "${id} 재개" >/dev/null 2>&1
+    checkLacks "숨긴 ${id}: resume 뒤 원격에 없음" "${id}/" "$(moRemoteFiles hidden)"
+  done
+
+  # H-3 은 옛 자리만, H-4 는 달 폴더 줄로 숨긴 것
+  moOld "${ws}"
+  moPush "${ws}" "다시 옛 규칙"
+  moTask "${ws}/archive/H-3" "2026-05-06 10:00"
+  moTask "${ws}/archive/2026-05/H-4" "2026-05-06 10:00"
+  moTask "${ws}/archive/H-5" "2026-05-06 10:00"
+  git -C "${ws}" add archive/H-5 && git -C "${ws}" commit -qm "H-5"
+  runTs "${ws}" upgrade >/dev/null 2>&1
+  check "숨긴 H-3: upgrade 가 옮김" "있음" "$(exists "${ws}/archive/2026-05/H-3/notes.md")"
+  checkLacks "숨긴 H-3: upgrade 뒤 원격에 없음" "H-3/" "$(moRemoteFiles hidden)"
+  checkContains "숨기지 않은 H-5: 원격에 있음" "archive/2026-05/H-5/notes.md" "$(moRemoteFiles hidden)"
+  check "숨긴 H-4: 규칙을 채운 뒤에도 무시" "무시" "$(ignoredBy "${ws}" archive/2026-05/H-4/notes.md)"
+  git -C "${ws}" add -A
+  checkLacks "숨긴 태스크: git add -A 에도 잡히지 않음" "H-3/" "$(moFiles "${ws}")"
+}
+
+# 태스크 밖 상대 링크 — 옮기면 새 자리 기준으로 고치고, 이미 깨진 링크 · 코드 · 태스크 안 링크는 그대로
+testMoveLinks() {
+  local ws="${MO}/links/one" notes out
+
+  moInit links
+  moOld "${ws}"
+  echo "공용" >"${ws}/README.md"
+  moTask "${ws}/archive/K-1" "2026-05-06 10:00"
+  moTask "${ws}/archive/K-2" "2026-06-06 10:00"
+  moTask "${ws}/tasks/K-3" "2026-06-06 10:00"
+  sed '/일시: 2026-06/d; /상태/d' "${ws}/tasks/K-3/notes.md" >"${ws}/tasks/K-3/n" && mv "${ws}/tasks/K-3/n" "${ws}/tasks/K-3/notes.md"
+  mkdir -p "${ws}/archive/K-1/_docs"
+  cat >>"${ws}/archive/K-1/notes.md" <<'LINKS'
+[형제](../K-2/notes.md#절)
+[루트](../../README.md)
+[진행](../../tasks/K-3/notes.md)
+[색인](../../tasks/INDEX.md)
+[깨짐](../없음/notes.md)
+[안](_docs/plan.md)
+`[코드](../K-2/notes.md)`
+```
+[블록](../K-2/notes.md)
+```
+LINKS
+  echo '[위](../notes.md) [형제](../../K-2/notes.md)' >"${ws}/archive/K-1/_docs/plan.md"
+  echo '[끝난 것](../../archive/K-1/notes.md)' >>"${ws}/tasks/K-3/notes.md"
+  moPush "${ws}" "링크"
+
+  out="$(runTs "${ws}" upgrade 2>&1)"
+  notes="$(cat "${ws}/archive/2026-05/K-1/notes.md")"
+  checkContains "링크: 함께 옮겨진 형제 태스크" "[형제](../../2026-06/K-2/notes.md#절)" "${notes}"
+  checkContains "링크: 루트 문서" "[루트](../../../README.md)" "${notes}"
+  checkContains "링크: 진행 중 태스크" "[진행](../../../tasks/K-3/notes.md)" "${notes}"
+  checkContains "링크: 옮겨진 색인" "[색인](../../../INDEX.md)" "${notes}"
+  checkContains "링크: 이미 깨진 링크는 그대로" "[깨짐](../없음/notes.md)" "${notes}"
+  checkContains "링크: 태스크 안은 그대로" "[안](_docs/plan.md)" "${notes}"
+  checkContains "링크: 백틱 안은 그대로" '`[코드](../K-2/notes.md)`' "${notes}"
+  checkContains "링크: 코드 블록 안은 그대로" "[블록](../K-2/notes.md)" "${notes}"
+  check "링크: _docs 의 md" "[위](../notes.md) [형제](../../../2026-06/K-2/notes.md)" "$(cat "${ws}/archive/2026-05/K-1/_docs/plan.md")"
+  checkContains "옮기지 않은 문서의 끊긴 링크: 알림" "../../archive/2026-05/K-1/notes.md" "${out}"
+  checkContains "옮기지 않은 문서의 끊긴 링크: 고치지 않음" "(../../archive/K-1/notes.md)" "$(cat "${ws}/tasks/K-3/notes.md")"
+  check "링크: 고친 것까지 커밋됨" "" "$(git -C "${ws}" status --porcelain)"
+  runTs "${ws}" upgrade >/dev/null 2>&1
+  check "링크: 다시 돌려도 같음" "${notes}" "$(cat "${ws}/archive/2026-05/K-1/notes.md")"
+
+  # 진행 중이던 형제가 나중에 끝나도 다음 upgrade 가 잇는다
+  runTs "${ws}" done K-3 >/dev/null 2>&1
+  checkContains "done: 나가는 링크를 맞춤 (이미 끊긴 것은 upgrade 가)" "K-1/notes.md" "$(cat "${ws}/archive/${NOW_MONTH}/K-3/notes.md")"
+  runTs "${ws}" commit K-3 -m "K-3" >/dev/null 2>&1
+  runTs "${ws}" upgrade >/dev/null 2>&1
+  checkContains "upgrade: 나중에 옮겨진 대상을 가리키는 링크" "[진행](../../${NOW_MONTH}/K-3/notes.md)" "$(cat "${ws}/archive/2026-05/K-1/notes.md")"
+  checkContains "upgrade: 옛 자리를 가리키던 링크" "[끝난 것](../../2026-05/K-1/notes.md)" "$(cat "${ws}/archive/${NOW_MONTH}/K-3/notes.md")"
+}
+
+# 쌓인 태스크 이전 — 추적 파일이 하나도 빠지지 않고, 다른 태스크의 미커밋 변경은 섞이지 않으며, 두 번째는 아무것도 바꾸지 않는다
+testUpgradeLayout() {
+  local ws="${MO}/upgrade/one" out before head
+
+  moInit upgrade
+  moOld "${ws}"
+  moTask "${ws}/archive/U-1" "2026-05-06 10:00"
+  moTask "${ws}/archive/U-2" "2026-06-06 10:00" 보류
+  moTask "${ws}/archive/U-3" "2026-06-07 10:00" 폐기
+  moTask "${ws}/archive/U-4" "" 완료
+  mkdir -p "${ws}/archive/U-1/sub" "${ws}/archive/U-1/_docs" "${ws}/archive/U-1/attachments"
+  echo "추적" >"${ws}/archive/U-1/sub/옛 파일.txt"
+  echo "문서" >"${ws}/archive/U-1/_docs/a.md"
+  echo "올리지 않을 것" >"${ws}/archive/U-1/attachments/raw.txt"
+  git -C "${ws}" add -f archive/U-1/sub
+  runTs "${ws}" new U-5 >/dev/null 2>&1
+  mkdir -p "${ws}/tasks/U-6"
+  printf '# U-6\n\n- 완료 일시: 2026-02-03 10:00\n' >"${ws}/tasks/U-6/notes.md"
+  printf '\n<!-- 내 메모 -->\n' >>"${ws}/tasks/CLAUDE.md"
+  moPush "${ws}" "옛 구조"
+  before="$(moRemoteFiles upgrade | grep -c 'U-')"
+  echo "쓰는 중" >>"${ws}/tasks/U-5/notes.md"
+
+  out="$(runTs "${ws}" upgrade 2>&1)"
+  check "upgrade: 달 폴더로" "있음 있음 있음 있음" \
+    "$(exists "${ws}/archive/2026-05/U-1/notes.md") $(exists "${ws}/archive/2026-06/U-2/notes.md") $(exists "${ws}/archive/2026-06/U-3/notes.md") $(exists "${ws}/archive/2026-02/U-6/notes.md")"
+  check "upgrade: 추적 파일 수가 같음" "${before}" "$(moRemoteFiles upgrade | grep -c 'U-')"
+  checkContains "upgrade: 하위 폴더의 추적 파일도 이어짐" "archive/2026-05/U-1/sub/옛 파일.txt" "$(moRemoteFiles upgrade)"
+  checkLacks "upgrade: 제외 파일은 올리지 않음" "raw.txt" "$(moRemoteFiles upgrade)"
+  check "upgrade: 제외 파일도 함께 옮김" "있음" "$(exists "${ws}/archive/2026-05/U-1/attachments/raw.txt")"
+  checkContains "upgrade: 종료 일시가 없으면 두고 알림" "[U-4] archive/U-4 를 옮길 수 없음" "${out}"
+  checkContains "upgrade: 색인도 올림" "INDEX.md" "$(moRemoteFiles upgrade | grep -x INDEX.md)"
+  checkLacks "upgrade: 옛 색인은 원격에서도 지워짐" "tasks/INDEX.md" "$(moRemoteFiles upgrade)"
+  checkLacks "upgrade: 다른 태스크의 미커밋 변경은 커밋에 없음" "쓰는 중" "$(git -C "${MO}/upgrade/remote.git" show HEAD:tasks/U-5/notes.md)"
+  check "upgrade: 남은 변경은 그 미커밋 기록뿐" " M tasks/U-5/notes.md" "$(git -C "${ws}" status --porcelain)"
+
+  head="$(git -C "${ws}" rev-parse HEAD)"
+  before="$(treeHash "${ws}/archive")"
+  runTs "${ws}" upgrade >/dev/null 2>&1
+  check "upgrade 두 번: 커밋 없음" "${head}" "$(git -C "${ws}" rev-parse HEAD)"
+  check "upgrade 두 번: 파일 그대로" "${before}" "$(treeHash "${ws}/archive")"
+  check "upgrade 뒤: check 조용" "" "$(runTs "${ws}" check 2>&1)"
+}
+
+# 옮긴 뒤 커밋 전에 멈춘 upgrade 를 다시 돌리면 이어진다. 끝내고 커밋하지 않은 태스크는 섞지 않고 알린다
+testUpgradeResume() {
+  local ws="${MO}/again/one" out
+
+  moInit again
+  moOld "${ws}"
+  moTask "${ws}/archive/W-1" "2026-05-06 10:00"
+  mkdir -p "${ws}/archive/W-1/kept"
+  echo "추적" >"${ws}/archive/W-1/kept/a.txt"
+  git -C "${ws}" add -f archive/W-1/kept
+  moTask "${ws}/archive/W-2" "2026-06-06 10:00"
+  runTs "${ws}" new W-3 >/dev/null 2>&1
+  moPush "${ws}" "옛 구조"
+
+  # 앞선 upgrade 가 W-1 만 옮기고 (지우기까지 스테이징하고) 멈춘 모습, W-3 은 끝냈지만 커밋하지 않음
+  mkdir -p "${ws}/archive/2026-05"
+  mv "${ws}/archive/W-1" "${ws}/archive/2026-05/W-1"
+  git -C "${ws}" add -A -- archive/W-1
+  runTs "${ws}" done W-3 >/dev/null 2>&1
+  out="$(runTs "${ws}" upgrade 2>&1)"
+  checkContains "이어서: 먼저 옮긴 태스크가 커밋됨" "archive/2026-05/W-1/notes.md" "$(moRemoteFiles again)"
+  checkContains "이어서: 그 하위 폴더의 추적 파일도" "archive/2026-05/W-1/kept/a.txt" "$(moRemoteFiles again)"
+  checkContains "이어서: 남은 태스크도 옮김" "archive/2026-06/W-2/notes.md" "$(moRemoteFiles again)"
+  checkContains "끝내고 커밋하지 않은 태스크: 옛 기록이 원격에 그대로" "tasks/W-3/notes.md" "$(moRemoteFiles again)"
+  checkLacks "끝내고 커밋하지 않은 태스크: 섞어 올리지 않음" "archive/${NOW_MONTH}/W-3" "$(moRemoteFiles again)"
+  checkContains "끝내고 커밋하지 않은 태스크: commit 안내" "commit W-3" "${out}"
+}
+
+# 원격을 확인 · 합치지 못하면 아무것도 바꾸지 않는다
+testUpgradeStops() {
+  local base="${MO}/stops" ws="${MO}/stops/one" two="${MO}/stops/two" before out rc
+
+  moInit stops
+  moOld "${ws}"
+  moTask "${ws}/archive/X-1" "2026-05-06 10:00"
+  runTs "${ws}" new X-2 >/dev/null 2>&1
+  moOld "${ws}"
+  moPush "${ws}" "옛 구조"
+  moClone stops two
+
+  mv "${base}/remote.git" "${base}/away.git"
+  before="$(treeHash "${ws}/archive")$(cat "${ws}/.gitignore")$(git -C "${ws}" rev-parse HEAD)"
+  out="$(runTs "${ws}" upgrade 2>&1)"
+  rc=$?
+  check "오프라인: 종료코드 1" "1" "${rc}"
+  checkContains "오프라인: 까닭" "[offline]" "${out}"
+  check "오프라인: 아무것도 바꾸지 않음" "${before}" "$(treeHash "${ws}/archive")$(cat "${ws}/.gitignore")$(git -C "${ws}" rev-parse HEAD)"
+  mv "${base}/away.git" "${base}/remote.git"
+
+  # 두 장비가 같은 기록을 다르게 고쳐 커밋 — 자동으로 합칠 수 없다
+  echo "둘째" >>"${two}/tasks/X-2/notes.md"
+  moPush "${two}" "둘째"
+  echo "첫째" >>"${ws}/tasks/X-2/notes.md"
+  moCommit "${ws}" "첫째"
+  before="$(treeHash "${ws}/archive")$(git -C "${ws}" rev-parse HEAD)"
+  out="$(runTs "${ws}" upgrade 2>&1)"
+  checkContains "다른 파일 충돌: 까닭" "[conflict]" "${out}"
+  check "다른 파일 충돌: 옮기지 않음" "${before}" "$(treeHash "${ws}/archive")$(git -C "${ws}" rev-parse HEAD)"
+  check "다른 파일 충돌: 진행 중인 작업을 남기지 않음" "" "$(git -C "${ws}" status --porcelain)"
+
+  # 사용자가 하던 merge 는 건드리지 않는다
+  git -C "${ws}" merge -q origin/HEAD >/dev/null 2>&1 || git -C "${ws}" merge -q '@{u}' >/dev/null 2>&1
+  out="$(runTs "${ws}" upgrade 2>&1)"
+  checkContains "진행 중인 merge: 까닭" "[in-progress]" "${out}"
+  check "진행 중인 merge: 그대로 둠" "있음" "$(exists "${ws}/.git/MERGE_HEAD")"
+  check "진행 중인 merge: 옮기지 않음" "있음" "$(exists "${ws}/archive/X-1/notes.md")"
+}
+
+# 옛 자리에서만 듣는 무시 규칙으로 가린 파일이 옮긴 뒤 원격에 오르지 않는다
+testExposedFile() {
+  local ws="${MO}/exposed/one" out
+
+  moInit exposed
+  moTask "${ws}/archive/E-1" "2026-05-06 10:00"
+  echo "archive/*/raw.csv" >>"${ws}/.gitignore"
+  moPush "${ws}" "파일 하나만 가림"
+  echo "올리지 않을 것" >"${ws}/archive/E-1/raw.csv"
+  out="$(runTs "${ws}" upgrade 2>&1)"
+  checkContains "새 자리에서 드러날 파일: 알림" "archive/E-1/raw.csv" "${out}"
+  check "새 자리에서 드러날 파일: 옮기지 않음" "있음" "$(exists "${ws}/archive/E-1/raw.csv")"
+  checkLacks "새 자리에서 드러날 파일: 원격에 없음" "raw.csv" "$(moRemoteFiles exposed)"
+  echo 'archive/[0-9]*/*/raw.csv' >>"${ws}/.gitignore"
+  runTs "${ws}" upgrade >/dev/null 2>&1
+  check "규칙을 넣은 뒤: 옮김" "있음" "$(exists "${ws}/archive/2026-05/E-1/raw.csv")"
+  checkLacks "규칙을 넣은 뒤: 원격에 없음" "raw.csv" "$(moRemoteFiles exposed)"
+}
+
+# 다른 장비에서 옮겨진 뒤 남은 파일 — 모으되, 같은 이름의 다른 내용은 지우지 않는다
+testLeftover() {
+  local ws="${MO}/left/one" out
+
+  moInit left
+  moTask "${ws}/archive/2026-05/L-1" "2026-05-06 10:00"
+  mkdir -p "${ws}/archive/2026-05/L-1/attachments"
+  echo "같음" >"${ws}/archive/2026-05/L-1/attachments/same.txt"
+  echo "새 자리 내용" >"${ws}/archive/2026-05/L-1/attachments/diff.txt"
+  moPush "${ws}" "새 구조"
+  mkdir -p "${ws}/archive/L-1/attachments/깊은 곳" "${ws}/archive/L-9/attachments"
+  echo "같음" >"${ws}/archive/L-1/attachments/same.txt"
+  echo "옛 자리 내용" >"${ws}/archive/L-1/attachments/diff.txt"
+  echo "여기만" >"${ws}/archive/L-1/attachments/깊은 곳/only.txt"
+  echo "주인 없음" >"${ws}/archive/L-9/attachments/x.txt"
+
+  checkContains "남은 파일: check 사유" "남은 파일 있음" "$(runTs "${ws}" check 2>&1)"
+  out="$(runTs "${ws}" upgrade 2>&1)"
+  check "남은 파일: 새 자리에 없던 것을 옮김" "여기만" "$(cat "${ws}/archive/2026-05/L-1/attachments/깊은 곳/only.txt" 2>/dev/null)"
+  check "남은 파일: 같은 내용은 옛 쪽을 지움" "없음" "$(exists "${ws}/archive/L-1/attachments/same.txt")"
+  check "남은 파일: 다른 내용은 둘 다 남김" "옛 자리 내용 새 자리 내용" \
+    "$(cat "${ws}/archive/L-1/attachments/diff.txt") $(cat "${ws}/archive/2026-05/L-1/attachments/diff.txt")"
+  checkContains "남은 파일: 다른 내용은 알림" "archive/L-1/attachments/diff.txt" "${out}"
+  check "남은 파일: 옮겨진 태스크가 없으면 그대로" "있음" "$(exists "${ws}/archive/L-9/attachments/x.txt")"
+  checkLacks "남은 파일: 원격에 올리지 않음" "only.txt" "$(moRemoteFiles left)"
+  check "남은 파일: 다른 내용만 남으면 check 조용" "" "$(runTs "${ws}" check 2>&1)"
+}
+
+# check 의 새 사유 셋 — upgrade 가 없앨 수 있을 때만 낸다
+testCheckReasons() {
+  local ws="${MO}/reasons/one" out
+
+  moInit reasons
+  check "새 구조: 조용" "" "$(runTs "${ws}" check 2>&1)"
+  moTask "${ws}/archive/P-1" "" 완료
+  check "옮길 수 없는 태스크 (종료 일시 없음): 조용" "" "$(runTs "${ws}" check 2>&1)"
+  moTask "${ws}/archive/P-2" "2026-05-06 10:00"
+  out="$(runTs "${ws}" check 2>&1)"
+  checkContains "옛 자리의 끝난 태스크" "archive 의 달 폴더로 옮길 끝난 태스크 있음" "${out}"
+  checkLacks "옛 자리의 끝난 태스크: 다른 사유 없음" "남은 파일" "${out}"
+  rm -rf "${ws}/archive/P-2"
+  moIndex "옛 색인" >"${ws}/tasks/INDEX.md"
+  checkContains "옛 색인" "옛 색인 tasks/INDEX.md 있음" "$(runTs "${ws}" check 2>&1)"
+  echo "# 내가 쓴 글" >"${ws}/tasks/INDEX.md"
+  check "사용자가 쓴 tasks/INDEX.md: 조용" "" "$(runTs "${ws}" check 2>&1)"
+  rm -f "${ws}/tasks/INDEX.md"
+  moTask "${ws}/archive/2026-05/P-3" "2026-05-06 10:00"
+  mkdir -p "${ws}/archive/P-3"
+  echo "남음" >"${ws}/archive/P-3/raw.txt"
+  checkContains "남은 파일" "달 폴더로 옮겨진 태스크의 남은 파일 있음" "$(runTs "${ws}" check 2>&1)"
+}
+
+# 끝난 태스크가 많아도 세션 시작 점검이 훅 제한 안에 끝난다 — 옮길 수 없는 태스크만 있어 끝까지 도는 경우
+testCheckSpeed() {
+  local ws="${MO}/speed/one" index elapsed
+
+  moInit speed
+  for index in $(seq 1 100); do
+    moTask "${ws}/archive/old-${index}" "" 완료
+    moTask "${ws}/archive/2026-05/new-${index}" "2026-05-06 10:00"
+  done
+  elapsed="$(minElapsedMs runTs "${ws}" check)"
+  check "끝난 태스크 200개 · check 가 기준 시간 안" "통과" "$([[ "${elapsed}" -lt "${SPEED_BUDGET_MS}" ]] && echo 통과 || echo "${elapsed}ms")"
+}
+
+# 두 장비가 .gitignore 에 서로 다른 줄을 더해 커밋했으면 양쪽 줄을 모두 담아 합친다
+testIgnoreMerge() {
+  local ws="${MO}/ignore/one" two="${MO}/ignore/two" out rules
+
+  moInit ignore
+  moOld "${ws}"
+  runTs "${ws}" new G-1 >/dev/null 2>&1
+  moPush "${ws}" "옛 구조"
+  moClone ignore two
+  echo "tasks/HID-1/" >>"${ws}/.gitignore"
+  moPush "${ws}" "첫 장비 줄"
+  echo "tasks/HID-2/" >>"${two}/.gitignore"
+  moCommit "${two}" "둘째 장비 줄"
+  echo "기록" >>"${two}/tasks/G-1/notes.md"
+  runTs "${two}" done G-1 >/dev/null 2>&1
+  out="$(runTs "${two}" commit G-1 -m "G-1 완료" 2>&1)"
+  checkContains ".gitignore 양쪽 추가: 합친 뒤 push" "push 완료 (원격 변경을 합친 뒤)" "${out}"
+  rules="$(git -C "${MO}/ignore/remote.git" show HEAD:.gitignore)"
+  checkContains ".gitignore 양쪽 추가: 첫 장비 줄" "tasks/HID-1/" "${rules}"
+  checkContains ".gitignore 양쪽 추가: 둘째 장비 줄" "tasks/HID-2/" "${rules}"
+  checkLacks ".gitignore 양쪽 추가: 충돌 표시 없음" "<<<<" "${rules}"
+  check ".gitignore 양쪽 추가: 달 폴더 기록은 추적" "추적" "$(ignoredBy "${two}" archive/2026-01/Z/notes.md)"
+  check ".gitignore 양쪽 추가: 달 폴더 하위 폴더는 무시" "무시" "$(ignoredBy "${two}" archive/2026-01/Z/sub/x)"
+}
+
+# 색인만 어긋난 두 장비 — 옮긴 뒤 커밋 전에 원격이 앞서 있어도 합쳐지고, 색인은 양쪽 태스크를 모두 담는다
+testIndexMerge() {
+  local ws="${MO}/idx/one" two="${MO}/idx/two" out dirty
+
+  moInit idx
+  runTs "${ws}" new J-0 >/dev/null 2>&1
+  moPush "${ws}" "J-0"
+  moClone idx two
+  runTs "${ws}" new J-1 >/dev/null 2>&1
+  runTs "${ws}" done J-1 >/dev/null 2>&1
+  runTs "${ws}" commit J-1 -m "J-1" >/dev/null 2>&1
+  runTs "${two}" new J-2 >/dev/null 2>&1
+  runTs "${two}" done J-2 >/dev/null 2>&1
+  out="$(runTs "${two}" commit J-2 -m "J-2" 2>&1)"
+  checkContains "색인 충돌: 합친 뒤 push" "push 완료 (원격 변경을 합친 뒤)" "${out}"
+  check "색인 충돌: 양쪽 태스크가 모두 있음" "3" "$(git -C "${MO}/idx/remote.git" show HEAD:INDEX.md | grep -c '^| \[J-')"
+  check "색인 충돌: 남은 변경 없음" "" "$(git -C "${two}" status --porcelain)"
+
+  # 다른 세션의 미커밋 변경이 있으면 merge 로 합친다 — 그 변경은 그대로
+  runTs "${ws}" new J-3 >/dev/null 2>&1
+  runTs "${ws}" commit J-3 -m "J-3" >/dev/null 2>&1
+  runTs "${two}" new J-4 >/dev/null 2>&1
+  echo "다른 세션" >>"${two}/tasks/J-0/notes.md"
+  out="$(runTs "${two}" commit J-4 -m "J-4" 2>&1)"
+  dirty="$(git -C "${two}" status --porcelain)"
+  checkContains "색인 충돌 (merge): 합친 뒤 push" "push 완료 (원격 변경을 합친 뒤)" "${out}"
+  check "색인 충돌 (merge): 다른 세션의 변경만 남음" " M tasks/J-0/notes.md" "${dirty}"
+  checkContains "색인 충돌 (merge): 양쪽 태스크" "J-3 J-4" "$(git -C "${MO}/idx/remote.git" show HEAD:INDEX.md | sed -n 's/^| \[\([^]]*\)\].*/\1/p' | tr '\n' ' ')"
+}
+
+# testTwoMachines <경우> — 원격 하나에 두 장비. 첫 장비가 upgrade 한 뒤 둘째 장비가 어떻게 따라와도 추적 파일 목록이 같아진다
+testTwoMachines() {
+  local name="two-$1" one="${MO}/two-$1/one" two="${MO}/two-$1/two" out
+
+  moInit "${name}"
+  moOld "${one}"
+  moTask "${one}/archive/T-1" "2026-05-06 10:00"
+  moTask "${one}/archive/T-2" "2026-06-06 10:00"
+  mkdir -p "${one}/archive/T-1/kept"
+  echo "추적" >"${one}/archive/T-1/kept/a.txt"
+  git -C "${one}" add -f archive/T-1/kept
+  runTs "${one}" new T-3 >/dev/null 2>&1
+  moOld "${one}"
+  moPush "${one}" "옛 구조"
+  moClone "${name}" two
+  mkdir -p "${two}/archive/T-1/attachments" "${two}/.bares"
+  echo "둘째 장비에만" >"${two}/archive/T-1/attachments/raw.txt"
+
+  runTs "${one}" upgrade >/dev/null 2>&1
+
+  case "$1" in
+    afterPull) git -C "${two}" pull -q --no-rebase 2>/dev/null ;;
+    indexCommitted)
+      moIndex "둘째 장비가 다시 쓴 색인" >"${two}/tasks/INDEX.md"
+      echo "둘째 기록" >>"${two}/tasks/T-3/notes.md"
+      moCommit "${two}" "둘째 장비의 색인"
+      runTs "${two}" commit T-3 -m "T-3" >/dev/null 2>&1
+      ;;
+    onlyThere)
+      moTask "${two}/archive/T-8" "2026-07-06 10:00"
+      moIndex "T-8 이 든 색인" >"${two}/tasks/INDEX.md"
+      moCommit "${two}" "둘째 장비에서 끝낸 태스크"
+      ;;
+  esac
+
+  out="$(runTs "${two}" upgrade 2>&1)"
+  checkLacks "두 장비 ($1): 멈추지 않음" "upgrade 를 미뤘습니다" "${out}"
+  git -C "${one}" pull -q --no-rebase 2>/dev/null
+  check "두 장비 ($1): 추적 파일 목록이 같음" "$(moFiles "${one}")" "$(moFiles "${two}")"
+  check "두 장비 ($1): 커밋도 같음" "$(git -C "${one}" rev-parse HEAD)" "$(git -C "${two}" rev-parse HEAD)"
+  check "두 장비 ($1): 끊긴 채 남은 변경 없음" "" "$(git -C "${two}" status --porcelain)"
+  check "두 장비 ($1): 미추적 파일을 달 폴더로 모음" "둘째 장비에만" "$(cat "${two}/archive/2026-05/T-1/attachments/raw.txt" 2>/dev/null)"
+  check "두 장비 ($1): 옛 자리를 남기지 않음" "없음" "$(exists "${two}/archive/T-1")"
+  checkContains "두 장비 ($1): 하위 폴더의 추적 파일" "archive/2026-05/T-1/kept/a.txt" "$(moFiles "${two}")"
+  checkLacks "두 장비 ($1): 옛 색인 없음" "tasks/INDEX.md" "$(moFiles "${two}")"
+  check "두 장비 ($1): 색인 링크가 모두 열림" "" "$(moBrokenIndexLinks "${two}")"
+  [[ "$1" != "onlyThere" ]] || checkContains "두 장비 ($1): 그쪽에만 있던 태스크도 원격에" "archive/2026-07/T-8/notes.md" "$(moRemoteFiles "${name}")"
+  [[ "$1" != "indexCommitted" ]] || checkContains "두 장비 ($1): 그쪽 기록이 남음" "둘째 기록" "$(cat "${one}/tasks/T-3/notes.md")"
+}
+
+
 testCombined
 testSkip
 testLocations
@@ -1757,26 +2441,50 @@ testReadOnly
 testDisabled
 testBrokenEnvironment
 testSpeed
-testCommit
-testCommitEdges
-testArchiveSubdirs
-testTaskDocs
-testTaskDocsDir
-testDocsRemoteMerge
-testDocsRemoteMergeGroups
-testStatuslineLink
-testIntakeModel
-testIntakePermission
-testIntakeCloseWindow
+# 아래 시험은 저마다 다른 폴더를 써서 동시에 돌린다. 앞의 시험은 한 선언 파일을 고쳐 가며 쓰므로 순서대로 돌린다
+readonly PARTS="${SANDBOX}/parts"
+
+# runPart <시험 함수> [인자...] — 서브셸에서 돌리고 출력과 검사 수를 파일로 남긴다
+runPart() {
+  (
+    checks=0
+    failures=0
+    "$@"
+    printf '%s %s\n' "${checks}" "${failures}" >"${PARTS}/$(printf '%s-' "$@").count"
+  ) >"${PARTS}/$(printf '%s-' "$@").out" 2>&1
+}
+
+mkdir -p "${PARTS}"
 hoGitConfig
-testDoneBranch
-testHandoffRoundTrip
-testHandoffSameMachine
-testHandoffPushFail
-testHandoffBlocked
-testHandoffArrivalStops
-testHandoffSecrets
-testHandoffCommands
+parts=(
+  testCommit testCommitEdges testArchiveSubdirs testTaskDocs testTaskDocsDir testDocsRemoteMerge testDocsRemoteMergeGroups
+  testStatuslineLink testIntakeModel testIntakePermission testIntakeCloseWindow testDoneBranch
+  testHandoffRoundTrip testHandoffSameMachine testHandoffPushFail testHandoffBlocked testHandoffArrivalStops testHandoffSecrets testHandoffCommands
+  testMonthMove testMonthRefuse testMonthCommit testIndexPlace testMixedLayouts testHiddenTask testMoveLinks
+  testUpgradeLayout testUpgradeResume testUpgradeStops testExposedFile testLeftover testCheckReasons testCheckSpeed testIgnoreMerge testIndexMerge
+  "testTwoMachines beforePull" "testTwoMachines afterPull" "testTwoMachines indexCommitted" "testTwoMachines onlyThere"
+)
+
+for part in "${parts[@]}"; do
+  # shellcheck disable=SC2086
+  runPart ${part} &
+done
+wait
+
+for part in "${parts[@]}"; do
+  # shellcheck disable=SC2086
+  partFile="${PARTS}/$(printf '%s-' ${part})"
+  cat "${partFile}.out"
+
+  # 중간에 끝난 조각은 통과로 세지 않는다
+  if ! read -r partChecks partFailures <"${partFile}.count"; then
+    check "${part}: 끝까지 돎" "돎" "중간에 끝남"
+    continue
+  fi
+
+  checks=$((checks + partChecks))
+  failures=$((failures + partFailures))
+done 2>/dev/null
 rm -f "${DECLARED}"
 
 echo
