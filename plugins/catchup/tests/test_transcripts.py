@@ -161,6 +161,37 @@ class ExtractTranscriptTest(ScriptTestCase):
 
         self.assertEqual(output, "## USER (2026-01-02 03:04)\n(슬래시 명령 실행: /sample)\n")
 
+    def test_shortens_slash_command_in_any_tag_order(self):
+        name = "<command-name>/sample</command-name>"
+        message = "<command-message>sample</command-message>"
+        args = "<command-args>지어낸 인자\n둘째 줄 </command-args> 글자</command-args>"
+        kept = "(슬래시 명령 실행: /sample)\n지어낸 인자\n둘째 줄 </command-args> 글자"
+
+        for tags, expected in [
+            ([message, name], "(슬래시 명령 실행: /sample)"),
+            ([message, name, "<command-args></command-args>"], "(슬래시 명령 실행: /sample)"),
+            ([name, message, "<command-args></command-args>"], "(슬래시 명령 실행: /sample)"),
+            ([message, name, args], kept),
+            ([args, message, name], kept),
+        ]:
+            with self.subTest(tags=tags):
+                output = self.extract([user_record("\n".join(tags))])
+
+                self.assertEqual(output, f"## USER (2026-01-02 03:04)\n{expected}\n")
+
+    def test_keeps_message_that_only_mentions_command_tags(self):
+        for text in [
+            "<command-name> 태그가 왜 남나요?",
+            "<command-name>/sample</command-name> 이 줄이 그대로 보여요",
+            "이렇게 나와요\n<command-message>sample</command-message>\n<command-name>/sample</command-name>",
+            "<command-message>sample</command-message> 만 있어요",
+            "<command-message>sample</command-message>",
+        ]:
+            with self.subTest(text=text):
+                output = self.extract([user_record(text)])
+
+                self.assertEqual(output, f"## USER (2026-01-02 03:04)\n{text}\n")
+
     def test_drops_local_command_and_interrupt(self):
         output = self.extract([
             user_record("<local-command-stdout>출력</local-command-stdout>"),

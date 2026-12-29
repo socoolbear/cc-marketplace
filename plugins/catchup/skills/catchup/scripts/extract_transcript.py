@@ -9,6 +9,7 @@ usage: extract_transcript.py <transcript.jsonl> [--out FILE]
 """
 import argparse
 import json
+import re
 import sys
 
 
@@ -51,6 +52,30 @@ def extractText(content) -> str:
     return "\n".join(parts)
 
 
+def shortenSlashCommand(text: str) -> str:
+    """슬래시 명령 태그로만 된 글을 짧은 명령 꼴로 바꾼다. 태그 순서는 보지 않는다.
+
+    다른 글이 섞여 있으면 사용자가 태그를 글로 적은 것이라 그대로 둔다.
+    """
+    argsMatch = re.search(r"<command-args>(.*)</command-args>", text, re.DOTALL)
+    args = argsMatch.group(1).strip() if argsMatch else ""
+    wrapper = text[:argsMatch.start()] + text[argsMatch.end():] if argsMatch else text
+
+    names = re.findall(r"<command-name>([^<]*)</command-name>", wrapper)
+    rest = re.sub(r"<command-(name|message)>[^<]*</command-\1>", "", wrapper)
+
+    if len(names) != 1 or rest.strip():
+        return text
+
+    command = f"(슬래시 명령 실행: {names[0]})"
+
+    # <command-name> 으로 시작하는 꼴은 전부터 인자를 남기지 않았다
+    if not args or text.startswith("<command-name>"):
+        return command
+
+    return f"{command}\n{args}"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("transcript")
@@ -86,10 +111,8 @@ def main() -> None:
             if not text or text.startswith("<local-command") or text.startswith("[Request interrupted"):
                 continue
 
-            # 슬래시 명령 래퍼는 명령 이름만 남긴다
-            if text.startswith("<command-name>"):
-                command = text.split("</command-name>")[0].replace("<command-name>", "")
-                text = f"(슬래시 명령 실행: {command})"
+            if recordType == "user":
+                text = shortenSlashCommand(text)
 
             timestamp = (record.get("timestamp") or "")[:16].replace("T", " ")
 
