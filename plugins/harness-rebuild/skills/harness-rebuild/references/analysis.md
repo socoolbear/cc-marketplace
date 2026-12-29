@@ -68,7 +68,7 @@
 기본은 꺼져 있다. `analyze --usage` 또는 `apply --usage` · `apply --dry-run --usage`, 또는 설정 `usage_scan: true` 로 켠다. `apply` 기본값은 스캔하지 않는다.
 
 - **스캐너**: `skills/harness-rebuild/scripts/usage_scan.py` (Python 3) 가 한 번에 센다. 꺼져 있으면 `python3` · 스캐너를 부르지 않는다.
-- **스캔 대상**: `${CLAUDE_DIR}/projects/*/*.jsonl` 세션 기록만 본다. `subagents/*.jsonl` (서브에이전트 기록) 은 제외한다. `--usage-days N` 으로 최근 N일 수정 파일만 본다 (기본 30, `0`=제한 없음, 수정 시각 기준). `--usage-max-files N` 으로 최근 수정 파일부터 N개까지만 읽는다 (기본 200, 넘으면 `capped: true`). 읽을 수 없거나 권한이 없는 파일은 조용히 건너뛰고 `skippedFiles` 만 센다.
+- **스캔 대상**: `${CLAUDE_DIR}/projects/*/*.jsonl` 세션 기록만 본다. `subagents/*.jsonl` (서브에이전트 기록) 은 제외한다. `--usage-days N` 으로 최근 N일 수정 파일만 본다 (기본 30, `0`=제한 없음, 수정 시각 기준). `--usage-max-files N` 으로 최근 수정 파일부터 N개까지만 읽는다 (기본 `0`=제한 없음 — 기간 안의 파일을 모두 읽고 `maxFiles` 는 `null`. 1 이상을 주었고 파일이 그보다 많으면 `capped: true`). 읽을 수 없거나 권한이 없는 파일은 조용히 건너뛰고 `skippedFiles` 만 센다.
 - **호출 추출**: JSON 줄의 assistant 메시지 `content[]` (또는 최상위 `content[]`) 에서 `type: "tool_use"` · `name: "Skill"` 인 항목의 `input.skill` 을 `invocations` 에 센다. 슬래시 명령 (`<command-name>`) 은 따로 `slashInvocations` (`command` · `calls`) 에 센다. 잘못된 줄은 건너뛴다. `invocationTotal` 은 Skill 도구 호출 합계, `slashInvocationTotal` 은 슬래시 명령 합계다.
 - **플러그인별 통계**: `skillUsage.plugins[]` 에 `plugin` (플러그인 id), `skillCalls` (Skill 도구 호출), `slashCalls` (슬래시 `plugin:name`), `slashBareCalls` (슬래시 이름만), `sessionCount` (그 플러그인을 한 번 이상 쓴 세션 수), `hasHooks` (`hooks/hooks.json` 존재), `commands` (`commands/*.md` 이름 목록) 를 남긴다. 스킬 호출의 `플러그인:스킬` 접두사는 플러그인 이름 또는 플러그인 id 와 맞추고, 스킬 이름은 디렉터리 이름과 SKILL.md frontmatter `name` 을 **둘 다** 인정한다 (prefixed · 맨이름 호출과 스킬별 `calls` 계산에 공통).
 - **기록 없음**: 켰는데 읽은 파일이 0개면 `status: "no-records"` 이고 “사용 기록 없음”으로 표시한다. 이때는 어떤 플러그인 · 스킬도 안 씀으로 단정하지 않고 `unusedPlugins` · `unusedSkills` 를 비운다. 꺼져 있으면 `status: "disabled"`, 둘 다 아니면 `status: "ok"`.
@@ -136,7 +136,7 @@
     "enabled": false,
     "status": "disabled | no-records | ok",
     "scannedFiles": 0, "skippedFiles": 0, "totalFiles": 0, "selectedFiles": 0, "capped": false,
-    "windowDays": 30, "maxFiles": 200, "invocationTotal": 0,
+    "windowDays": 30, "maxFiles": null, "invocationTotal": 0,
     "invocations": [{"skill": "", "calls": 0}],
     "slashInvocationTotal": 0,
     "slashInvocations": [{"command": "", "calls": 0}],

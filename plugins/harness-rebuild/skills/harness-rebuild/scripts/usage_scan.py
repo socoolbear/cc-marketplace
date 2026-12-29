@@ -26,7 +26,7 @@ def parseArgs():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--projects", required=True)
     parser.add_argument("--days", type=int, default=30)
-    parser.add_argument("--max-files", type=int, default=200)
+    parser.add_argument("--max-files", type=int, default=0)
     parser.add_argument("--enabled", action="store_true")
     parser.add_argument("--plugin-meta", default="")
     args = parser.parse_args()
@@ -34,8 +34,8 @@ def parseArgs():
     if args.days < 0:
         parser.error("--days 는 0 이상이어야 합니다")
 
-    if args.max_files < 1:
-        parser.error("--max-files 는 1 이상이어야 합니다")
+    if args.max_files < 0:
+        parser.error("--max-files 는 0 이상이어야 합니다")
 
     return args
 
@@ -161,11 +161,15 @@ def readTranscript(path):
 
     with open(path, encoding="utf-8", errors="ignore") as handle:
         for line in handle:
-            for match in COMMAND_PATTERN.finditer(line):
-                command = normalizeCommand(match.group(1))
+            if "<command-name>" in line:
+                for match in COMMAND_PATTERN.finditer(line):
+                    command = normalizeCommand(match.group(1))
 
-                if command:
-                    commands.append(command)
+                    if command:
+                        commands.append(command)
+
+            if '"Skill"' not in line:
+                continue
 
             try:
                 record = json.loads(line)
@@ -243,7 +247,7 @@ def emptySkeleton(args, pluginMeta, enabled):
         "selectedFiles": 0,
         "capped": False,
         "windowDays": args.days if args.days > 0 else None,
-        "maxFiles": args.max_files,
+        "maxFiles": args.max_files or None,
         "invocations": [],
         "slashInvocations": [],
         "plugins": [buildPluginStats(pluginMeta)[plugin["plugin"]] for plugin in pluginMeta],
@@ -260,8 +264,8 @@ def main():
 
     files = listSessionFiles(args.projects, args.days)
     totalFiles = len(files)
-    capped = totalFiles > args.max_files
-    selectedFiles = files[:args.max_files]
+    capped = args.max_files > 0 and totalFiles > args.max_files
+    selectedFiles = files[:args.max_files] if args.max_files > 0 else files
     invocationCounts = Counter()
     slashCounts = Counter()
     pluginStats = buildPluginStats(pluginMeta)
@@ -303,7 +307,7 @@ def main():
         "selectedFiles": len(selectedFiles),
         "capped": capped,
         "windowDays": args.days if args.days > 0 else None,
-        "maxFiles": args.max_files,
+        "maxFiles": args.max_files or None,
         "invocations": invocations,
         "slashInvocations": slashInvocations,
         "plugins": [pluginStats[plugin["plugin"]] for plugin in pluginMeta],

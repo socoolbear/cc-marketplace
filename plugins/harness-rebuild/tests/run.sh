@@ -1428,6 +1428,44 @@ EOF
 #--------------------------------------------------------------------------
 # 11c. --usage 꺼짐이면 python3 를 부르지 않는다
 #--------------------------------------------------------------------------
+testUsageNoFileLimit() {
+    setupSkillCostWorld
+    local project="${HOME_DIR}/.claude/projects/demo-project"
+    local plan="${HOME_DIR}/.local/state/harness-rebuild/plan.json"
+    local report="${HOME_DIR}/.local/state/harness-rebuild/report.md"
+    local config="${HOME_DIR}/.config/claude/harness-rebuild.json"
+    local i
+
+    mkdir -p "${project}"
+
+    for (( i = 1; i <= 201; i++ )); do
+        writeFile "${project}/session-${i}.jsonl" '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Skill","input":{"skill":"alpha:alpha-skill"}}]}}'
+    done
+
+    OUT=$(runHR analyze --usage 2>&1)
+    RC=$?
+    checkEq "usage 상한 없음: 종료 코드 0" "0" "${RC}"
+    checkEq "usage 상한 없음: 기본값은 201개 모두 스캔" "201" "$(jq '.skillUsage.scannedFiles' "${plan}")"
+    checkEq "usage 상한 없음: 호출 합계" "201" "$(jq '.skillUsage.invocationTotal' "${plan}")"
+    checkEq "usage 상한 없음: capped false" "false" "$(jq '.skillUsage.capped' "${plan}")"
+    checkEq "usage 상한 없음: maxFiles null" "null" "$(jq '.skillUsage.maxFiles' "${plan}")"
+    checkContains "usage 상한 없음: report 문구" "(상한 없음 · 건너뜀 0개)" "$(cat "${report}")"
+
+    OUT=$(runHR analyze --usage --usage-max-files 0 2>&1)
+    RC=$?
+    checkEq "usage 상한 0: 종료 코드 0" "0" "${RC}"
+    checkEq "usage 상한 0: 201개 모두 스캔" "201" "$(jq '.skillUsage.scannedFiles' "${plan}")"
+    checkEq "usage 상한 0: maxFiles null" "null" "$(jq '.skillUsage.maxFiles' "${plan}")"
+
+    jq '. + {usage_scan: true, usage_max_files: 0}' "${config}" >"${SANDBOX}/cfg.tmp"
+    mv "${SANDBOX}/cfg.tmp" "${config}"
+    OUT=$(runHR analyze 2>&1)
+    RC=$?
+    checkEq "usage 설정 상한 0: 종료 코드 0" "0" "${RC}"
+    checkEq "usage 설정 상한 0: 201개 모두 스캔" "201" "$(jq '.skillUsage.scannedFiles' "${plan}")"
+    checkEq "usage 설정 상한 0: maxFiles null" "null" "$(jq '.skillUsage.maxFiles' "${plan}")"
+}
+
 testUsageDisabledSkipsPython() {
     setupSkillCostWorld
     local probe="${SANDBOX}/python-probe-bin"
@@ -1450,6 +1488,7 @@ EOF
     checkEq "usage disabled: python3 없이 analyze 성공" "0" "${RC}"
     checkEq "usage disabled: python3 미호출" "" "$(cat "${log}")"
     checkEq "usage disabled: 상태 disabled" "disabled" "$(jq -r '.skillUsage.status' "${plan}")"
+    checkEq "usage disabled: maxFiles null" "null" "$(jq '.skillUsage.maxFiles' "${plan}")"
     checkEq "usage disabled: 호출 합계 0" "0" "$(jq '.skillUsage.invocationTotal' "${plan}")"
     checkEq "usage disabled: 슬래시 호출 합계 0" "0" "$(jq '.skillUsage.slashInvocationTotal' "${plan}")"
     checkEq "usage disabled: 기존 필드 유지" "[]" "$(jq -c '.skillUsage.invocations' "${plan}")"
@@ -1598,6 +1637,7 @@ testSkillCost
 testSkillUsage
 testSkillUsageExtended
 testSkillFrontmatterAlias
+testUsageNoFileLimit
 testUsageDisabledSkipsPython
 testWorkspaceWorktreeDedupe
 testWorkspaceWorktreeRepresentativeOutside

@@ -712,7 +712,7 @@ writeAnalysisReport() {
             *)
                 capped_note=""
                 [[ "$(jq -r '.skillUsage.capped' "${plan}")" == "true" ]] && capped_note=" · 상한 도달"
-                say "- 스캔: 파일 $(jq '.skillUsage.scannedFiles' "${plan}")개 (상한 $(jq '.skillUsage.maxFiles' "${plan}")개${capped_note} · 건너뜀 $(jq '.skillUsage.skippedFiles' "${plan}")개) · 기간 $(jq -r 'if .skillUsage.windowDays == null then "제한 없음" else ((.skillUsage.windowDays | tostring) + "일") end' "${plan}") · 호출 $(jq '.skillUsage.invocationTotal' "${plan}")회 · 슬래시 $(jq '.skillUsage.slashInvocationTotal' "${plan}")회"
+                say "- 스캔: 파일 $(jq '.skillUsage.scannedFiles' "${plan}")개 ($(jq -r 'if .skillUsage.maxFiles == null then "상한 없음" else ("상한 " + (.skillUsage.maxFiles | tostring) + "개") end' "${plan}")${capped_note} · 건너뜀 $(jq '.skillUsage.skippedFiles' "${plan}")개) · 기간 $(jq -r 'if .skillUsage.windowDays == null then "제한 없음" else ((.skillUsage.windowDays | tostring) + "일") end' "${plan}") · 호출 $(jq '.skillUsage.invocationTotal' "${plan}")회 · 슬래시 $(jq '.skillUsage.slashInvocationTotal' "${plan}")회"
                 say "- 안 씀 후보 플러그인: $(jq -r 'if (.skillUsage.unusedPlugins | length) == 0 then "없음" else (.skillUsage.unusedPlugins | map(.id + " (" + (.skillCount | tostring) + "개 스킬)") | join(", ")) end' "${plan}")"
                 say "- 안 씀 후보 스킬: $(jq -r 'if (.skillUsage.unusedSkills | length) == 0 then "없음" else (.skillUsage.unusedSkills | map(.name + " (" + .source + ")") | join(", ")) end' "${plan}")"
                 if [[ "$(jq '.skillUsage.invocations | length' "${plan}")" != "0" ]]; then

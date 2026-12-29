@@ -375,7 +375,7 @@ scanUsageRawJson() {
     days="${USAGE_DAYS_ARG:-${CFG_USAGE_DAYS}}"
     [[ "${days}" =~ ^[0-9]+$ ]] || days=30
     max_files="${USAGE_MAX_FILES_ARG:-${CFG_USAGE_MAX_FILES}}"
-    [[ "${max_files}" =~ ^[1-9][0-9]*$ ]] || max_files=200
+    [[ "${max_files}" =~ ^(0|[1-9][0-9]*)$ ]] || max_files=0
 
     if (( days > 0 )); then
         days_json="${days}"
@@ -396,7 +396,7 @@ scanUsageRawJson() {
                 selectedFiles: 0,
                 capped: false,
                 windowDays: $days,
-                maxFiles: $maxFiles,
+                maxFiles: (if $maxFiles == 0 then null else $maxFiles end),
                 invocations: [],
                 slashInvocations: [],
                 plugins: $plugins[0]

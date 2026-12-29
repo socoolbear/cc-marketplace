@@ -55,3 +55,15 @@
 동작 변경은 없다(문서 · 설명만 바꿈) — eval 을 추가하지 않는다.
 
 되돌리는 법: `plugin.json` · `marketplace.json` 을 0.3.0 으로 되돌리고 이 회차의 설명 · 문서 변경을 되돌린다.
+
+## 2026-12-29 — 사용 집계의 파일 상한 기본값을 제한 없음으로 (0.5.0)
+
+자료: 월간 점검의 완료 보고 — 최근 30일 세션 파일 가운데 약 1/5 만 세고 있었다. 사용자 결정 (2026-12-29) — 기본값의 상한을 없앤다.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | 파일 상한 기본값을 200 에서 `0` (제한 없음) 으로 바꿨다 — `usage_scan.py --max-files` · `--usage-max-files` · 설정 `usage_max_files`. 제한이 없으면 JSON 의 `maxFiles` 는 `null`, `capped` 는 `false`, 보고서에는 「상한 없음」. 1 이상을 주면 전처럼 최근 수정 파일부터 자른다 | 상한이 있으면 「안 씀 후보」 가 기간 설정과 달리 최근 며칠의 기록만 보고 정해진다 | 기록이 늘어 스캔 시간이 쓰기 불편해지면 |
+| 반영 | 스캐너는 `"Skill"` 이 없는 줄은 JSON 으로 풀지 않고, 명령 정규식은 `<command-name>` 이 있는 줄에만 돌린다 | 읽는 파일이 늘어난 만큼 시간을 줄인다. 집계 결과는 그대로다 | 세션 기록이 도구 이름을 다르게 적게 되면 |
+| 반영 | 문서 (`README.md` · `SKILL.md` · `references/analysis.md` · `references/config.md`) · `plugin.json` · `marketplace.json` 0.5.0 · 시험 (`testUsageNoFileLimit` — 파일 201개를 기본값 · `--usage-max-files 0` · 설정 `usage_max_files: 0` 으로 모두 세는지) | 버전 · 동작 · 옵션 변경을 같은 회차에 맞춘다 | — |
+
+되돌리는 법: `plugin.json` · `marketplace.json` 을 0.4.0 으로 되돌리고 이 회차의 `usage_scan.py` · `common.sh` · `skillcost.sh` · `analyze.sh` · 문서 · 시험 변경을 되돌린다.
