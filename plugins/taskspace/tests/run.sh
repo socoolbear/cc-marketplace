@@ -1628,6 +1628,12 @@ testIntakePermission() {
   checkLacks "intake 문서: 실행 명령에 고정 bypass 플래그 없음" "--dangerously-skip-permissions" "$(cat "${skill}")"
   checkContains "intake 문서: 실행 명령이 session-permission.sh 로 권한을 정함" 'perm="$(bash session-permission.sh)"' "$(cat "${skill}")"
   checkContains "intake 문서: 첫 지시 앞에 --" '-- $(printf %q' "$(cat "${skill}")"
+
+  # 문서 회귀 — 태스크를 열어 일을 시작하는 요청이 taskspace 의 new 로 새지 않게
+  local taskspaceSkill="${PLUGIN_ROOT}/skills/taskspace/SKILL.md"
+  checkContains "intake 문서: 설명문에 고객 문의" "고객 문의" "$(grep '^description:' "${skill}")"
+  checkContains "intake 문서: 설명문에 task open" "task open" "$(grep '^description:' "${skill}")"
+  checkContains "taskspace 문서: new 전에 task-intake 로 거름" '`task-intake` 스킬을 부른다' "$(cat "${taskspaceSkill}")"
 }
 
 # 인테이크 창 닫기 — 가짜 tmux (run-shell 기록) · 가짜 설정 폴더 · JSONL 로 안전 조건을 본다. 실제 tmux · ~/.claude 는 건드리지 않는다

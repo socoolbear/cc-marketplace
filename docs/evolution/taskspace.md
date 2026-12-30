@@ -2,6 +2,19 @@
 
 최신이 위. 형식은 `plugins/harness-improve/skills/harness-improve/SKILL.md` 의 "결정 기록" 절.
 
+## 2026-12-30 — 태스크를 여는 요청이 task-intake 로 가게 한다 (2.38.0)
+
+자료: 사용자 지적 (2026-12-30) — "taskspace intake 스킬을 안쓰고 자꾸 taskspace 기본으로만 사용하는데 왜 이러는 건지". 세션 기록에서 붙여넣은 고객 문의나 새 작업을 태스크로 여는 요청이 taskspace 로 간 것이 세 번 (12-16 · 12-24 · 12-30), task-intake 는 사용자가 이름을 말한 뒤에만 불림.
+
+| 판정 | 항목 | 근거 | 재검토 조건 |
+|---|---|---|---|
+| 반영 | task-intake description 에 고객 문의·CS, "task open 해서 진행해줘", 대화에서 정한 새 작업을 넣고, 이름을 말하지 않아도 이 스킬이 먼저라고 적음 | 입력이 오류·알림 원문과 링크로만 적혀 있어 고객 문의와 "task open" 이 걸리지 않았다 | 원문 없는 가벼운 요청까지 전용 세션으로 가 불편하다는 사례가 나오면 |
+| 반영 | taskspace description 의 "TASK-ID 로 작업 시작" 을 "태스크 폴더·worktree 만 만들기 (new)" 로 | 일을 시작하는 요청을 taskspace 가 끌어갔다 | — |
+| 반영 | taskspace SKILL.md 4절 앞에 거르는 단계 — 원문이 있거나 일을 진행하라는 요청이면 new 대신 task-intake | 스킬이 잘못 골라져도 태스크를 만들기 전에 바로잡는다 | — |
+| 기록 | `claude -p` 로 첫 스킬 호출만 비교 (요청마다 2번). 태스크를 여는 요청 두 가지: 고치기 전 4번 중 3번, 고친 뒤 4번 모두 task-intake. 정리 요청: 앞뒤 모두 taskspace | 횟수가 적어 방향만 본다. 고치기 전에도 늘 틀리지는 않았다 | 다시 taskspace 로 새는 사례가 나오면 |
+
+시험: `testIntakePermission` 의 문서 회귀 3건.
+
 ## 2026-12-29 — upgrade 한 번으로 저장소 안의 그룹을 모두 처리한다 (2.37.0)
 
 자료: 사용자 요청 (2026-12-29) — "upgrade 를 그룹별이 아니라 personal/ , workspace/ 하위에서 한번만 하도록 하게 할수는 없어?"

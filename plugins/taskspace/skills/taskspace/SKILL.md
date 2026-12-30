@@ -1,6 +1,6 @@
 ---
 name: taskspace
-description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두고, 이슈 단위 TASK-ID 로 `tasks/<TASK-ID>/` 아래에 repo 별 worktree 와 영구 보존 태스크 기록 (progress.md 지금 판 · notes.md 시간순 기록) 을 격리해 관리하는 taskspace 워크스페이스 전용 스킬. "taskspace", "TASK-ID 로 작업 시작", "bare 저장소 등록", "tasks/ 아래에 worktree", "taskspace 워크스페이스 최초 세팅", "태스크 워크스페이스 정리 (done)", "태스크 보류 (hold)", "태스크 폐기 (abandon)", "보류·폐기한 태스크 재개 (resume)", "태스크 worktree 에 최신 main 반영 (sync)", "taskspace 목록", "태스크 색인 (index)", "지난 태스크 찾기", "끝난 태스크를 archive/ 로 옮기기", "스킬 업데이트 반영 (upgrade)", "progress.md 정리", "태스크 문서 크기 (docs)", "팀 이동·업무 방식 변경으로 새 워크스페이스 만들기·태스크 이관", "워크스페이스를 새 버전 구조로", "기존 체크아웃의 gitignore 된 로컬 파일을 .local/ 로 가져오기 (migrate)", ".env·키·참조 소스처럼 gitignore 된 필수 파일 공유", "이 태스크 다른 장비로 옮길게", "집에서 이어갈게", "옮겨 온 태스크 이어받아줘", "handoff" 같은 요청에 사용한다. 오류·알림 원문이나 Slack·Notion·Jira 링크를 맡을 태스크와 세션으로 보내 달라는 요청은 `task-intake` 다.
+description: bare 저장소 (`.bares/`) 로 여러 repo 를 중앙 등록해 두고, 이슈 단위 TASK-ID 로 `tasks/<TASK-ID>/` 아래에 repo 별 worktree 와 영구 보존 태스크 기록 (progress.md 지금 판 · notes.md 시간순 기록) 을 격리해 관리하는 taskspace 워크스페이스 전용 스킬. "taskspace", "태스크 폴더·worktree 만 만들기 (new)", "bare 저장소 등록", "tasks/ 아래에 worktree", "taskspace 워크스페이스 최초 세팅", "태스크 워크스페이스 정리 (done)", "태스크 보류 (hold)", "태스크 폐기 (abandon)", "보류·폐기한 태스크 재개 (resume)", "태스크 worktree 에 최신 main 반영 (sync)", "taskspace 목록", "태스크 색인 (index)", "지난 태스크 찾기", "끝난 태스크를 archive/ 로 옮기기", "스킬 업데이트 반영 (upgrade)", "progress.md 정리", "태스크 문서 크기 (docs)", "팀 이동·업무 방식 변경으로 새 워크스페이스 만들기·태스크 이관", "워크스페이스를 새 버전 구조로", "기존 체크아웃의 gitignore 된 로컬 파일을 .local/ 로 가져오기 (migrate)", ".env·키·참조 소스처럼 gitignore 된 필수 파일 공유", "이 태스크 다른 장비로 옮길게", "집에서 이어갈게", "옮겨 온 태스크 이어받아줘", "handoff" 같은 요청에 사용한다. 고객 문의·오류·알림 원문이나 Slack·Notion·Jira 링크를 받은 요청, "task open 해서 진행해줘" 처럼 새 태스크를 열어 일을 시작하는 요청은 이 스킬이 아니라 `task-intake` 다.
 ---
 
 # taskspace — bare 저장소 + tasks/<TASK-ID>/ 격리 작업 환경
@@ -120,6 +120,8 @@ taskspace.sh add
 ```
 
 ## 4. new — 태스크 시작
+
+**먼저 거른다.** 사용자가 일의 원문 (고객 문의·오류·알림·Slack·Notion·Jira 링크) 을 줬거나 태스크를 열어 일을 진행하라고 했으면, `new` 를 실행하지 말고 `task-intake` 스킬을 부른다 — 기존 태스크 찾기, 태스크 생성, 전용 세션에 넘기기까지 그 스킬이 한다. 여기서 바로 `new` 를 실행하는 경우는 셋뿐이다: `task-intake` 절차 안에서 왔을 때, 사용자가 폴더·worktree 만 만들라고 했을 때, 이미 있는 태스크에 repo 를 추가할 때.
 
 ### 4-1. repo 선택
 
