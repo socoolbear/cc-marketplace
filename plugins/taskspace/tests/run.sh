@@ -3117,6 +3117,44 @@ testTwoMachines() {
 }
 
 
+# 태스크 열기 검사 훅 — task-intake 없이 new · resume 을 부르면 막는다
+testRequireIntake() {
+  local hook="${PLUGIN_ROOT}/hooks/require-intake.sh" space="${SANDBOX}/intakews" plain="${SANDBOX}/intake-none.jsonl"
+  local called="${SANDBOX}/intake-called.jsonl" slash="${SANDBOX}/intake-slash.jsonl"
+
+  mkdir -p "${space}/tasks/007/app" "${SANDBOX}/outside"
+  : > "${space}/repos.txt"
+  echo '{"type":"user","message":{"content":"task-intake 로 열어줘"}}' > "${plain}"
+  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Skill","input":{"skill":"taskspace:task-intake"}}]}}' > "${called}"
+  echo '{"type":"user","message":{"content":"<command-name>/taskspace:task-intake</command-name>"}}' > "${slash}"
+
+  # intakeHook <폴더> <대화 기록> <도구> <입력 JSON> → 막음 | 통과
+  intakeHook() {
+    local output
+
+    output="$(printf '{"cwd":"%s","transcript_path":"%s","tool_name":"%s","tool_input":%s}' "$1" "$2" "$3" "$4" \
+      | env -u TASKSPACE_ROOT /bin/bash "${hook}")"
+    grep -q '"permissionDecision": "deny"' <<<"${output}" && echo "막음" || echo "통과"
+  }
+
+  check "열기 검사: Bash resume" "막음" "$(intakeHook "${space}" "${plain}" Bash '{"command":"cd x && bash /p/taskspace.sh resume 003"}')"
+  check "열기 검사: Bash new next" "막음" "$(intakeHook "${space}/tasks/007/app" "${plain}" Bash '{"command":"bash \"/p/taskspace.sh\" new next --slug a"}')"
+  check "열기 검사: Skill resume" "막음" "$(intakeHook "${space}" "${plain}" Skill '{"skill":"taskspace:taskspace","args":"resume 003"}')"
+  check "열기 검사: Skill 새 태스크 열기" "막음" "$(intakeHook "${space}" "${plain}" Skill '{"skill":"taskspace:taskspace","args":"로그인 오류 — 새 태스크 열기"}')"
+  check "열기 검사: task-intake 를 부른 뒤" "통과" "$(intakeHook "${space}" "${called}" Bash '{"command":"bash /p/taskspace.sh new next"}')"
+  check "열기 검사: 사용자가 /task-intake 를 친 뒤" "통과" "$(intakeHook "${space}" "${slash}" Bash '{"command":"bash /p/taskspace.sh resume 003"}')"
+  check "열기 검사: 있는 태스크에 repo 추가" "통과" "$(intakeHook "${space}" "${plain}" Bash '{"command":"bash /p/taskspace.sh new 007 app"}')"
+  check "열기 검사: TASKSPACE_DIRECT=1" "통과" "$(intakeHook "${space}" "${plain}" Bash '{"command":"TASKSPACE_DIRECT=1 bash /p/taskspace.sh new next"}')"
+  check "열기 검사: done · commit" "통과" "$(intakeHook "${space}" "${plain}" Bash '{"command":"bash /p/taskspace.sh done 003; bash /p/taskspace.sh commit 003 -m new"}')"
+  check "열기 검사: Skill done" "통과" "$(intakeHook "${space}" "${plain}" Skill '{"skill":"taskspace:taskspace","args":"done 003"}')"
+  check "열기 검사: Skill task-intake" "통과" "$(intakeHook "${space}" "${plain}" Skill '{"skill":"taskspace:task-intake","args":"resume 003"}')"
+  check "열기 검사: 워크스페이스 밖" "통과" "$(intakeHook "${SANDBOX}/outside" "${plain}" Bash '{"command":"bash /p/taskspace.sh new next"}')"
+  check "열기 검사: 대화 기록 없음" "통과" "$(intakeHook "${space}" "${SANDBOX}/none.jsonl" Bash '{"command":"bash /p/taskspace.sh new next"}')"
+  checkContains "열기 검사: 지도 틀에 규칙이 있음" "\`task-intake\` 스킬로 한다" "$(cat "${PLUGIN_ROOT}/skills/taskspace/references/tasks-claude-template.md")"
+  check "열기 검사: 깨진 입력" "" "$(echo '{taskspace' | /bin/bash "${hook}" 2>&1)"
+}
+
+testRequireIntake
 testCombined
 testSkip
 testLocations
