@@ -4,6 +4,7 @@
 usage: restart.py [--model ALIAS] [--dry-run] [--timeout SEC]
        restart.py (--outdated | --all | --only NAME... | --prefix NAME...) [--model ALIAS] [--dry-run] [--timeout SEC]
        restart.py --prefix NAME --close [--model ALIAS] [--dry-run] [--timeout SEC]
+       restart.py --prefix NAME --close --forget (--worktree PATH... | --no-worktree) [--dry-run] [--timeout SEC]
        restart.py --parked
        restart.py --reopen [NAME] [--model ALIAS] [--dry-run] [--timeout SEC]
 
@@ -35,6 +36,10 @@ usage: restart.py [--model ALIAS] [--dry-run] [--timeout SEC]
 닫아 두기 (--close): 같은 대상 · 순서 · 기다림으로 닫되 다시 열지 않는다. 하위 세션 pane 은 닫고 메인 pane 에는 셸과 다시 여는 법을 남긴다.
   상태 폴더의 parked/<묶음 이름>/ 에 bundle.json (세션마다 이름 · 세션 ID · cwd · 다시 열 인자 · 환경 변수 · 부모 · 자리) 과
   pause/ (멈춘 지점 기록) 을 남긴다. tmux 만 (Herdr 세션이 있으면 거절).
+끝난 묶음 닫기 (--close --forget): 닫아 둔 묶음 (parked/) 에 남기지 않는다 — 다음 재시작 때 다시 열리지 않는다. 사용자가 이 세션을 정리하라고 했을 때만.
+  하위 세션 (환경 변수 CHILD_SESSION_MAIN 이 NAME 인 것) 과 메인이 모두 비었는지 (idle · 커밋 안 한 변경 · 팀원) 먼저 보고, 하나라도 걸리면
+  아무것도 닫지 않는다 (종료코드 3). 부른 세션이 답을 마치고 READ_SECONDS 동안 조용하면 다시 확인한 뒤 하위 세션 → 메인 순으로 닫고 pane 도 닫는다.
+  그 사이 사용자가 말을 걸거나 걸리는 것이 생기면 닫지 않고 그 pane 에 tmux 알림을 띄운다. Herdr 는 claude 만 끝내고 터미널은 남긴다.
 다시 열기 (--reopen): tmux 안에서 메인 → 하위 세션 → 손자 순으로 새 window · pane 을 만들어 --resume 으로 연다
   (닫을 때의 pane 은 없다고 본다). 다 열리면 parked/<묶음 이름>/ 을 이번 실행 폴더 (restart-<시각>/) 로 옮긴다.
   일부만 열렸으면 그대로 두고, 다시 실행하면 이미 떠 있는 세션은 넘어간다.
@@ -91,6 +96,9 @@ WAIT_REASONS = {
     "waiting": "사용자 답 (권한·질문) 을",
 }
 LONG_WAIT_STATUSES = {"shell", "waiting"}
+# 끝난 묶음을 닫을 때 (--forget) 사용자가 마지막 답을 읽을 틈 · 닫지 못한 이유를 tmux 알림으로 띄워 두는 시간
+READ_SECONDS = 60
+NOTICE_MILLISECONDS = 60000
 
 # 값을 하나 받는 플래그
 VALUE_FLAGS = {
@@ -149,7 +157,8 @@ def log(message):
 
 
 def run(args, check=False):
-    return subprocess.run(args, capture_output=True, text=True, check=check)
+    # ps 는 긴 실행 인자를 글자 중간에서 자를 수 있다 — 깨진 바이트로 죽지 않게
+    return subprocess.run(args, capture_output=True, text=True, errors="replace", check=check)
 
 
 def readInstalledVersion():
@@ -503,6 +512,75 @@ def findOwnClaudePid():
     return None
 
 
+def findDirtyWorktree(worktrees):
+    """닫으면 안 되는 첫 작업 폴더의 사유 — 커밋 안 한 변경이 있거나 확인할 수 없음. 모두 비었으면 None."""
+    for worktree in worktrees:
+        result = run(["git", "--no-optional-locks", "-C", worktree, "status", "--porcelain"])
+
+        if result.returncode != 0:
+            return f"git status 를 확인할 수 없음 ({worktree})"
+
+        if result.stdout.strip():
+            return f"커밋 안 한 변경이 있음 ({worktree})"
+
+    return None
+
+
+def readFlagValue(argv, flag):
+    """실행 인자에서 flag 의 값 (값 · = 꼴). 첫 지시 (-- 뒤) 는 보지 않는다. 없으면 None."""
+    for index, token in enumerate(argv):
+        if token == "--":
+            return None
+
+        if token == flag and index + 1 < len(argv):
+            return argv[index + 1]
+
+        if token.startswith(f"{flag}="):
+            return token.split("=", 1)[1]
+
+    return None
+
+
+def hasTeammate(sessionId):
+    """이 세션이 리드인 팀원 프로세스가 살아 있는지. 팀원은 세션 상태 파일을 쓰지 않고 실행 인자 (--team-name) 로만 보인다.
+    리드 (--parent-session-id) 를 알 수 없는 팀원은 이 세션의 것일 수 있다고 본다."""
+    for line in run(["ps", "-axww", "-o", "pid=,args="]).stdout.splitlines():
+        pid, _, command = line.strip().partition(" ")
+
+        if "--team-name" not in command:
+            continue
+
+        procArgs = readProcArgs(int(pid))
+
+        if not procArgs or not readFlagValue(procArgs[0], "--team-name"):
+            continue
+
+        if readFlagValue(procArgs[0], "--parent-session-id") in (None, sessionId):
+            return True
+
+    return False
+
+
+def isQuiet(info, seconds):
+    """상태가 바뀐 지 seconds 가 지났는지. 시각을 모르면 False."""
+    updatedAt = info.get("statusUpdatedAt")
+
+    return bool(updatedAt) and time.time() - updatedAt / 1000 >= seconds
+
+
+def findCloseBlocker(info, worktrees):
+    """끝난 세션을 지금 닫으면 안 되는 사유. 없으면 None. child-session 의 close-session.py 도 쓴다."""
+    status = info.get("status")
+
+    if status != "idle":
+        return f"{status} — {WAIT_REASONS.get(status, '상태가 idle 이 되길')} 기다림"
+
+    if hasTeammate(info["sessionId"]):
+        return "팀원이 남아 있음"
+
+    return findDirtyWorktree(worktrees)
+
+
 def taskBundleName(cwd):
     """태스크 폴더 (.../tasks/<ID>, 그 아래 포함) 의 세션 이름 task-<ID> — taskspace 가 태스크 세션에 붙이는 이름. 아니면 None."""
     parts = Path(cwd).parts
@@ -768,12 +846,12 @@ def closeTarget(target, planPath, plan):
     """닫아 두기 — 닫고 다시 열지 않는다. 하위 세션 pane 은 닫고, 메인 pane 에는 셸을 남긴다."""
     target["state"] = "closing"
     savePlan(planPath, plan)
-    pane = target["place"]["pane"]
+    pane = target["place"].get("pane")
     keepsShell = target["seat"]["kind"] == "main"
     # claude 가 pane 의 첫 프로세스면 끝날 때 pane 도 닫힌다 — 잡아 두고 셸을 새로 띄운다
-    ownsPane = tmuxValue(pane, "#{pane_pid}") == str(target["pid"])
+    ownsPane = keepsShell and tmuxValue(pane, "#{pane_pid}") == str(target["pid"])
 
-    if keepsShell and ownsPane:
+    if ownsPane:
         run(["tmux", "set-option", "-p", "-t", pane, "remain-on-exit", "on"])
 
     lastActivity = readLastActivity(target["sessionId"])
@@ -785,6 +863,11 @@ def closeTarget(target, planPath, plan):
 
     target["pauseRecord"] = takePauseRecord(target, planPath.parent, lastActivity)
     target["state"] = "closed"
+
+    # Herdr 터미널은 닫지 않는다 — hc kill · hc rm 직후 다른 세션까지 끝난 적이 있다 (원인 미확정)
+    if not pane:
+        target["shell"] = f"Herdr 터미널 {target['place']['terminal']} 은 남음"
+        return
 
     if not keepsShell:
         run(["tmux", "kill-pane", "-t", pane])
@@ -810,8 +893,92 @@ def readStatus(target):
     return (readSessionFile(target["pid"]) or {}).get("status")
 
 
+def waitForReader(target, plan):
+    """부른 세션이 답을 마치고 사용자가 읽을 틈이 지나길 기다린다. 닫지 않을 사유, 없으면 None."""
+    deadline = time.time() + plan["timeout"]
+
+    while time.time() < deadline:
+        info = readSessionFile(target["pid"])
+
+        if not info or info.get("sessionId") != target["sessionId"]:
+            return "부른 세션을 찾지 못함"
+
+        if info.get("promptedAt") != plan["promptedAt"]:
+            return "사용자가 다시 말을 걺"
+
+        if info.get("status") == "shell":
+            return "백그라운드 작업이 남아 있음"
+
+        if info.get("status") == "idle" and isQuiet(info, plan["readSeconds"]):
+            return None
+
+        time.sleep(min(POLL_SECONDS, plan["readSeconds"]))
+
+    return "제한 시간 안에 답이 끝나지 않음"
+
+
+def findTargetBlocker(target, worktrees):
+    info = readSessionFile(target["pid"])
+
+    if not info or info.get("sessionId") != target["sessionId"] or not isAlive(target["pid"]):
+        return "세션을 확인할 수 없음"
+
+    return findCloseBlocker(info, worktrees)
+
+
+def closeForgotten(planPath, plan):
+    """--forget 의 일꾼 — 모두 비었을 때만 하위 세션 → 메인 순으로 닫는다. 닫지 않은 사유, 다 닫았으면 None."""
+    caller = next((target for target in plan["targets"] if target["self"]), None)
+    problem = waitForReader(caller, plan) if caller else None
+
+    if problem:
+        return problem
+
+    for target in plan["targets"]:
+        problem = findTargetBlocker(target, plan["worktrees"])
+
+        if problem:
+            return f"{target['name']}: {problem}"
+
+    for target in plan["targets"]:
+        # 앞 세션을 닫는 사이 다시 일하기 시작했을 수 있다
+        problem = findTargetBlocker(target, [])
+
+        if problem:
+            return f"{target['name']}: {problem}"
+
+        closeTarget(target, planPath, plan)
+        savePlan(planPath, plan)
+        log(f"{target['name']}: {target['state']}{' · ' + target['shell'] if target.get('shell') else ''}")
+
+        if target["state"] != "closed":
+            return f"{target['name']}: {target['state']}"
+
+    return None
+
+
+def workForget(planPath, plan):
+    log(f"시작 — 끝난 묶음 {plan['name']} 닫기, 대상 {len(plan['targets'])}개")
+    problem = closeForgotten(planPath, plan)
+    savePlan(planPath, plan)
+
+    if not problem:
+        log("끝 — 모두 닫음")
+        return
+
+    log(f"끝 — 닫지 않음: {problem}")
+    mainPane = plan["targets"][-1]["place"].get("pane")
+
+    if mainPane:
+        run(["tmux", "display-message", "-d", str(NOTICE_MILLISECONDS), "-t", mainPane, f"세션을 닫지 않았습니다 — {problem}"])
+
+
 def work(planPath):
     plan = json.loads(planPath.read_text())
+
+    if plan.get("mode") == "forget":
+        workForget(planPath, plan)
+        return
 
     if plan.get("mode") == "reopen":
         log(f"시작 — 닫아 둔 묶음 {plan['name']} 다시 열기 (부른 세션 자리에 엶), 제한 {plan['timeout']}초")
@@ -1200,6 +1367,70 @@ def closeBundle(args):
     print(f"닫기 시작했습니다 — idle 인 세션부터 닫고 다시 열지 않습니다. 진행: {bundleDir / 'log'} · 기록: {bundlePath}")
     print(f"다시 열기: tmux 안의 셸에서 {buildReopenCommand(name)}, 또는 tmux 안의 Claude 세션 (같은 이름 {name} 으로 새로 띄운 세션도 됨) "
           f"에서 \"{name} 묶음 다시 열어줘\" (플러그인을 갱신하면 이 스크립트 경로가 바뀝니다 — 그때는 Claude 세션에서 부르세요)")
+
+    return 0
+
+
+def forgetBundle(args):
+    """--close --forget: 끝난 묶음을 닫고 다시 열 기록 (parked/) 을 남기지 않는다."""
+    if len(args.prefix) != 1 or args.only or args.all or args.outdated:
+        print("--close --forget 은 --prefix <묶음 이름> 하나와 씁니다", file=sys.stderr)
+        return 2
+
+    if bool(args.worktree) == args.no_worktree:
+        print("이 묶음이 고친 작업 폴더를 --worktree <경로> 로 모두 주거나, 없으면 --no-worktree 를 주세요", file=sys.stderr)
+        return 2
+
+    if os.environ.get("CHILD_SESSION_DEPTH", "0") not in ("", "0"):
+        print("하위 세션은 스스로 닫지 않습니다 — 부모에게 [확인 끝] 을 보내세요")
+        return EXIT_STOPPED
+
+    name = args.prefix[0]
+    ownPid = findOwnClaudePid()
+    picked, skipped = collectSessions(args, None, ownPid, parking=True)
+    # 이름만 비슷한 다른 메인 세션 (app 과 app-two) 을 닫지 않게 하위 세션은 환경 변수로 가린다
+    targets = [target for target in picked if target["name"] == name or target["env"].get("CHILD_SESSION_MAIN") == name]
+    worktrees = [os.path.abspath(worktree) for worktree in args.worktree]
+
+    for target in picked:
+        if target not in targets:
+            print(f"  두는 세션: {target['name']} (이 묶음의 하위 세션이 아님)")
+
+    problems = [f"자리를 알 수 없는 세션: {line}" for line in skipped]
+    dirty = findDirtyWorktree(worktrees)
+
+    if dirty:
+        problems.append(dirty)
+
+    for target in targets:
+        target["seat"] = {"kind": "pane"}
+        # 부른 세션은 지금 답하는 중이라 상태는 일꾼이 답이 끝난 뒤에 본다
+        callerBlocker = "팀원이 남아 있음" if target["self"] and hasTeammate(target["sessionId"]) else None
+        blocker = callerBlocker if target["self"] else findTargetBlocker(target, [])
+        print(f"  닫을 세션: {describe(target)} · 다시 열기: cd {shlex.quote(target['cwd'])} && claude --resume {target['sessionId']}")
+
+        if blocker:
+            problems.append(f"{target['name']}: {blocker}")
+
+    if not targets:
+        print("닫을 세션이 없습니다")
+        return 1
+
+    if problems:
+        print("닫지 않았습니다 — 남은 것:")
+        print("\n".join(f"  {problem}" for problem in problems))
+        return EXIT_STOPPED
+
+    if args.dry_run:
+        return 0
+
+    runDir = makeRunDir()
+    planPath = runDir / "plan.json"
+    callerInfo = (readSessionFile(ownPid) if ownPid else None) or {}
+    savePlan(planPath, {"mode": "forget", "name": name, "timeout": args.timeout, "worktrees": worktrees, "readSeconds": args.read_seconds,
+                        "promptedAt": callerInfo.get("promptedAt"), "targets": targets})
+    startWorker(planPath, runDir / "log")
+    print(f"답이 끝나고 {args.read_seconds}초 동안 조용하면 닫습니다 — 그 사이 말을 걸면 닫지 않습니다. 진행: {runDir / 'log'}")
 
     return 0
 
@@ -1602,6 +1833,12 @@ def parseArgs():
     parser.add_argument("--timeout", type=int, default=3600, help="세션이 idle 이 되길 기다리는 최대 초 (기본 3600)")
     parser.add_argument("--close", action="store_true",
                         help="--prefix 로 고른 묶음을 닫아 두기만 하고 다시 열지 않음 (기록은 parked/<묶음 이름>/)")
+    parser.add_argument("--forget", action="store_true",
+                        help="--close 와 함께: 끝난 묶음을 닫고 닫아 둔 묶음에 남기지 않음 (다음 재시작 때 다시 열지 않음)")
+    parser.add_argument("--worktree", action="append", default=[], metavar="PATH",
+                        help="--forget 에서 커밋 안 한 변경이 없는지 볼 작업 폴더 (여러 번)")
+    parser.add_argument("--no-worktree", action="store_true", help="--forget 에서 볼 작업 폴더가 없음")
+    parser.add_argument("--read-seconds", type=int, default=READ_SECONDS, help=argparse.SUPPRESS)
     parser.add_argument("--parked", action="store_true", help="닫아 둔 묶음 목록")
     parser.add_argument("--reopen", nargs="?", const="", metavar="NAME",
                         help="닫아 둔 묶음을 tmux 의 새 window · pane 으로 다시 엶 (이름이 없으면 후보가 하나일 때만, 여럿이면 종료코드 4)")
@@ -1700,6 +1937,13 @@ def main():
 
     if args.reopen:
         return reopenBundle(args.reopen, args.dry_run, args.model, findOwnClaudePid(), args.timeout)
+
+    if args.forget and not args.close:
+        print("--forget 은 --close 와 함께 씁니다", file=sys.stderr)
+        return 2
+
+    if args.forget:
+        return forgetBundle(args)
 
     if args.close:
         return closeBundle(args)

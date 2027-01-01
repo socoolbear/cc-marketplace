@@ -443,6 +443,11 @@ if [[ -n "${dry_run}" ]]; then
     exit 0
 fi
 
+# 다시 여는 세션에 남은 닫기 예약을 푼다 — 세션 ID 가 그대로라 후속 문의를 하는 도중에 옛 예약이 닫지 않게
+if [[ -n "${resume_id}" ]]; then
+    python3 "$(dirname "${BASH_SOURCE[0]}")/close-session.py" cancel --session "${resume_id}" --reason "후속 문의로 다시 엶" >&2 || true
+fi
+
 # Herdr 터미널 이름: 소문자·숫자·-·_ 32자까지. 넘으면 앞을 남기고 전체 이름의 해시를 붙인다
 build_herdr_name() {
     local herdr_name

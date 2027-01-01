@@ -3,7 +3,7 @@
 # sessions 시험 — child-session spawn.sh 가 권한 플래그를 부모 claude 프로세스에서 읽는지, 세션 링크 환경 변수를 자식에 넘기는지,
 # 세션 구조 (조율 하위 세션 지정 · 깊이 · 한도) 를 막고 넘기는지 본다.
 # 가짜 부모는 이름이 claude 인 bash 심링크로 띄우고, spawn.sh 는 --dry-run 으로 실행할 명령만 받아 본다.
-# 끝에 restart-sessions 의 tests/restart_test.py 도 돈다.
+# 끝에 restart-sessions 의 tests/restart_test.py 와 끝난 세션 닫기의 tests/close_session_test.py 도 돈다.
 #
 #   bash tests/run.sh
 
@@ -359,6 +359,13 @@ if env -u TMUX -u TMUX_PANE python3 "${PLUGIN_ROOT}/tests/restart_test.py"; then
   ok "restart: restart_test.py"
 else
   fail "restart: restart_test.py" "위 FAIL 줄"
+fi
+
+# 끝난 세션 닫기 — close-session.py · restart.py --close --forget (격리한 tmux 서버와 가짜 세션으로 나란히 돈다)
+if python3 "${PLUGIN_ROOT}/tests/close_session_test.py"; then
+  ok "close: close_session_test.py"
+else
+  fail "close: close_session_test.py" "위 FAIL 줄"
 fi
 
 echo "통과 ${passed} · 실패 ${failed}"
