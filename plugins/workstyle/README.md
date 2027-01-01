@@ -13,6 +13,7 @@
 | boost 알림 `hooks/announce-boost.sh` (SessionStart · UserPromptSubmit) | 사용자가 `boost on` 을 친 동안만 판단이 드는 일을 Fable 로 맡기게, 상태 파일 (`$CLAUDE_BOOST_FILE`, 기본 `${XDG_STATE_HOME:-~/.local/state}/claude/boost-until`, 첫 줄 끝나는 epoch 초) 을 읽어 세션이 마지막으로 들은 상태와 달라졌을 때 한 줄로 알린다. 막지 않는다. 아래 「boost 알림」 |
 | 안전 확인창 대신 거부 `hooks/safety-prompt.sh` (PermissionRequest 의 Bash, SessionStart) | 내장 안전 검사의 확인창이 서브에이전트를 멈추게 하거나 zsh 전용 문법 `${(…)…}` 때문에 뜰 때, 대신 거부하고 고칠 방법을 돌려준다. 허용은 하지 않는다. 뜬 창은 로컬에 기록하고, 하네스 폴더의 세션이 시작할 때 새 건수를 알린다. 아래 「안전 확인창 대신 거부」 |
 | 진행표 `bin/board` · 기다림 검사 `hooks/work-board.sh` (Stop, SessionStart) | 여러 갈래 일의 상태를 `board.json` 한 파일에 두고, 그 진행표를 맡은 세션이 할 일을 남기고 근거 없이 멈추면 문제마다 한 번 돌려보낸다. 진행표가 없는 세션에서는 아무 일도 하지 않는다. 아래 「진행표 · 기다림 검사」 |
+| 맡기기 알림 `hooks/delegate-reminder.sh` (PostToolBatch) | 메인 세션이 한 턴에서 맡기지 않고 직접 한 조회 · 수정을 15번 이으면, 맡길 일인지 보라고 한 번 한 줄로 알린다. 막지 않는다. 아래 「맡기기 알림」 |
 | 안전 훅 실행기 확인 `hooks/require-safety-runtime.sh` (PreToolUse 의 모든 도구) | cc-safety-net 이 켜져 있는데 세션의 PATH 에 node 가 없으면 도구 호출을 막는다 (종료 코드 2, 이유는 Claude 에게). 그대로 두면 안전 훅이 `node: command not found` 로 끝나 검사 없이 통과한다. 아래 「안전 훅 실행기 확인」 |
 | 리포트 `bin/decide-report` · 조건 틀 `bin/decide_gates/` | 쌓인 기록의 주간 집계와, 조건 (gate) 을 기록에 그림자로 돌려 "자동이었으면 맞았나" 를 센다 |
 | 에이전트 `workstyle:impl-dev` | 정해진 구현을 맡기는 통로 — 메인 · 하위 세션의 파일 둘 이상 · 새 코드 구현 · 파일이 겹치지 않는 병렬 구현. 기본은 Opus, 방법까지 정해진 일은 호출 때 `model: "sonnet"` (기준은 `rules/core.md` 의 모델 줄) |
@@ -197,6 +198,17 @@ board claim
 - **세션 시작 알림**: 안 끝난 일이 있는 진행표를 한 줄로 알립니다. 주인 세션에는 남은 일 수와 다시 걸 예약을, 다른 세션에는 `board claim` 을 알립니다. 하위 세션에는 알리지 않습니다
 - **기록**: `${XDG_STATE_HOME:-~/.local/state}/claude/boards/log.jsonl` 에 판정과 쓰기를 한 줄씩 남깁니다 (시각 · 세션 · 종류만, 일 이름 없음). 폴더 0700 · 파일 0600, 512 KiB 를 넘으면 오래된 줄부터 절반으로 줄입니다
 - **비용 · 끄기**: 이어진 진행표가 없는 세션은 셸에서 파일 하나만 보고 끝냅니다. `CLAUDE_BOARD_CHECK=off` 면 기다림 검사를 하지 않습니다
+
+## 맡기기 알림
+
+규칙 (`rules/core.md` 「메인 세션은 조율과 후속 대화」) 을 알면서도 "하나만 더" 를 이어 하다 대화가 막히는 것을 알립니다. 판단은 모델에 남기고 막지 않습니다.
+
+- **세는 것**: 마지막 맡기기 (Agent · SendMessage · 하위 세션 띄우기) 뒤에 이어진 도구 호출. 질문 · 도구 찾기 같은 보조 도구와 커밋 · push · PR · 배포 명령은 세지 않습니다. 15번에 닿으면 한 줄을 알립니다
+- **다시 세기**: 맡기면 0 부터, 새 입력 (사용자의 메시지, 맡긴 일의 완료 알림, 다른 세션의 메시지) 이 와도 0 부터 셉니다. 알림은 입력마다 한 번입니다
+- **울리지 않는 곳**: 서브에이전트 · 같은 프로세스의 팀원 (훅 입력의 `agent_id`) 과 하위 세션 (`CHILD_SESSION_DEPTH` 가 1 이상)
+- **잘못 울림**: 지난 기록으로 재면 알림 셋 가운데 하나는 직접 하는 것이 맞는 일 (승인받은 배포, 맡긴 결과 확인) 이었습니다. 그래서 글에 그대로 이어 가도 되는 경우를 함께 적습니다
+- **상태**: `${XDG_STATE_HOME:-~/.local/state}/claude/delegate-reminder/<세션 ID>` 에 횟수만 남기고 (폴더 0700 · 파일 0600) 7일 지난 것은 지웁니다
+- **비용 · 끄기**: 함께 부른 도구 묶음마다 한 번, 약 70 ms. 어떤 오류든 출력 없이 통과합니다. `CLAUDE_DELEGATE_REMINDER=off` 면 세지 않습니다
 
 ## 안전 훅 실행기 확인
 
