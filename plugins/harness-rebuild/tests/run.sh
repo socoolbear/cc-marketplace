@@ -1812,7 +1812,7 @@ Last 24h · 1 request · 1 session
   Top skills: /alpha:one 3%
 
 Last 7d · 18,401 requests · 168 sessions
-  36%  Trim ~/code/secret-project/CLAUDE.md · 3k tokens per request
+  36%  Trim ~/workspace-root/secret-project/CLAUDE.md · 3k tokens per request
   12%  Trim ~/My Work/secret-project/NOTES.md · 1k tokens per request
   28%  Check which model \"general-purpose\" subagents use
   Top subagents: general-purpose 28%, alpha:dev <1%, +1 more
