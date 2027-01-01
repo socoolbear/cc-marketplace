@@ -430,7 +430,7 @@ def testKeep(lab):
     lab.schedule(child, quiet="600")
     lab.call(CLOSER, "cancel", "--keep", "--reason", "남겨 둬", caller=child)
     code, output = lab.schedule(child)
-    lab.check("남겨 두라고 한 세션은 다음 예약을 거절", [code, "--override-keep" in output, lab.reservation(child)["state"]], [3, True, "cancelled"])
+    lab.check("남겨 두라고 한 세션은 다음 예약을 거절", [code, "직접 말했을 때만 --override-keep" in output, lab.reservation(child)["state"]], [3, True, "cancelled"])
     lab.prompt()
     lab.checkHeld("남겨 두라고 함", child, "남겨 둬")
     lab.check("닫으라고 하면 (--override-keep) 예약함", lab.schedule(child, "--override-keep")[0], 0)
@@ -590,6 +590,7 @@ def testForget(lab):
     lab.write(lab.main, status="busy", statusUpdatedAt=lab.now())
     code, output = forget(lab)
     time.sleep(HOLD_SECONDS)
+    lab.check("메인 닫기: 닫지 않을 수 있음을 알림", ["조건이 맞으면" in output, "백그라운드 명령이 남아 있거나" in output], [True, True])
     lab.check("메인 닫기: 답하는 동안은 아무것도 닫지 않음", [code, isAlive(lab.main["pid"]), isAlive(child["pid"])], [0, True, True])
     lab.write(lab.main, status="idle", statusUpdatedAt=lab.now())
     closed = waitUntil(lambda: "끝 — 모두 닫음" in readForgetLog(lab))
@@ -624,6 +625,15 @@ def testForgetChangedLater(lab):
     (lab.worktree / "new.txt").write_text("x")
     stopped = waitUntil(lambda: "닫지 않음: m-a: 커밋 안 한 변경" in readForgetLog(lab))
     lab.check("메인 닫기: 답하는 사이 걸리는 것이 생기면 닫지 않음", [stopped, isAlive(child["pid"]), isAlive(lab.main["pid"])], [True, True, True])
+
+
+def testForgetBackground(lab):
+    child = openBundleChild(lab)
+    lab.write(lab.main, status="busy", statusUpdatedAt=lab.now())
+    forget(lab)
+    lab.write(lab.main, status="shell", statusUpdatedAt=lab.now())
+    stopped = waitUntil(lambda: "닫지 않음: 백그라운드 작업이 남아 있음" in readForgetLog(lab))
+    lab.check("메인 닫기: 답이 끝나도 백그라운드 명령이 남으면 닫지 않음", [stopped, isAlive(child["pid"]), isAlive(lab.main["pid"])], [True, True, True])
 
 
 def testForgetWatched(lab):

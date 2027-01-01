@@ -421,7 +421,8 @@ def schedule(args):
     }
 
     if not saveReservation(reservation, args.override_keep):
-        print(f"예약하지 않음 — 사용자가 남겨 두라고 한 세션입니다: {reservation['name']}. 이제 닫으라고 했으면 --override-keep")
+        print(f"예약하지 않음 — 사용자가 남겨 두라고 한 세션입니다: {reservation['name']}")
+        print("  사용자가 이 세션을 닫으라고 직접 말했을 때만 --override-keep 을 쓴다 (\"확인\" 같은 짧은 답은 허락이 아니다)")
         return EXIT_STOPPED
 
     startWatcher(reservation)

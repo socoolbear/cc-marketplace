@@ -1468,7 +1468,9 @@ def forgetBundle(args):
     savePlan(planPath, {"mode": "forget", "name": name, "timeout": args.timeout, "worktrees": worktrees, "readSeconds": args.read_seconds,
                         "promptedAt": callerInfo.get("promptedAt"), "targets": targets})
     startWorker(planPath, runDir / "log")
-    print(f"답이 끝나고 {args.read_seconds}초 동안 조용하면 닫습니다 — 그 사이 말을 걸면 닫지 않습니다. 진행: {runDir / 'log'}")
+    # 부른 세션은 지금 일하는 중 (busy) 이라 백그라운드 명령이 남았는지는 답이 끝나야 보인다
+    print(f"조건이 맞으면 닫습니다 — 답이 끝나고 {args.read_seconds}초 동안 조용할 때. 백그라운드 명령이 남아 있거나 그 사이 말을 걸면 닫지 않습니다. "
+          f"진행: {runDir / 'log'}")
 
     return 0
 
