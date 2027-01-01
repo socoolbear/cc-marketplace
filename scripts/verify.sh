@@ -192,7 +192,11 @@ for suite in scripts/tests/run.sh plugins/*/tests/run.sh; do
     # 끝부분은 들여 쓴다 — health.sh 가 줄 머리의 FAIL 을 세므로 위에 나온 실패가 두 번 잡히지 않게 한다
     echo "${output}" | tail -40 | LC_ALL=C sed 's/^/  /'
     fail "시험 ${suite}"
+    continue
   fi
+
+  # 통과해도 돌지 못한 시험은 드러낸다
+  echo "${output}" | LC_ALL=C grep '^건너뜀' || true
 done
 
 if [[ "${failures}" -gt 0 ]]; then

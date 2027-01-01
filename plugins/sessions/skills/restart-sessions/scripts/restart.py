@@ -541,10 +541,15 @@ def readFlagValue(argv, flag):
     return None
 
 
-def hasTeammate(sessionId):
-    """이 세션이 리드인 팀원 프로세스가 살아 있는지. 팀원은 세션 상태 파일을 쓰지 않고 실행 인자 (--team-name) 로만 보인다.
-    리드 (--parent-session-id) 를 알 수 없는 팀원은 이 세션의 것일 수 있다고 본다."""
-    for line in run(["ps", "-axww", "-o", "pid=,args="]).stdout.splitlines():
+def findTeammateBlocker(sessionId):
+    """이 세션이 리드인 팀원이 살아 있거나 있는지 확인할 수 없으면 그 사유. 없으면 None. 팀원은 세션 상태 파일을 쓰지 않고
+    실행 인자 (--team-name) 로만 보인다. 리드 (--parent-session-id) 를 알 수 없는 팀원은 이 세션의 것일 수 있다고 본다."""
+    listing = run(["ps", "-axww", "-o", "pid=,args="])
+
+    if listing.returncode != 0 or not listing.stdout.strip():
+        return "팀원이 있는지 확인할 수 없음"
+
+    for line in listing.stdout.splitlines():
         pid, _, command = line.strip().partition(" ")
 
         if "--team-name" not in command:
@@ -552,13 +557,33 @@ def hasTeammate(sessionId):
 
         procArgs = readProcArgs(int(pid))
 
+        if not procArgs and isAlive(int(pid)):
+            return "팀원이 있는지 확인할 수 없음"
+
         if not procArgs or not readFlagValue(procArgs[0], "--team-name"):
             continue
 
         if readFlagValue(procArgs[0], "--parent-session-id") in (None, sessionId):
-            return True
+            return "팀원이 남아 있음"
 
-    return False
+    return None
+
+
+def findWatcherBlocker(pane, seconds):
+    """누군가 이 pane 을 띄워 두고 seconds 안에 키를 쳤으면 (읽는 중 · 보내지 않은 초안) 그 사유. 확인할 수 없어도 사유를 낸다.
+    client_activity 는 접속 단위라 그 접속이 지금 보는 pane 과 함께 본다."""
+    listing = run(["tmux", "list-clients", "-F", "#{pane_id} #{client_activity}"])
+
+    if listing.returncode != 0:
+        return "누가 이 pane 을 보고 있는지 확인할 수 없음"
+
+    for line in listing.stdout.splitlines():
+        shownPane, _, activity = line.partition(" ")
+
+        if shownPane == pane and time.time() - int(activity or 0) < seconds:
+            return "사용자가 이 pane 을 보고 있음"
+
+    return None
 
 
 def isQuiet(info, seconds):
@@ -575,10 +600,7 @@ def findCloseBlocker(info, worktrees):
     if status != "idle":
         return f"{status} — {WAIT_REASONS.get(status, '상태가 idle 이 되길')} 기다림"
 
-    if hasTeammate(info["sessionId"]):
-        return "팀원이 남아 있음"
-
-    return findDirtyWorktree(worktrees)
+    return findTeammateBlocker(info["sessionId"]) or findDirtyWorktree(worktrees)
 
 
 def taskBundleName(cwd):
@@ -909,7 +931,10 @@ def waitForReader(target, plan):
         if info.get("status") == "shell":
             return "백그라운드 작업이 남아 있음"
 
-        if info.get("status") == "idle" and isQuiet(info, plan["readSeconds"]):
+        pane = target["place"].get("pane")
+        isRead = info.get("status") == "idle" and isQuiet(info, plan["readSeconds"])
+
+        if isRead and not (pane and findWatcherBlocker(pane, plan["readSeconds"])):
             return None
 
         time.sleep(min(POLL_SECONDS, plan["readSeconds"]))
@@ -923,13 +948,16 @@ def findTargetBlocker(target, worktrees):
     if not info or info.get("sessionId") != target["sessionId"] or not isAlive(target["pid"]):
         return "세션을 확인할 수 없음"
 
-    return findCloseBlocker(info, worktrees)
+    pane = target["place"].get("pane")
+    watcher = findWatcherBlocker(pane, READ_SECONDS) if pane else None
+
+    return watcher or findCloseBlocker(info, worktrees)
 
 
 def closeForgotten(planPath, plan):
     """--forget 의 일꾼 — 모두 비었을 때만 하위 세션 → 메인 순으로 닫는다. 닫지 않은 사유, 다 닫았으면 None."""
-    caller = next((target for target in plan["targets"] if target["self"]), None)
-    problem = waitForReader(caller, plan) if caller else None
+    caller = next(target for target in plan["targets"] if target["self"])
+    problem = waitForReader(caller, plan)
 
     if problem:
         return problem
@@ -1387,9 +1415,20 @@ def forgetBundle(args):
 
     name = args.prefix[0]
     ownPid = findOwnClaudePid()
+    callerInfo = (readSessionFile(ownPid) if ownPid else None) or {}
+
+    if callerInfo.get("name") != name:
+        print(f"닫지 않았습니다 — 부른 세션 ({callerInfo.get('name') or '찾지 못함'}) 이 {name} 이 아닙니다. 자기 묶음만 닫습니다")
+        return EXIT_STOPPED
+
     picked, skipped = collectSessions(args, None, ownPid, parking=True)
+
+    if not any(target["self"] for target in picked):
+        print("닫지 않았습니다 — 부른 세션의 자리 (pane · 터미널) 를 확인할 수 없습니다")
+        return EXIT_STOPPED
+
     # 이름만 비슷한 다른 메인 세션 (app 과 app-two) 을 닫지 않게 하위 세션은 환경 변수로 가린다
-    targets = [target for target in picked if target["name"] == name or target["env"].get("CHILD_SESSION_MAIN") == name]
+    targets = [target for target in picked if target["self"] or target["env"].get("CHILD_SESSION_MAIN") == name]
     worktrees = [os.path.abspath(worktree) for worktree in args.worktree]
 
     for target in picked:
@@ -1405,16 +1444,11 @@ def forgetBundle(args):
     for target in targets:
         target["seat"] = {"kind": "pane"}
         # 부른 세션은 지금 답하는 중이라 상태는 일꾼이 답이 끝난 뒤에 본다
-        callerBlocker = "팀원이 남아 있음" if target["self"] and hasTeammate(target["sessionId"]) else None
-        blocker = callerBlocker if target["self"] else findTargetBlocker(target, [])
+        blocker = findTeammateBlocker(target["sessionId"]) if target["self"] else findTargetBlocker(target, [])
         print(f"  닫을 세션: {describe(target)} · 다시 열기: cd {shlex.quote(target['cwd'])} && claude --resume {target['sessionId']}")
 
         if blocker:
             problems.append(f"{target['name']}: {blocker}")
-
-    if not targets:
-        print("닫을 세션이 없습니다")
-        return 1
 
     if problems:
         print("닫지 않았습니다 — 남은 것:")
@@ -1426,7 +1460,6 @@ def forgetBundle(args):
 
     runDir = makeRunDir()
     planPath = runDir / "plan.json"
-    callerInfo = (readSessionFile(ownPid) if ownPid else None) or {}
     savePlan(planPath, {"mode": "forget", "name": name, "timeout": args.timeout, "worktrees": worktrees, "readSeconds": args.read_seconds,
                         "promptedAt": callerInfo.get("promptedAt"), "targets": targets})
     startWorker(planPath, runDir / "log")
