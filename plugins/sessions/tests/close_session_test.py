@@ -187,6 +187,8 @@ def testClose(lab):
     sibling = lab.openSession("m-b")
     code, output = lab.schedule(child)
     lab.check("예약 출력에 남기는 법 · 다시 여는 법", [code, "cancel --keep --session" in output, f"claude --resume {child['sessionId']}" in output], [0, True, True])
+    reopenLine = next(line for line in output.splitlines() if "claude --resume" in line)
+    lab.check("다시 여는 명령이 하위 세션 환경 변수를 넘김", ["CHILD_SESSION_MAIN=m " in reopenLine, "CHILD_SESSION_DEPTH=1 " in reopenLine], [True, True])
     lab.checkHeld("완료 안내 뒤 사용자가 메인에 아직 입력하지 않음", child, "입력하길 기다림")
     lab.prompt()
     lab.checkClosed("입력 뒤 조용하면", child)
@@ -370,10 +372,11 @@ def testNotice(lab):
     lab.checkClosed("다시 열린 메인에 사용자가 입력한 뒤", child)
 
 
-def testWatched(lab):
-    """사용자가 그 pane 을 띄워 두고 보내지 않은 초안을 쓰는 중."""
-    child = lab.openSession("m-a", window=True)
-    lab.tmux("select-window", "-t", lab.paneOf(child))
+@contextlib.contextmanager
+def typingIn(lab, session):
+    """tmux 접속 하나가 그 pane 을 띄워 두고 보내지 않은 초안을 쓴다. 돌려준 함수를 부르면 손을 멈춘다 (접속은 남는다)."""
+    lab.tmux("select-window", "-t", lab.paneOf(session))
+    lab.tmux("select-pane", "-t", lab.paneOf(session))
     clientPid, terminal = pty.fork()
 
     if clientPid == 0:
@@ -396,20 +399,30 @@ def testWatched(lab):
     typing = threading.Thread(target=typeDraft, daemon=True)
     typing.start()
 
+    def stopTyping():
+        stopped.set()
+        typing.join()
+
     try:
-        waitUntil(lambda: lab.paneOf(child) in lab.tmux("list-clients", "-F", "#{pane_id}"))
+        waitUntil(lambda: lab.paneOf(session) in lab.tmux("list-clients", "-F", "#{pane_id}"))
+        yield stopTyping
+    finally:
+        stopTyping()
+        os.kill(clientPid, signal.SIGKILL)
+        os.waitpid(clientPid, 0)
+
+
+def testWatched(lab):
+    child = lab.openSession("m-a", window=True)
+
+    with typingIn(lab, child) as stopTyping:
         # client_activity 는 초 단위라 조용한 시간을 넉넉히
         lab.schedule(child, quiet="3")
         lab.prompt()
         time.sleep(2)
         lab.checkHeld("보고 있는 pane 에 초안을 쓰는 중", child, "보고 있음")
-        stopped.set()
-        typing.join()
+        stopTyping()
         lab.checkClosed("보고만 있고 키를 치지 않은 지 오래되면", child)
-    finally:
-        stopped.set()
-        os.kill(clientPid, signal.SIGKILL)
-        os.waitpid(clientPid, 0)
 
 
 def testKeep(lab):
@@ -426,6 +439,8 @@ def testKeep(lab):
     early = lab.openSession("m-b")
     lab.call(CLOSER, "cancel", "--keep", "--session", early["sessionId"])
     lab.check("예약하기 전에 남겨 두라고 해도 지킴", lab.schedule(early)[0], 3)
+    lab.call(CLOSER, "cancel", "--override-keep", "--session", early["sessionId"])
+    lab.check("바로 닫으며 남김을 지우면 다시 열었을 때 예약함", lab.schedule(early)[0], 0)
 
 
 def testBrokenRecord(lab):
@@ -611,6 +626,16 @@ def testForgetChangedLater(lab):
     lab.check("메인 닫기: 답하는 사이 걸리는 것이 생기면 닫지 않음", [stopped, isAlive(child["pid"]), isAlive(lab.main["pid"])], [True, True, True])
 
 
+def testForgetWatched(lab):
+    child = openBundleChild(lab)
+
+    with typingIn(lab, child):
+        code, output = forget(lab)
+
+    lab.check("메인 닫기: 하위 세션 pane 에 초안을 쓰는 중이면 닫지 않음", [code, "m-a: 사용자가 이 pane 을 보고 있음" in output], [3, True])
+    lab.check("메인 닫기: 그때 둘 다 그대로", [isAlive(child["pid"]), isAlive(lab.main["pid"])], [True, True])
+
+
 def testForgetOther(lab):
     other = lab.openSession("proj")
     args = ("--prefix", "proj", "--close", "--forget", "--no-worktree", "--read-seconds", "1")
@@ -780,13 +805,21 @@ def checkTeammates():
 
         return restart.findTeammateBlocker("s")
 
+    def lookTwice():
+        reads = [None, (["claude", "--team-name", "t", "--parent-session-id", "other"], {})]
+        restart.readProcArgs = lambda pid: reads.pop(0)
+
+        return restart.findTeammateBlocker("s")
+
     line = "77 claude --team-name t\n"
+    restart.time = FakeClock(sleepAt=-1)
 
     return [
         ("팀원: 리드를 모르면 남은 것으로 봄", look(0, line, ["claude", "--team-name", "t"]), remains),
         ("팀원: 다른 세션의 팀원은 막지 않음", look(0, line, ["claude", "--team-name", "t", "--parent-session-id", "other"]), None),
         ("팀원: ps 가 실패하면 확인할 수 없음", [look(1, "", None), look(0, "", None)], [unknown, unknown]),
         ("팀원: 살아 있는데 인자를 못 읽으면 확인할 수 없음", look(0, line, None), unknown),
+        ("팀원: 처음에만 인자를 못 읽으면 다시 읽은 값으로 봄", lookTwice(), None),
         ("팀원: 그 사이 끝난 프로세스는 막지 않음", look(0, line, None, alive=False), None),
         ("보고 있는 사람을 확인할 수 없으면 닫지 않음", "확인할 수 없음" in (look(1, "", None) and restart.findWatcherBlocker("%1", 1)), True),
     ]

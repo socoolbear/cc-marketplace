@@ -557,6 +557,11 @@ def findTeammateBlocker(sessionId):
 
         procArgs = readProcArgs(int(pid))
 
+        if not procArgs:
+            # 막 끝나는 프로세스는 잠깐 살아 있는 채로 인자만 읽히지 않는다
+            time.sleep(0.5)
+            procArgs = readProcArgs(int(pid))
+
         if not procArgs and isAlive(int(pid)):
             return "팀원이 있는지 확인할 수 없음"
 

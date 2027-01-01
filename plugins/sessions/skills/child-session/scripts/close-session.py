@@ -2,7 +2,7 @@
 """일이 끝난 하위 세션을 사용자가 완료 안내를 본 뒤 조용해지면 닫는다 — 예약 · 풀기 · 목록. 확실하지 않으면 닫지 않는다.
 
 usage: close-session.py schedule --session ID (--worktree PATH... | --no-worktree) [--override-keep]
-       close-session.py cancel (--session ID | --all) [--keep] [--reason TEXT]
+       close-session.py cancel (--session ID | --all) [--keep | --override-keep] [--reason TEXT]
        close-session.py list [--all]
 
 - schedule: 부모 세션이 부른다. 떼어 낸 일꾼이 아래를 모두 채울 때까지 지켜보다 그 세션만 닫는다 (pane 도). 같은 세션에 다시 걸면 앞 예약을 바꾼다.
@@ -16,6 +16,7 @@ usage: close-session.py schedule --session ID (--worktree PATH... | --no-worktre
 - 장비가 잠들었다 깨면 조용한 시간을 처음부터 다시 센다.
 - cancel: 예약을 푼다. --session 이 없고 --all 도 없으면 부른 세션 자신의 예약을 푼다.
   --keep: 사용자가 남겨 두라고 함 — 적어 두고, 뒤에 schedule 이 와도 --override-keep (사용자가 이제 닫으라고 함) 없이는 걸지 않는다.
+  --override-keep: 예약 없이 바로 닫기 전에 그 기록을 지운다 — 나중에 다시 열었을 때 예약이 거절되지 않게.
 - list: 부른 세션이 안내를 받은 예약과 그 결과 (--all 이면 모두). 일꾼이 죽은 예약 (재부팅 등) 과 깨진 기록도 드러낸다.
 
 세션 찾기 · 확인 · 닫기는 restart-sessions 의 restart.py 것을 쓴다. 기록: 상태 폴더의 closing/<세션 ID>/ (reservation.json · keep.json · target.json · log).
@@ -335,7 +336,17 @@ def startWatcher(reservation):
 
 
 def describeReopen(reservation):
-    return f"cd {shlex.quote(reservation['cwd'])} && claude --resume {reservation['sessionId']}"
+    """다시 여는 명령 — 손으로 열어도 하위 세션으로 인정되게 세션 구조 환경 변수를 함께 준다."""
+    lineage = "".join(f"{name}={shlex.quote(value)} " for name, value in reservation.get("lineage", {}).items())
+
+    return f"cd {shlex.quote(reservation['cwd'])} && {lineage}claude --resume {reservation['sessionId']}"
+
+
+def readLineageEnv(pid):
+    procArgs = restart.readProcArgs(pid)
+    env = procArgs[1] if procArgs else {}
+
+    return {name: value for name, value in env.items() if name.startswith("CHILD_SESSION_")}
 
 
 def readCaller():
@@ -351,6 +362,11 @@ def saveKeep(sessionId, reason):
         restart.savePlan(keepPath(sessionId), {"reason": reason, "keptAt": time.time()})
 
     print("사용자가 남겨 두라고 한 세션으로 적었습니다")
+
+
+def clearKeep(sessionId):
+    with lockReservations():
+        keepPath(sessionId).unlink(missing_ok=True)
 
 
 def saveReservation(reservation, overridesKeep):
@@ -399,7 +415,7 @@ def schedule(args):
     reservation = {
         "sessionId": args.session, "token": uuid.uuid4().hex, "name": info.get("name") or args.session[:8], "cwd": info["cwd"],
         "pid": info["pid"], "worktrees": [os.path.abspath(worktree) for worktree in args.worktree],
-        "noticeName": noticeName, "noticeSessionId": notice.get("sessionId"),
+        "noticeName": noticeName, "noticeSessionId": notice.get("sessionId"), "lineage": readLineageEnv(info["pid"]),
         "quietSeconds": args.quiet_seconds, "limitSeconds": args.limit_seconds, "pollSeconds": args.poll_seconds,
         "scheduledAt": time.time(), "state": "waiting", "reason": None,
     }
@@ -425,8 +441,8 @@ def listReservations():
 def cancel(args):
     sessionId = args.session or os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
 
-    if args.all and args.keep:
-        print("--keep 은 세션 하나에 씁니다 (--all 과 함께 쓰지 않음)", file=sys.stderr)
+    if args.all and (args.keep or args.override_keep):
+        print("--keep · --override-keep 은 세션 하나에 씁니다 (--all 과 함께 쓰지 않음)", file=sys.stderr)
         return 2
 
     if not args.all and not SESSION_ID.match(sessionId):
@@ -435,6 +451,9 @@ def cancel(args):
 
     if args.keep:
         saveKeep(sessionId, args.reason)
+
+    if args.override_keep:
+        clearKeep(sessionId)
 
     sessionIds = [record["sessionId"] for record in listReservations()] if args.all else [sessionId]
     changes = {"state": "cancelled", "reason": args.reason, "finishedAt": time.time()}
@@ -487,7 +506,9 @@ def parseArgs():
     cancelling = commands.add_parser("cancel", help="예약을 풂")
     cancelling.add_argument("--session", metavar="ID", help="주지 않으면 부른 세션 자신")
     cancelling.add_argument("--all", action="store_true", help="이 장비의 예약 모두")
-    cancelling.add_argument("--keep", action="store_true", help="사용자가 남겨 두라고 함 — 다음 예약도 막음")
+    keeping = cancelling.add_mutually_exclusive_group()
+    keeping.add_argument("--keep", action="store_true", help="사용자가 남겨 두라고 함 — 다음 예약도 막음")
+    keeping.add_argument("--override-keep", action="store_true", help="남겨 두라고 한 기록을 지움 — 사용자가 이제 닫으라고 함")
     cancelling.add_argument("--reason", default="", metavar="TEXT")
     listing = commands.add_parser("list", help="예약과 결과")
     listing.add_argument("--all", action="store_true", help="다른 세션의 예약도")
