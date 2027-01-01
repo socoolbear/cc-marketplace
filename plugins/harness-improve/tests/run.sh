@@ -462,7 +462,7 @@ testMergeInstall() {
     local content
 
     content="$(cat "${skill}")"
-    checkContains "병합: SKILL.md 병합 · 설치를 직접 한다" "병합과 설치는 사용자에게 넘기지 않고 직접 한다" "${content}"
+    checkContains "병합: SKILL.md 병합 · 설치를 사용자에게 넘기지 않고 맡겨 한다" "병합과 설치는 사용자에게 넘기지 않고, 메인이 서브에이전트에 맡겨 한다" "${content}"
     checkContains "병합: SKILL.md 검증 실패 시 병합 금지" "하나라도 실패하면 병합하지 않는다" "${content}"
     checkContains "병합: SKILL.md 마켓플레이스 갱신 명령" "claude plugin marketplace update <마켓플레이스>" "${content}"
     checkContains "병합: SKILL.md 플러그인 갱신 명령" "claude plugin update <플러그인>@<마켓플레이스>" "${content}"
@@ -487,6 +487,7 @@ testUsageAndRoles() {
     checkContains "사용량: 붙여 넣은 글이 없어도 직접 읽음" "없으면 달라고 하지 않고 직접 읽는다" "${content}"
     checkContains "담당: SKILL.md 단계별 담당 절" "## 단계별 담당" "${content}"
     checkContains "담당: 승인은 메인만" "서브에이전트는 승인을 대신 받지 않고" "${content}"
+    checkContains "담당: 메인의 직접 수정은 한두 줄" "고칠 곳을 아는 한두 줄 수정도 직접 한다" "${content}"
     checkContains "담당: 서브에이전트를 못 쓰면 직접" "서브에이전트를 쓸 수 없는 환경이면 같은 순서로 직접 한다" "${content}"
 
     content="$(cat "${root}/references/checks.md")"
@@ -497,6 +498,7 @@ testUsageAndRoles() {
     checkContains "사용량: checks.md 전체 점검 표의 열 유지" "| 점검 | 후보 판정 |" "${content}"
 
     content="$(cat "${root}/references/usage.md")"
+    checkContains "사용량: 직접 하는 것은 한두 줄 수정과 한 번짜리 조회" "한두 줄 수정과 한 번짜리 조회는 직접 한다" "${content}"
     checkContains "사용량: 계산 전에 추천하지 않는 원칙" "기록으로 계산하기 전에 추천하지 않는다" "${content}"
     checkContains "사용량: 권고의 비율은 절감률이 아님" "그 항목을 고쳤을 때의 절감률이 아니다" "${content}"
     checkContains "사용량: 24시간과 7일이 다르면 7일" "24시간과 7일이 다르면 7일을 따른다" "${content}"

@@ -11,7 +11,7 @@
 | `skills/harness-improve/scripts/policy-check.py <target>` | `cc-marketplace` 편집 전 정책 (`marketplace_edits`) 확인 |
 | `skills/harness-improve/scripts/public-guard.py <paths...>` | 공개 cc-marketplace 산출물의 실제 홈 경로 · 비밀 값 패턴 · 로컬 금지어 검사 |
 
-흐름과 결정 기록 규칙은 [skills/harness-improve/SKILL.md](skills/harness-improve/SKILL.md), 점검 소유표와 호출 방법은 [skills/harness-improve/references/checks.md](skills/harness-improve/references/checks.md), 토큰 사용량의 판정 방법은 [skills/harness-improve/references/usage.md](skills/harness-improve/references/usage.md) 에 있습니다. 읽고 고치는 일은 서브에이전트에 맡기고 부른 세션은 제안 · 승인 · 확인 · 병합을 맡습니다.
+흐름과 결정 기록 규칙은 [skills/harness-improve/SKILL.md](skills/harness-improve/SKILL.md), 점검 소유표와 호출 방법은 [skills/harness-improve/references/checks.md](skills/harness-improve/references/checks.md), 토큰 사용량의 판정 방법은 [skills/harness-improve/references/usage.md](skills/harness-improve/references/usage.md) 에 있습니다. 읽고 고치는 일은 서브에이전트에 맡기고 부른 세션은 제안 · 승인 · 증거 확인을 맡습니다. 병합과 설치도 서브에이전트가 합니다.
 
 ## 시험
 
