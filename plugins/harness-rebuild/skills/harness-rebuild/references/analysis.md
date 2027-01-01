@@ -158,7 +158,8 @@
 
 - **스캐너**: `skills/harness-rebuild/scripts/token_scan.py` (Python 3). `${CLAUDE_DIR}/projects` 아래의 `*.jsonl` 을 `subagents/` 까지 모두 나눠 읽는다. 수정 시각으로 파일을, 응답 시각으로 요청을 기간 (기본 7일) 에 맞춘다.
 - **한 번만 세기**: 한 응답이 여러 줄로 적히며 usage 가 되풀이되므로 `message.id` 마다 마지막 줄의 값으로 한 번 센다. 갈라져 나온 세션이 옮겨 적은 응답도 파일 사이에서 한 번만 센다.
-- **가중치**: 입력 1 · 캐시 읽기 0.1 · 5분 쓰기 1.25 · 1시간 쓰기 2 · 출력 5. API 단가 비율의 어림이고 모델 사이의 단가 차이와 구독 한도는 반영하지 않는다. 요약을 만드는 요청 자체는 기록에 usage 가 남지 않아 빠진다.
+- **가중치**: 모델마다 그 모델의 입력 단가를 1 로 둔다. 5분 쓰기 1.25 · 1시간 쓰기 2 · 출력 5 는 모든 모델이 같고, 캐시 읽기만 모델마다 다르다 (0.025 · 0.05 · 0.1). 모델별 값과 출처 · 확인한 날짜는 `token_scan.py` 의 `CACHE_READ_WEIGHTS` · `PRICE_SOURCE` 한 곳에 둔다. 단가표에 없는 모델은 캐시 읽기를 0.1 로 계산하고 그 요청 수를 `defaultWeightRequests` 와 보고서에 드러낸다.
+- **넣지 않은 것**: 모델 사이의 단가 차이 (프롬프트 길이에 따라 단가가 달라지는 모델의 구간 차이 포함) 와 구독 한도는 반영하지 않는다. 그래서 모델을 바꿨을 때의 절감률은 이 비중으로 말할 수 없다. 요약을 만드는 요청 자체는 기록에 usage 가 남지 않아 빠진다.
 - **세션 종류** (`kinds`): `subagents/` 아래 파일은 `subagent`, `entrypoint` 가 `sdk` 로 시작하면 `sdk` (`claude -p` 포함), 나머지는 `main`. `agents` 는 기록 옆 `*.meta.json` 의 `agentType` 별 상위 15개다.
 - **쓰기 나누기** (`components`): 위에서부터 처음 맞는 것으로 센다.
 
@@ -171,7 +172,7 @@
 | `modelChangeRewrite` | 전체를 다시 썼고 직전 요청과 모델이 다름 |
 | `otherRewrite` | 그 밖에 전체를 다시 쓴 요청 (5분 캐시 만료 · 도구나 설정 변경 등) |
 
-- **매번 실리는 내용의 비중** (`sharePerThousandStartTokens`): 1,000토큰이 늘 실릴 때의 비중이다. `(0.1 × 일반 요청 수 + 쓰기 단가 × 전체를 다시 쓴 횟수) × 1,000 ÷ 전체`. 첫 쓰기와 요약 뒤에도 앞부분 캐시가 남는 일이 있어 위쪽 어림이다.
+- **매번 실리는 내용의 비중** (`sharePerThousandStartTokens`): 1,000토큰이 늘 실릴 때의 비중이다. `(캐시 읽기 비율 × 일반 요청 수 + 쓰기 비율 × 전체를 다시 쓴 횟수) × 1,000 ÷ 전체`. 첫 쓰기와 요약 뒤에도 앞부분 캐시가 남는 일이 있어 위쪽 어림이다.
 - **시작 항목** (`startup`): 부른 폴더에서 `claude -p "/context" --no-session-persistence` 를 한 번 실행해 표를 읽는다. 모델을 부르지 않고 세션 기록도 남기지 않지만, 그 장비의 세션 시작 훅과 MCP 연결은 평소처럼 돈다. 지연 도구와 빈 공간은 뺀다. 지시 · 메모리 파일은 종류와 파일 이름만, 스킬은 출처별 합계만 남긴다. 프로젝트 파일의 예상 비중은 그 파일이 있는 폴더 아래에서 한 요청만으로 낸다 (다른 자리의 worktree 는 빠진다). `claude` 가 없거나 실패 · 90초 초과 · 모르는 출력이면 `status: "unavailable"` 과 이유를 남기고 계속한다.
 - **한도와 권고** (`usageReport`): 시작 항목과 동시에 `claude -p "/usage" --no-session-persistence` 를 실행해 한도 사용률 (`limits`) 과 24시간 · 7일 묶음 (`windows` — 요청 · 세션 수, 권고 `tips`, 많이 쓴 스킬 · 서브에이전트 · 플러그인 · MCP 서버 `top`) 을 읽는다. 모델을 부르지 않는다.
   - 비율은 Claude Code 가 낸 어림을 그대로 옮긴 것이다. 서로 겹치며 이 장비의 세션만 센다. `<1%` 는 1 로 적는다.
@@ -186,6 +187,9 @@
   "enabled": true, "status": "ok", "windowDays": 7,
   "scannedFiles": 0, "skippedFiles": 0, "brokenLines": 0, "requests": 0, "weightedTokens": 0,
   "weights": {"input": 1, "cacheRead": 0.1, "cacheWrite5m": 1.25, "cacheWrite1h": 2, "output": 5},
+  "cacheReadWeights": {"<단가표에 있는 모델>": 0.05},
+  "priceSource": {"url": "", "checkedOn": "YYYY-MM-DD"},
+  "defaultWeightModels": [{"model": "", "requests": 0}], "defaultWeightRequests": 0,
   "kinds": [{"kind": "main | subagent | sdk", "files": 0, "requests": 0, "sharePercent": 0, "medianStartTokens": null}],
   "components": [{"component": "", "requests": 0, "sharePercent": 0, "byKind": {"main": 0, "subagent": 0, "sdk": 0}}],
   "compactions": [{"kind": "", "count": 0, "medianBeforeTokens": 0, "medianAfterTokens": 0}],

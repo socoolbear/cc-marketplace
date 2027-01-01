@@ -3,8 +3,8 @@
 
 - `${CLAUDE_DIR}/projects` 아래의 `*.jsonl` 을 서브에이전트 기록까지 모두 본다.
 - 한 응답이 여러 줄로 적히고 usage 가 되풀이되므로 `message.id` 마다 한 번만 센다.
-- 비중은 API 단가 비율 (입력 1 · 캐시 읽기 0.1 · 5분 쓰기 1.25 · 1시간 쓰기 2 · 출력 5) 로
-  가중한 어림이다. 모델 사이의 단가 차이와 구독 한도는 넣지 않는다.
+- 비중은 그 모델의 입력 단가를 1 로 둔 비율 (`WEIGHTS` · `CACHE_READ_WEIGHTS`) 로 가중한 어림이다.
+  모델 사이의 단가 차이와 구독 한도는 넣지 않는다.
 - 세션 시작에 실리는 항목은 `claude -p "/context"` 로 재고, 재지 못하면 확인 불가로 남긴다.
 - 한도 사용률과 권고는 `claude -p "/usage"` 의 글에서 읽는다. 사람이 읽는 글이라 못 읽으면 확인 불가로 남긴다.
 - 집계만 출력하고 대화 내용 · 세션 경로 · 프로젝트 경로는 내보내지 않는다.
@@ -21,7 +21,36 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
+# 단가가 바뀌면 여기만 고친다. 캐시 읽기 말고는 표의 모든 모델이 같은 비율이다.
+PRICE_SOURCE = {"url": "https://platform.claude.com/docs/en/about-claude/pricing", "checkedOn": "2027-01-01"}
 WEIGHTS = {"input": 1, "cacheRead": 0.1, "cacheWrite5m": 1.25, "cacheWrite1h": 2, "output": 5}
+CACHE_READ_WEIGHTS = {
+    "fable-5-2": 0.025,
+    "mythos-5-2": 0.025,
+    "fable-5-1": 0.025,
+    "mythos-5-1": 0.025,
+    "fable-5": 0.1,
+    "mythos-5": 0.1,
+    "opus-5-6": 0.05,
+    "opus-5-5": 0.05,
+    "opus-5": 0.1,
+    "opus-4-8": 0.1,
+    "opus-4-7": 0.1,
+    "opus-4-6": 0.1,
+    "opus-4-5": 0.1,
+    "opus-4-1": 0.1,
+    "opus-4": 0.1,
+    "sonnet-5-6": 0.05,
+    "sonnet-5-5": 0.05,
+    "sonnet-5": 0.1,
+    "sonnet-4-6": 0.1,
+    "sonnet-4-5": 0.1,
+    "sonnet-4": 0.1,
+    "haiku-5-5": 0.1,
+    "haiku-4-5": 0.1,
+}
+# 뒤에 붙는 날짜 · 제공처 표기는 버리고 `이름-버전` 만 뽑는다.
+MODEL_PATTERN = re.compile(r"claude-([a-z]+-\d+(?:-\d{1,2})?)(?!\d)")
 KINDS = ("main", "subagent", "sdk")
 COMPONENTS = (
     "input",
@@ -266,12 +295,25 @@ def bucketOf(tokens):
     return LARGEST_BUCKET
 
 
+def findCacheReadWeight(model):
+    """그 모델의 캐시 읽기 비율. 단가표에 없는 모델이면 None."""
+    match = MODEL_PATTERN.search(model)
+
+    return CACHE_READ_WEIGHTS.get(match.group(1)) if match else None
+
+
+def cacheReadWeightOf(model):
+    weight = findCacheReadWeight(model)
+
+    return WEIGHTS["cacheRead"] if weight is None else weight
+
+
 def splitCost(request, writeClass):
     cacheWrite = WEIGHTS["cacheWrite5m"] * request["write5m"] + WEIGHTS["cacheWrite1h"] * request["write1h"]
 
     return {
         "input": WEIGHTS["input"] * request["input"],
-        "cacheRead": WEIGHTS["cacheRead"] * request["read"],
+        "cacheRead": cacheReadWeightOf(request["model"]) * request["read"],
         writeClass: cacheWrite,
         "output": WEIGHTS["output"] * request["output"],
     }
@@ -280,7 +322,7 @@ def splitCost(request, writeClass):
 def loadWeightOf(request, writeClass):
     """매번 실리는 1토큰이 이 요청에서 쓰는 양 — 전체를 다시 쓴 요청이면 쓰기 단가, 아니면 읽기 단가."""
     if writeClass == "incrementalWrite":
-        return WEIGHTS["cacheRead"]
+        return cacheReadWeightOf(request["model"])
 
     if request["write1h"] > 0:
         return WEIGHTS["cacheWrite1h"]
@@ -421,6 +463,26 @@ def buildKindRows(tally):
         }
         for kind in KINDS
     ]
+
+
+def buildWeightFields(tally):
+    """비중을 낸 비율과 그 출처. 단가표에 없어 기본 비율로 계산한 요청은 수를 드러낸다."""
+    counts = Counter()
+
+    for (_, model), count in tally.count.get("model", Counter()).items():
+        counts[model] += count
+
+    weights = {model: findCacheReadWeight(model) for model in sorted(counts)}
+
+    return {
+        "weights": WEIGHTS,
+        "cacheReadWeights": {model: weight for model, weight in weights.items() if weight is not None},
+        "priceSource": PRICE_SOURCE,
+        "defaultWeightModels": [
+            {"model": model, "requests": counts[model]} for model, weight in weights.items() if weight is None
+        ],
+        "defaultWeightRequests": sum(counts[model] for model, weight in weights.items() if weight is None),
+    }
 
 
 def buildCompactionRows(tally):
@@ -728,7 +790,7 @@ def main():
         "brokenLines": sum(transcript["brokenLines"] for transcript in transcripts),
         "requests": tally.requests,
         "weightedTokens": round(tally.total),
-        "weights": WEIGHTS,
+        **buildWeightFields(tally),
         "kinds": buildKindRows(tally) if hasRecords else [],
         "components": buildComponentRows(tally) if hasRecords else [],
         "compactions": buildCompactionRows(tally),

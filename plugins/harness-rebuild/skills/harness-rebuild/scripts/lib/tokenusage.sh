@@ -68,7 +68,11 @@ writeTokenUsageTables() {
         }[.] // .;
         .tokenUsage
         | "- 기간 \(if .windowDays == null then "제한 없음" else "\(.windowDays)일" end) · 파일 \(.scannedFiles)개 (건너뜀 \(.skippedFiles)개 · 깨진 줄 \(.brokenLines)개) · 요청 \(.requests)회 · 가장 많이 쓴 날의 비중 \(.topDaySharePercent | pct)",
-          "- 비중은 API 단가 비율 (입력 1 · 캐시 읽기 0.1 · 5분 쓰기 1.25 · 1시간 쓰기 2 · 출력 5) 로 가중한 어림이다. 모델 사이의 단가 차이와 구독 한도는 반영하지 않는다.",
+          "- 비중은 모델마다 입력 단가를 1 로 둔 비율 (입력 \(.weights.input) · 5분 쓰기 \(.weights.cacheWrite5m) · 1시간 쓰기 \(.weights.cacheWrite1h) · 출력 \(.weights.output), 캐시 읽기는 모델별) 로 가중한 어림이다. 모델 사이의 단가 차이와 구독 한도는 반영하지 않는다.",
+          "- 캐시 읽기 비율: \(.cacheReadWeights | to_entries | map("\(.key) \(.value)") | if length == 0 then "단가표에 있는 모델 없음" else join(" · ") end) (\(.priceSource.checkedOn) 에 \(.priceSource.url) 에서 확인)",
+          (if .defaultWeightRequests == 0 then empty else
+              "- 단가표에 없는 모델의 요청 \(.defaultWeightRequests)회는 캐시 읽기를 기본 비율 \(.weights.cacheRead) 로 계산했다: \(.defaultWeightModels | map("\(.model) \(.requests)회") | join(" · "))"
+          end),
           "",
           "| 세션 종류 | 파일 | 요청 | 비중 | 시작 크기 (중앙값) |",
           "|---|---|---|---|---|",

@@ -1797,6 +1797,47 @@ testTokenUsageFallbacks() {
     done
 }
 
+# 모델마다 캐시 읽기 100만 · 출력 1,000 토큰을 한 번씩 쓴다
+testTokenUsageModelWeights() {
+    setupTokenWorld
+    local plan="${HOME_DIR}/.local/state/harness-rebuild/plan.json"
+    local report="${HOME_DIR}/.local/state/harness-rebuild/report.md"
+    local project="${HOME_DIR}/.claude/projects/demo-project"
+    local content
+
+    rm -rf "${project}"
+    mkdir -p "${project}"
+    {
+        tokenLine w1 1000 claude-opus-5-6 cli /work/alpha 0 1000000 0 0 1000
+        tokenLine w2 990 claude-fable-5-2 cli /work/alpha 0 1000000 0 0 1000
+        tokenLine w3 980 claude-haiku-4-5-20251001 cli /work/alpha 0 1000000 0 0 1000
+        tokenLine w4 970 claude-opus-4-20250514 cli /work/alpha 0 1000000 0 0 1000
+    } >"${project}/session-known.jsonl"
+
+    OUT=$(runHR analyze --tokens 2>&1)
+    checkEq "tokens 모델별 비율: 읽기 5만 + 2.5만 + 10만 + 10만, 출력 2만" "4/295000" "$(jq -r '.tokenUsage | "\(.requests)/\(.weightedTokens)"' "${plan}")"
+    checkEq "tokens 모델별 비율: 모델의 비중" "claude-fable-5-2=10.17,claude-haiku-4-5-20251001=35.59,claude-opus-4-20250514=35.59,claude-opus-5-6=18.64" "$(jq -r '.tokenUsage.models | sort_by(.model) | map("\(.model)=\(.sharePercent)") | join(",")' "${plan}")"
+    checkEq "tokens 모델별 비율: 쓴 비율을 남긴다" "0.025,0.1,0.1,0.05" "$(jq -r '.tokenUsage.cacheReadWeights | [.["claude-fable-5-2"], .["claude-haiku-4-5-20251001"], .["claude-opus-4-20250514"], .["claude-opus-5-6"]] | map(tostring) | join(",")' "${plan}")"
+    checkEq "tokens 모델별 비율: 매번 실리는 1,000토큰도 모델별 읽기 비율로" "0.5" "$(jq '.tokenUsage.sharePerThousandStartTokens.all' "${plan}")"
+    checkEq "tokens 모델별 비율: 모르는 모델 없음" "0/0" "$(jq -r '.tokenUsage | "\(.defaultWeightRequests)/\(.defaultWeightModels | length)"' "${plan}")"
+    checkEq "tokens 모델별 비율: 출처와 확인한 날짜" "true" "$(jq '.tokenUsage.priceSource | (.url | startswith("https://")) and (.checkedOn | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))' "${plan}")"
+    content="$(cat "${report}")"
+    checkContains "tokens 모델별 비율: report 에 비율과 출처" "claude-opus-5-6 0.05 (" "${content}"
+    checkNotContains "tokens 모델별 비율: 모르는 모델이 없으면 안내도 없음" "단가표에 없는 모델의 요청" "${content}"
+
+    # 표에 없는 새 버전을 비슷한 이름의 비율로 계산하면 안 된다
+    {
+        tokenLine u1 960 claude-opus-5-60 cli /work/alpha 0 1000000 0 0 1000
+        tokenLine u2 950 claude-opus-99 cli /work/alpha 0 1000000 0 0 1000
+        tokenLine u3 940 claude-opus-99 cli /work/alpha 0 1000000 0 0 1000
+    } >"${project}/session-unknown.jsonl"
+
+    OUT=$(runHR analyze --tokens 2>&1)
+    checkEq "tokens 모르는 모델: 기본 비율 0.1 로 계산" "7/610000" "$(jq -r '.tokenUsage | "\(.requests)/\(.weightedTokens)"' "${plan}")"
+    checkEq "tokens 모르는 모델: 요청 수를 남긴다" "3/claude-opus-5-60=1,claude-opus-99=2" "$(jq -r '.tokenUsage | "\(.defaultWeightRequests)/" + (.defaultWeightModels | map("\(.model)=\(.requests)") | join(","))' "${plan}")"
+    checkContains "tokens 모르는 모델: report 에 드러낸다" "단가표에 없는 모델의 요청 3회는 캐시 읽기를 기본 비율 0.1 로 계산했다: claude-opus-5-60 1회 · claude-opus-99 2회" "$(cat "${report}")"
+}
+
 writeUsageText() {
     local limits=$1
 
@@ -1896,6 +1937,7 @@ testSkillFrontmatterAlias
 testUsageNoFileLimit
 testUsageDisabledSkipsPython
 testTokenUsage
+testTokenUsageModelWeights
 testTokenUsageFallbacks
 testTokenUsageReport
 testWorkspaceWorktreeDedupe
