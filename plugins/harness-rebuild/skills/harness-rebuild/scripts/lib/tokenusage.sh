@@ -113,7 +113,33 @@ writeTokenUsageTables() {
               "| 분류 | 항목 | 토큰 | 예상 비중 |",
               "|---|---|---|---|",
               (.startup.items[] | "| \(.category) | \(.name) | \(.tokens) | \(.estimatedSharePercent | pct) |")
-          end)
+          end),
+          "",
+          "### 한도와 권고 (/usage)",
+          "",
+          (.usageReport |
+              if .status != "ok" then
+                  "- 확인 불가 (\(.reason))"
+              else
+                  "- 권고의 비율은 서로 겹치는 어림이고, 그 항목을 고쳤을 때의 절감률이 아니다. 이 장비의 세션만 센다.",
+                  (if .unparsedLines > 0 then "- 해석하지 못한 줄 \(.unparsedLines)개 — 출력 형식이 바뀌었을 수 있다" else empty end),
+                  (if (.limits | length) == 0 then "- 한도: 한도 줄 없음 (구독 한도가 없는 환경이거나 형식이 바뀜)" else
+                      (.limits[] | "- 한도 \(.name): \(.usedPercent | pct) 사용" + (if .resets then " · 초기화 \(.resets)" else "" end))
+                  end),
+                  (if (.windows | length) == 0 then "- 권고: 확인 불가 (기간 묶음을 읽지 못함)" else
+                      (.windows[] |
+                          "",
+                          "최근 \(.window) · 요청 \(.requests // "-")회 · 세션 \(.sessions // "-")개",
+                          "",
+                          (if (.tips | length) == 0 then "- 권고 없음" else
+                              "| 비율 | 권고 | 덧붙임 |",
+                              "|---|---|---|",
+                              (.tips[] | "| \(.sharePercent | pct) | \(.advice) | \(.detail // "-") |"),
+                              ""
+                          end),
+                          (.top[] | "- 많이 쓴 \(.group): " + (.items | map("\(.name) \(.sharePercent | pct)") | join(", "))))
+                  end)
+              end)
     ' "${plan}"
 }
 
@@ -126,7 +152,11 @@ printTokenUsageSummary() {
           elif .status == "no-records" then "  토큰 사용량: 기간 안의 사용 기록 없음"
           else
               (.kinds | map({(.kind): .sharePercent}) | add) as $share
-              | "  토큰 사용량: 요청 \(.requests)회 · 메인 \($share.main)% · 서브에이전트 \($share.subagent)% · SDK \($share.sdk)% · 시작 항목 \(if .startup.status == "ok" then "\(.startup.totalTokens)토큰" else "확인 불가" end)"
+              | "  토큰 사용량: 요청 \(.requests)회 · 메인 \($share.main)% · 서브에이전트 \($share.subagent)% · SDK \($share.sdk)% · 시작 항목 \(if .startup.status == "ok" then "\(.startup.totalTokens)토큰" else "확인 불가" end)",
+                (.usageReport
+                | "  /usage: " + (if .status != "ok" then "확인 불가 (\(.reason))"
+                    elif (.limits | length) == 0 then "한도 줄 없음"
+                    else (.limits | map("\(.name) \(.usedPercent)%") | join(" · ")) end))
           end
     ' "${plan}"
 }

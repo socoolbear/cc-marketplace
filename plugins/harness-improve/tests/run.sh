@@ -483,18 +483,23 @@ testUsageAndRoles() {
     content="$(cat "${root}/SKILL.md")"
     checkContains "사용량: SKILL.md 트리거에 /usage 결과" "/usage 결과를 붙여 넣으면" "$(sed -n '3p' "${root}/SKILL.md")"
     checkContains "사용량: SKILL.md 흐름이 usage.md 를 가리킴" "[\`references/usage.md\`](references/usage.md) 의 순서를 따른다" "${content}"
+    checkContains "사용량: 전체 장비 범위면 묻지 않고 한 번" "범위가 「전체 장비」 인 하네스 개선이면 묻지 않아도 한 번 돌려" "${content}"
+    checkContains "사용량: 붙여 넣은 글이 없어도 직접 읽음" "없으면 달라고 하지 않고 직접 읽는다" "${content}"
     checkContains "담당: SKILL.md 단계별 담당 절" "## 단계별 담당" "${content}"
     checkContains "담당: 승인은 메인만" "서브에이전트는 승인을 대신 받지 않고" "${content}"
     checkContains "담당: 서브에이전트를 못 쓰면 직접" "서브에이전트를 쓸 수 없는 환경이면 같은 순서로 직접 한다" "${content}"
 
     content="$(cat "${root}/references/checks.md")"
     checkContains "사용량: checks.md 호출 방법" "analyze --tokens --json" "${content}"
+    checkContains "사용량: checks.md 주기 점검에는 넣지 않음" "토큰이 쟁점일 때만. 주기 점검에는 넣지 않는다" "${content}"
     checkContains "사용량: checks.md 가 판정 문서를 가리킴" "[\`usage.md\`](usage.md)" "${content}"
     checkContains "사용량: checks.md 전체 점검 제목 유지" "## 전체 점검 항목" "${content}"
     checkContains "사용량: checks.md 전체 점검 표의 열 유지" "| 점검 | 후보 판정 |" "${content}"
 
     content="$(cat "${root}/references/usage.md")"
     checkContains "사용량: 계산 전에 추천하지 않는 원칙" "기록으로 계산하기 전에 추천하지 않는다" "${content}"
+    checkContains "사용량: 권고의 비율은 절감률이 아님" "그 항목을 고쳤을 때의 절감률이 아니다" "${content}"
+    checkContains "사용량: 24시간과 7일이 다르면 7일" "24시간과 7일이 다르면 7일을 따른다" "${content}"
     checkContains "사용량: 하루 표본으로 판정하지 않음" "기간이 24시간이면 그것만으로 판정하지 않는다" "${content}"
 }
 

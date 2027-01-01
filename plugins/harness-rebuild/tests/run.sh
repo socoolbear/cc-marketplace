@@ -277,6 +277,11 @@ case "${1:-} ${2:-}" in
         [[ ! -f "${HOME}/../context-fail" ]] || exit 1
         [[ ! -f "${HOME}/../context.md" ]] || cat "${HOME}/../context.md"
         ;;
+    "-p /usage")
+        echo "Warning: this sign-in ends soon for warn@example.com" >&2
+        [[ ! -f "${HOME}/../usage-fail" ]] || exit 1
+        [[ ! -f "${HOME}/../usage.txt" ]] || cat "${HOME}/../usage.txt"
+        ;;
     *) ;;
 esac
 exit 0
@@ -1644,7 +1649,7 @@ setupTokenWorld() {
     local subagents="${project}/session-main/subagents"
     local i
 
-    rm -f "${SANDBOX}/context.md" "${SANDBOX}/context-fail"
+    rm -f "${SANDBOX}/context.md" "${SANDBOX}/context-fail" "${SANDBOX}/usage.txt" "${SANDBOX}/usage-fail"
     mkdir -p "${subagents}"
     {
         tokenLine r1 10800 model-a cli /work/alpha 0 0 0 40000 10
@@ -1778,11 +1783,11 @@ testTokenUsageFallbacks() {
     RC=$?
     checkEq "tokens 기록 없음: 상태" "0/no-records" "${RC}/$(jq -r '.tokenUsage.status' "${plan}")"
     checkContains "tokens 기록 없음: 안내" "토큰 사용량: 기간 안의 사용 기록 없음" "${OUT}"
-    checkNotContains "tokens 기록 없음: claude 를 부르지 않음" "/context" "$(cat "${CALLS}")"
+    checkNotContains "tokens 기록 없음: claude 를 부르지 않음" "claude -p" "$(cat "${CALLS}")"
 
     OUT=$(runHR analyze --usage 2>&1)
     checkEq "tokens 꺼짐: --usage 만으로는 켜지지 않음" "disabled" "$(jq -r '.tokenUsage.status' "${plan}")"
-    checkNotContains "tokens 꺼짐: claude 를 부르지 않음" "/context" "$(cat "${CALLS}")"
+    checkNotContains "tokens 꺼짐: claude 를 부르지 않음" "claude -p" "$(cat "${CALLS}")"
 
     for command_name in apply backup rollback; do
         OUT=$(runHR "${command_name}" --tokens 2>&1)
@@ -1790,6 +1795,83 @@ testTokenUsageFallbacks() {
         [[ "${RC}" -ne 0 ]]; check "tokens: ${command_name} 은 거절" "$?"
         checkContains "tokens: ${command_name} 거절 문구" "--tokens 계열 선택지를 받지 않습니다" "${OUT}"
     done
+}
+
+writeUsageText() {
+    local limits=$1
+
+    writeFile "${SANDBOX}/usage.txt" "You are using the subscription of person@example.com
+
+${limits}
+
+What's contributing to your usage?
+Approximate · sessions on this machine only · shares overlap
+
+Last 24h · 1 request · 1 session
+  64%  Start fresh when you switch tasks · run /clear
+  Top skills: /alpha:one 3%
+
+Last 7d · 18,401 requests · 168 sessions
+  36%  Trim ~/code/secret-project/CLAUDE.md · 3k tokens per request
+  12%  Trim ~/My Work/secret-project/NOTES.md · 1k tokens per request
+  28%  Check which model \"general-purpose\" subagents use
+  Top subagents: general-purpose 28%, alpha:dev <1%, +1 more
+  Top MCP servers: plugin:beta:mcp 5%"
+}
+
+testTokenUsageReport() {
+    setupTokenWorld
+    local plan="${HOME_DIR}/.local/state/harness-rebuild/plan.json"
+    local report="${HOME_DIR}/.local/state/harness-rebuild/report.md"
+    local content
+
+    writeUsageText "Current week (all models): 47% used · day 5 of 7 · resets Jan 4 at 9am (Asia/Seoul)
+Current week (Other): 15.5% used"
+    OUT=$(runHR analyze --tokens 2>&1)
+    RC=$?
+    checkEq "/usage: 상태 · 모르는 줄 없음" "0/ok/0" "${RC}/$(jq -r '.tokenUsage.usageReport | "\(.status)/\(.unparsedLines)"' "${plan}")"
+    checkEq "/usage: 한도 사용률과 초기화 시각" "Current week (all models)=47=Jan 4 at 9am (Asia/Seoul),Current week (Other)=15.5=null" "$(jq -r '.tokenUsage.usageReport.limits | map("\(.name)=\(.usedPercent)=\(.resets)") | join(",")' "${plan}")"
+    checkEq "/usage: 24시간 · 7일 묶음" "24h/1/1/1,7d/18401/168/3" "$(jq -r '.tokenUsage.usageReport.windows | map("\(.window)/\(.requests)/\(.sessions)/\(.tips | length)") | join(",")' "${plan}")"
+    checkEq "/usage: 슬래시 명령은 그대로" "run /clear" "$(jq -r '.tokenUsage.usageReport.windows[0].tips[0].detail' "${plan}")"
+    checkEq "/usage: 권고의 경로는 파일 이름만" "36=Trim CLAUDE.md=3k tokens per request" "$(jq -r '.tokenUsage.usageReport.windows[1].tips[0] | "\(.sharePercent)=\(.advice)=\(.detail)"' "${plan}")"
+    checkEq "/usage: 빈칸이 든 경로도 파일 이름만" "Trim NOTES.md" "$(jq -r '.tokenUsage.usageReport.windows[1].tips[1].advice' "${plan}")"
+    checkEq "/usage: 많이 쓴 항목" "subagents:general-purpose=28,alpha:dev=1;MCP servers:plugin:beta:mcp=5" "$(jq -r '.tokenUsage.usageReport.windows[1].top | map(.group + ":" + (.items | map("\(.name)=\(.sharePercent)") | join(","))) | join(";")' "${plan}")"
+    checkContains "/usage: 세션 기록을 남기지 않고 부른다" "claude -p /usage --no-session-persistence" "$(cat "${CALLS}")"
+    checkContains "/usage: 요약 줄" "/usage: Current week (all models) 47%" "${OUT}"
+
+    content="$(cat "${report}")"
+    checkContains "/usage: report 권고 표" "| 36% | Trim CLAUDE.md | 3k tokens per request |" "${content}"
+    checkContains "/usage: report 절감률이 아님" "그 항목을 고쳤을 때의 절감률이 아니다" "${content}"
+    content="${OUT}${content}$(cat "${plan}")"
+    checkNotContains "/usage: 계정 정보 미출력" "example.com" "${content}"
+    checkNotContains "/usage: 권고의 폴더 이름 미출력" "secret-project" "${content}"
+    checkNotContains "/usage: 빈칸이 든 폴더 이름 미출력" "My Work" "${content}"
+
+    writeUsageText "You are using an API key"
+    OUT=$(runHR analyze --tokens 2>&1)
+    checkEq "/usage 한도 없음: 권고는 그대로 담는다" "ok/0/2" "$(jq -r '.tokenUsage.usageReport | "\(.status)/\(.limits | length)/\(.windows | length)"' "${plan}")"
+    checkContains "/usage 한도 없음: report 안내" "- 한도: 한도 줄 없음" "$(cat "${report}")"
+
+    writeFile "${SANDBOX}/usage.txt" 'Current week (all models): 47% used
+Weekly budget is at 12% now
+
+Last 7d · 10 requests · 2 sessions
+  Trim something (36%)'
+    OUT=$(runHR analyze --tokens 2>&1)
+    checkEq "/usage 일부만 바뀜: 모르는 줄 수를 남긴다" "ok/2" "$(jq -r '.tokenUsage.usageReport | "\(.status)/\(.unparsedLines)"' "${plan}")"
+    checkContains "/usage 일부만 바뀜: report 안내" "해석하지 못한 줄 2개" "$(cat "${report}")"
+
+    writeFile "${SANDBOX}/usage.txt" 'Usage moved to a new screen for person@example.com'
+    OUT=$(runHR analyze --tokens 2>&1)
+    RC=$?
+    checkEq "/usage 형식 바뀜: 확인 불가로 두고 계속" "0/ok/unavailable" "${RC}/$(jq -r '.tokenUsage | "\(.status)/\(.usageReport.status)"' "${plan}")"
+    checkContains "/usage 형식 바뀜: report 에 이유" "확인 불가 (/usage 출력을 읽지 못함)" "$(cat "${report}")"
+    checkNotContains "/usage 형식 바뀜: 원문을 옮기지 않음" "example.com" "$(cat "${report}" "${plan}")"
+
+    : >"${SANDBOX}/usage-fail"
+    OUT=$(runHR analyze --tokens 2>&1)
+    RC=$?
+    checkEq "/usage 실패: 나머지는 계속" "0/ok/claude 종료 코드 1" "${RC}/$(jq -r '.tokenUsage | "\(.status)/\(.usageReport.reason)"' "${plan}")"
 }
 
 #--------------------------------------------------------------------------
@@ -1815,6 +1897,7 @@ testUsageNoFileLimit
 testUsageDisabledSkipsPython
 testTokenUsage
 testTokenUsageFallbacks
+testTokenUsageReport
 testWorkspaceWorktreeDedupe
 testWorkspaceWorktreeRepresentativeOutside
 testScopeBoundary

@@ -6,6 +6,7 @@
 - 비중은 API 단가 비율 (입력 1 · 캐시 읽기 0.1 · 5분 쓰기 1.25 · 1시간 쓰기 2 · 출력 5) 로
   가중한 어림이다. 모델 사이의 단가 차이와 구독 한도는 넣지 않는다.
 - 세션 시작에 실리는 항목은 `claude -p "/context"` 로 재고, 재지 못하면 확인 불가로 남긴다.
+- 한도 사용률과 권고는 `claude -p "/usage"` 의 글에서 읽는다. 사람이 읽는 글이라 못 읽으면 확인 불가로 남긴다.
 - 집계만 출력하고 대화 내용 · 세션 경로 · 프로젝트 경로는 내보내지 않는다.
 """
 import argparse
@@ -16,7 +17,7 @@ import statistics
 import subprocess
 import time
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -44,6 +45,16 @@ MAX_AGENT_ROWS = 15
 NOT_LOADED_CATEGORIES = ("Free space", "Autocompact buffer")
 ITEMIZED_CATEGORIES = ("Memory files", "Skills")
 TOKEN_PATTERN = re.compile(r"^[~<]?\s*([\d.,]+)\s*([km]?)$", re.IGNORECASE)
+
+LIMIT_PATTERN = re.compile(r"^([^%]+?):\s*(\d+(?:\.\d+)?)% used(?:\s*·\s*(.*))?$")
+WINDOW_PATTERN = re.compile(r"^Last (\d+\s?[hd])\b")
+COUNT_PATTERN = re.compile(r"([\d,]*\d) (request|session)s?\b")
+TIP_PATTERN = re.compile(r"^<?(\d+(?:\.\d+)?)%\s+(.+)$")
+TOP_PATTERN = re.compile(r"^Top ([^:]+):\s*(.+)$")
+TOP_ITEM_PATTERN = re.compile(r"^(.+?)\s+<?(\d+(?:\.\d+)?)%$")
+EMAIL_PATTERN = re.compile(r"[^\s@(]+@[^\s@]+\.[^\s@)]+")
+# 폴더 이름에 빈칸이 있어도 마지막 `/` 까지 지운다. `/clear` 처럼 조각이 하나면 명령이라 그대로 둔다.
+PATH_PREFIX_PATTERN = re.compile(r"(?:~/|\.{1,2}/|/[^\s/]+/|(?<!\S)[^\s/~]+/)(?:.*/)?")
 
 
 def parseArgs():
@@ -509,24 +520,151 @@ def unavailableStartup(reason):
     return {"status": "unavailable", "reason": reason, "totalTokens": None, "items": []}
 
 
-def measureStartup(tally, cwd, timeout):
-    command = ["claude", "-p", "/context", "--no-session-persistence"]
+def unavailableUsageReport(reason):
+    return {"status": "unavailable", "reason": reason, "limits": [], "windows": [], "unparsedLines": 0}
 
+
+def runClaudeCommand(command, cwd, timeout):
+    """모델을 부르지 않는 claude 명령의 (표준 출력, 실패 이유). 표준 오류의 경고는 쓰지 않는다."""
     try:
         result = subprocess.run(
-            command, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, check=False
+            ["claude", "-p", command, "--no-session-persistence"],
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
         )
-    except FileNotFoundError:
-        return unavailableStartup("claude 명령을 실행하지 못함")
     except subprocess.TimeoutExpired:
-        return unavailableStartup(f"{timeout}초 안에 끝나지 않음")
+        return "", f"{timeout}초 안에 끝나지 않음"
     except (OSError, UnicodeDecodeError):
-        return unavailableStartup("claude 명령을 실행하지 못함")
+        return "", "claude 명령을 실행하지 못함"
 
     if result.returncode != 0:
-        return unavailableStartup(f"claude 종료 코드 {result.returncode}")
+        return "", f"claude 종료 코드 {result.returncode}"
 
-    items = parseStartupItems(result.stdout, cwd)
+    return result.stdout, None
+
+
+def scrubText(text):
+    """경로는 파일 이름만 남기고 이메일은 가린다."""
+    return PATH_PREFIX_PATTERN.sub("", EMAIL_PATTERN.sub("(가림)", text)).strip()
+
+
+def parsePercent(text):
+    value = float(text)
+
+    return int(value) if value.is_integer() else value
+
+
+def parseLimit(line):
+    match = LIMIT_PATTERN.match(line)
+
+    if not match:
+        return None
+
+    segments = (match.group(3) or "").split(" · ")
+    resets = next((segment for segment in segments if segment.startswith("resets ")), "")
+
+    return {
+        "name": scrubText(match.group(1)),
+        "usedPercent": parsePercent(match.group(2)),
+        "resets": EMAIL_PATTERN.sub("(가림)", resets[len("resets "):]) or None,
+    }
+
+
+def parseWindow(line):
+    match = WINDOW_PATTERN.match(line)
+
+    if not match:
+        return None
+
+    counts = {name: int(value.replace(",", "")) for value, name in COUNT_PATTERN.findall(line)}
+
+    return {
+        "window": match.group(1),
+        "requests": counts.get("request"),
+        "sessions": counts.get("session"),
+        "tips": [],
+        "top": [],
+    }
+
+
+def parseTopItems(text):
+    matches = [TOP_ITEM_PATTERN.match(item.strip()) for item in text.split(", ")]
+
+    return [{"name": scrubText(match.group(1)), "sharePercent": parsePercent(match.group(2))} for match in matches if match]
+
+
+def addWindowLine(window, line):
+    """권고나 Top 줄이면 window 에 담고 True. 모르는 줄이면 False."""
+    tip = TIP_PATTERN.match(line)
+
+    if tip:
+        advice, *details = [scrubText(segment) for segment in tip.group(2).split(" · ")]
+        window["tips"].append({
+            "sharePercent": parsePercent(tip.group(1)),
+            "advice": advice,
+            "detail": " · ".join(details) or None,
+        })
+        return True
+
+    top = TOP_PATTERN.match(line)
+    items = parseTopItems(top.group(2)) if top else []
+
+    if items:
+        window["top"].append({"group": top.group(1), "items": items})
+
+    return bool(items)
+
+
+def parseUsageReport(text):
+    """사람이 읽는 글이라 아는 줄만 담고, 숫자가 있는데 모르는 줄은 수를 센다."""
+    limits = []
+    windows = []
+    unparsedLines = 0
+
+    for line in (raw.strip() for raw in text.splitlines()):
+        window = parseWindow(line)
+
+        if window:
+            windows.append(window)
+            continue
+
+        if windows:
+            isKnown = not line or addWindowLine(windows[-1], line)
+        else:
+            limit = parseLimit(line)
+            limits.extend([limit] if limit else [])
+            isKnown = limit is not None or "%" not in line
+
+        unparsedLines += not isKnown
+
+    return {"limits": limits, "windows": windows, "unparsedLines": unparsedLines}
+
+
+def readUsageReport(cwd, timeout):
+    output, failure = runClaudeCommand("/usage", cwd, timeout)
+
+    if failure:
+        return unavailableUsageReport(failure)
+
+    report = parseUsageReport(output)
+
+    if not report["limits"] and not report["windows"]:
+        return unavailableUsageReport("/usage 출력을 읽지 못함")
+
+    return {"status": "ok", "reason": None, **report}
+
+
+def measureStartup(tally, cwd, timeout):
+    output, failure = runClaudeCommand("/context", cwd, timeout)
+
+    if failure:
+        return unavailableStartup(failure)
+
+    items = parseStartupItems(output, cwd)
 
     if not items:
         return unavailableStartup("/context 출력을 읽지 못함")
@@ -555,6 +693,15 @@ def buildAgentRows(tally):
     return [{**row, "files": tally.agentFiles[row["agentType"]]} for row in rows]
 
 
+def measureWithClaude(tally, args):
+    """시작 항목과 /usage 를 나란히 읽는다 — 서로 기다릴 필요가 없다."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        startup = pool.submit(measureStartup, tally, args.cwd, args.context_timeout)
+        usageReport = pool.submit(readUsageReport, args.cwd, args.context_timeout)
+
+        return startup.result(), usageReport.result()
+
+
 def main():
     args = parseArgs()
     since = time.time() - args.days * 86400 if args.days > 0 else None
@@ -565,6 +712,12 @@ def main():
     tally = tallyTranscripts(transcripts, since)
     hasRecords = tally.total > 0
     days = sorted(tally.rows("day", ("date",)), key=lambda row: row["date"])
+
+    if hasRecords:
+        startup, usageReport = measureWithClaude(tally, args)
+    else:
+        startup = unavailableStartup("견줄 사용 기록 없음")
+        usageReport = unavailableUsageReport("견줄 사용 기록 없음")
 
     print(json.dumps({
         "enabled": True,
@@ -588,8 +741,8 @@ def main():
             "all": round(sharePerThousand(tally), 3),
             **{kind: round(sharePerThousand(tally, kind=kind), 3) for kind in KINDS},
         } if hasRecords else None,
-        "startup": measureStartup(tally, args.cwd, args.context_timeout) if hasRecords
-        else unavailableStartup("견줄 사용 기록 없음"),
+        "startup": startup,
+        "usageReport": usageReport,
     }, ensure_ascii=False))
 
 

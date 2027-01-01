@@ -154,7 +154,7 @@
 
 ## 10. 토큰 사용량 점검 (선택 옵션 `--tokens`)
 
-기본은 꺼져 있고 `analyze` 에서만 켠다. 꺼져 있으면 `tokenUsage` 는 `{"enabled": false, "status": "disabled"}` 이고 `python3` · `claude` 를 부르지 않는다. `--usage` 에 합치지 않은 것은 읽는 양이 다르고 (서브에이전트 기록 포함) `claude` 를 한 번 실행하기 때문이다 — `--usage` 를 주기로 부르는 쪽의 시간과 결과가 바뀌지 않는다.
+기본은 꺼져 있고 `analyze` 에서만 켠다. 꺼져 있으면 `tokenUsage` 는 `{"enabled": false, "status": "disabled"}` 이고 `python3` · `claude` 를 부르지 않는다. `--usage` 에 합치지 않은 것은 읽는 양이 다르고 (서브에이전트 기록 포함) `claude` 를 두 번 (`/context` · `/usage`) 실행하기 때문이다 — `--usage` 를 주기로 부르는 쪽의 시간과 결과가 바뀌지 않는다.
 
 - **스캐너**: `skills/harness-rebuild/scripts/token_scan.py` (Python 3). `${CLAUDE_DIR}/projects` 아래의 `*.jsonl` 을 `subagents/` 까지 모두 나눠 읽는다. 수정 시각으로 파일을, 응답 시각으로 요청을 기간 (기본 7일) 에 맞춘다.
 - **한 번만 세기**: 한 응답이 여러 줄로 적히며 usage 가 되풀이되므로 `message.id` 마다 마지막 줄의 값으로 한 번 센다. 갈라져 나온 세션이 옮겨 적은 응답도 파일 사이에서 한 번만 센다.
@@ -173,7 +173,12 @@
 
 - **매번 실리는 내용의 비중** (`sharePerThousandStartTokens`): 1,000토큰이 늘 실릴 때의 비중이다. `(0.1 × 일반 요청 수 + 쓰기 단가 × 전체를 다시 쓴 횟수) × 1,000 ÷ 전체`. 첫 쓰기와 요약 뒤에도 앞부분 캐시가 남는 일이 있어 위쪽 어림이다.
 - **시작 항목** (`startup`): 부른 폴더에서 `claude -p "/context" --no-session-persistence` 를 한 번 실행해 표를 읽는다. 모델을 부르지 않고 세션 기록도 남기지 않지만, 그 장비의 세션 시작 훅과 MCP 연결은 평소처럼 돈다. 지연 도구와 빈 공간은 뺀다. 지시 · 메모리 파일은 종류와 파일 이름만, 스킬은 출처별 합계만 남긴다. 프로젝트 파일의 예상 비중은 그 파일이 있는 폴더 아래에서 한 요청만으로 낸다 (다른 자리의 worktree 는 빠진다). `claude` 가 없거나 실패 · 90초 초과 · 모르는 출력이면 `status: "unavailable"` 과 이유를 남기고 계속한다.
-- **상태**: 기간 안의 요청이 없으면 `no-records` 이고 비중과 시작 항목을 내지 않는다. 읽지 못한 파일은 `skippedFiles`, 깨진 줄은 `brokenLines` 로 센다.
+- **한도와 권고** (`usageReport`): 시작 항목과 동시에 `claude -p "/usage" --no-session-persistence` 를 실행해 한도 사용률 (`limits`) 과 24시간 · 7일 묶음 (`windows` — 요청 · 세션 수, 권고 `tips`, 많이 쓴 스킬 · 서브에이전트 · 플러그인 · MCP 서버 `top`) 을 읽는다. 모델을 부르지 않는다.
+  - 비율은 Claude Code 가 낸 어림을 그대로 옮긴 것이다. 서로 겹치며 이 장비의 세션만 센다. `<1%` 는 1 로 적는다.
+  - 사람이 읽는 글이라 형식이 바뀔 수 있다. 아는 줄만 담고, 숫자가 있는데 해석하지 못한 줄은 `unparsedLines` 로 센다. 한도 줄과 기간 묶음을 하나도 못 읽거나 실행이 실패하면 `status: "unavailable"` 과 이유를 남기고 계속한다.
+  - 구독 한도가 없는 환경이면 `limits` 가 빈 배열이고 나머지는 그대로 담는다.
+  - 첫 줄의 계정 안내와 표준 오류의 경고는 담지 않는다. 권고에 든 경로는 파일 이름만 남기고 이메일은 가린다.
+- **상태**: 기간 안의 요청이 없으면 `no-records` 이고 비중 · 시작 항목 · `/usage` 를 내지 않는다. 읽지 못한 파일은 `skippedFiles`, 깨진 줄은 `brokenLines` 로 센다.
 - **출력 제한**: 집계만 낸다. 대화 내용 · 세션 이름과 경로 · 프로젝트 경로는 저장하거나 출력하지 않는다.
 
 ```json
@@ -191,7 +196,12 @@
   "topDaySharePercent": 0,
   "sharePerThousandStartTokens": {"all": 0, "main": 0, "subagent": 0, "sdk": 0},
   "startup": {"status": "ok | unavailable", "reason": null, "totalTokens": 0,
-    "items": [{"category": "category | memory | skills", "name": "", "tokens": 0, "estimatedSharePercent": 0}]}
+    "items": [{"category": "category | memory | skills", "name": "", "tokens": 0, "estimatedSharePercent": 0}]},
+  "usageReport": {"status": "ok | unavailable", "reason": null, "unparsedLines": 0,
+    "limits": [{"name": "", "usedPercent": 0, "resets": null}],
+    "windows": [{"window": "24h | 7d", "requests": 0, "sessions": 0,
+      "tips": [{"sharePercent": 0, "advice": "", "detail": null}],
+      "top": [{"group": "", "items": [{"name": "", "sharePercent": 0}]}]}]}
 }
 ```
 

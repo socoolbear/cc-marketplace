@@ -11,7 +11,7 @@
 | 로컬 주기 장비 점검 (`machine.sh` + 기존 자동 수리 + `doctor.sh --device-only` + analyze 진단) | 내 dotfiles 가 관리하는 장비의 로컬 예약 (launchd, 주 1회) | 주 1회 예약만 (`machine-check-scheduled.sh`) | 보고서 `~/.local/state/dotfiles-machine-check/report.json` · `report.md` 를 읽는다 |
 | 세션 훅 (배포 확인 · 규칙 복사 · session start 알림 등) | 훅이 설치된 세션 | 세션 안 즉시 — 주기 점검이 아니다 | 직접 점검 대상으로 돌리지 않는다 |
 | 스킬 비용 · 사용 기록 진단 (`analyze --usage`) | `harness-rebuild` `analyze` | 진단 데이터로만 | 아래 호출 방법 |
-| 토큰 사용량 점검 (`analyze --tokens`) | `harness-rebuild` `analyze` | 사용자가 묻거나 상시 로드 비용이 쟁점일 때만. 주기 점검에는 넣지 않는다 | 아래 호출 방법, 판정은 [`usage.md`](usage.md) |
+| 토큰 사용량 점검 (`analyze --tokens`) | `harness-rebuild` `analyze` | 「전체 장비」 범위의 하네스 개선마다 한 번. 이 repo만 · 자료 하나 반영이면 토큰이 쟁점일 때만. 주기 점검에는 넣지 않는다 | 아래 호출 방법, 판정은 [`usage.md`](usage.md) |
 | cc-marketplace 원본의 전체 점검 (아래 「전체 점검 항목」) | 내 dotfiles 가 관리하는 장비 가운데 켜 둔 한 대의 로컬 예약 (launchd) | 정한 주기마다 (`harness-check.sh`, 7~90일 · 처음 값 30일). 기본은 꺼짐 | 보고서 `~/.local/state/harness-check/report.md` 를 읽는다 |
 | 다른 사람 장비의 주기 점검 예약 | 없음 | **심지 않는다** — 이 플러그인을 설치한 제3자에게 launchd · cron 을 만들지 않는다 | 이 스킬을 부를 때만 실행 |
 
@@ -60,7 +60,8 @@ PY
 
 - 기본 기간은 7일이고 `--tokens-days N` 으로 바꾼다. 결과는 `tokenUsage` 에 있고, 판정 방법은 [`usage.md`](usage.md) 가 원본이다.
 - 필드와 나누는 규칙은 `harness-rebuild` 플러그인의 `skills/harness-rebuild/references/analysis.md`「10. 토큰 사용량 점검」이 원본이다.
-- `startup.status` 가 `unavailable` 이면 시작 항목만 "확인 불가" 로 적고 나머지로 계속한다. 설치본이 이 선택지를 모르면 (0.6.0 미만) 플러그인을 갱신한다.
+- `/usage` 의 한도 · 권고도 이 명령이 읽어 `usageReport` 에 담는다. 따로 부르거나 사용자에게 붙여 넣어 달라고 하지 않는다.
+- `startup.status` 나 `usageReport.status` 가 `unavailable` 이면 그 부분만 "확인 불가" 로 적고 나머지로 계속한다. 설치본이 이 선택지를 모르면 (0.6.0 미만) 플러그인을 갱신한다.
 
 ### `verify.sh` · `health.sh`
 
