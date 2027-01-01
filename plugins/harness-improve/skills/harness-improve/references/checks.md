@@ -11,6 +11,7 @@
 | 로컬 주기 장비 점검 (`machine.sh` + 기존 자동 수리 + `doctor.sh --device-only` + analyze 진단) | 내 dotfiles 가 관리하는 장비의 로컬 예약 (launchd, 주 1회) | 주 1회 예약만 (`machine-check-scheduled.sh`) | 보고서 `~/.local/state/dotfiles-machine-check/report.json` · `report.md` 를 읽는다 |
 | 세션 훅 (배포 확인 · 규칙 복사 · session start 알림 등) | 훅이 설치된 세션 | 세션 안 즉시 — 주기 점검이 아니다 | 직접 점검 대상으로 돌리지 않는다 |
 | 스킬 비용 · 사용 기록 진단 (`analyze --usage`) | `harness-rebuild` `analyze` | 진단 데이터로만 | 아래 호출 방법 |
+| 토큰 사용량 점검 (`analyze --tokens`) | `harness-rebuild` `analyze` | 사용자가 묻거나 상시 로드 비용이 쟁점일 때만. 주기 점검에는 넣지 않는다 | 아래 호출 방법, 판정은 [`usage.md`](usage.md) |
 | cc-marketplace 원본의 전체 점검 (아래 「전체 점검 항목」) | 내 dotfiles 가 관리하는 장비 가운데 켜 둔 한 대의 로컬 예약 (launchd) | 정한 주기마다 (`harness-check.sh`, 7~90일 · 처음 값 30일). 기본은 꺼짐 | 보고서 `~/.local/state/harness-check/report.md` 를 읽는다 |
 | 다른 사람 장비의 주기 점검 예약 | 없음 | **심지 않는다** — 이 플러그인을 설치한 제3자에게 launchd · cron 을 만들지 않는다 | 이 스킬을 부를 때만 실행 |
 
@@ -48,6 +49,18 @@ PY
 - 설치돼 있지 않으면 "확인 불가" (또는 `missing`) 로 적고 계속한다.
 - 출력에는 스킬 이름 · 호출 횟수 · 플러그인별 통계 같은 집계만 쓴다. 대화 내용 · 세션 경로는 저장 · 출력하지 않는다.
 - `skillUsage` 필드 · 집계 규칙 · `--usage-days` · `--usage-max-files` 옵션은 `harness-rebuild` 플러그인의 `skills/harness-rebuild/references/analysis.md`「4. 스킬 description 로드 비용 · 트리거 점검」 ·「5. 사용 기록 점검」과 `skills/harness-rebuild/references/config.md`「선택 명령줄 선택지」가 원본이다. `unusedSkills` 는 스킬 단위 검토 후보(개별 삭제 아님)다.
+
+### `analyze --tokens --json`
+
+같은 스크립트를 주로 일하는 폴더에서 부른다.
+
+```bash
+"${install_path}/skills/harness-rebuild/scripts/harness-rebuild.sh" analyze --tokens --json
+```
+
+- 기본 기간은 7일이고 `--tokens-days N` 으로 바꾼다. 결과는 `tokenUsage` 에 있고, 판정 방법은 [`usage.md`](usage.md) 가 원본이다.
+- 필드와 나누는 규칙은 `harness-rebuild` 플러그인의 `skills/harness-rebuild/references/analysis.md`「10. 토큰 사용량 점검」이 원본이다.
+- `startup.status` 가 `unavailable` 이면 시작 항목만 "확인 불가" 로 적고 나머지로 계속한다. 설치본이 이 선택지를 모르면 (0.6.0 미만) 플러그인을 갱신한다.
 
 ### `verify.sh` · `health.sh`
 
@@ -97,6 +110,8 @@ dotfiles 의 하네스 점검 스크립트 (`harness-check`) 가 아래 표를 �
 1. 켜진 플러그인의 스킬 수와 각 `SKILL.md` 머리의 `description` 크기 (바이트 · 대략 토큰) 를 잰다. `analyze` 의 `skillCost` 를 쓰거나 직접 잰다. `skillCost` · description finding 정의는 `harness-rebuild` 플러그인의 `skills/harness-rebuild/references/analysis.md`「4. 스킬 description 로드 비용 · 트리거 점검」이 원본이다. 상시 로드되는 양이 얼마나 늘었는지 본다.
 2. 각 `description` 에 "언제 쓰고 언제 쓰지 않는지" 트리거가 드러나는지 본다 — 다른 스킬과 같은 말로 불리거나 경계가 없으면 고친다.
 3. 중복 · 불필요 스킬 후보를 적는다 — 쓰이지 않거나 다른 스킬 · 공식 기능과 겹치는 것.
+
+이 비용이 실제 사용량에서 차지하는 비중은 [`usage.md`](usage.md) 로 본다.
 
 ## 적대적 검증 루프
 

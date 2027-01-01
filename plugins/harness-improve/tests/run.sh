@@ -474,6 +474,31 @@ testMergeInstall() {
 }
 
 #--------------------------------------------------------------------------
+# 7. 토큰 사용량 점검 연결 · 단계별 담당
+#--------------------------------------------------------------------------
+testUsageAndRoles() {
+    local root="${PLUGIN_ROOT}/skills/harness-improve"
+    local content
+
+    content="$(cat "${root}/SKILL.md")"
+    checkContains "사용량: SKILL.md 트리거에 /usage 결과" "/usage 결과를 붙여 넣으면" "$(sed -n '3p' "${root}/SKILL.md")"
+    checkContains "사용량: SKILL.md 흐름이 usage.md 를 가리킴" "[\`references/usage.md\`](references/usage.md) 의 순서를 따른다" "${content}"
+    checkContains "담당: SKILL.md 단계별 담당 절" "## 단계별 담당" "${content}"
+    checkContains "담당: 승인은 메인만" "서브에이전트는 승인을 대신 받지 않고" "${content}"
+    checkContains "담당: 서브에이전트를 못 쓰면 직접" "서브에이전트를 쓸 수 없는 환경이면 같은 순서로 직접 한다" "${content}"
+
+    content="$(cat "${root}/references/checks.md")"
+    checkContains "사용량: checks.md 호출 방법" "analyze --tokens --json" "${content}"
+    checkContains "사용량: checks.md 가 판정 문서를 가리킴" "[\`usage.md\`](usage.md)" "${content}"
+    checkContains "사용량: checks.md 전체 점검 제목 유지" "## 전체 점검 항목" "${content}"
+    checkContains "사용량: checks.md 전체 점검 표의 열 유지" "| 점검 | 후보 판정 |" "${content}"
+
+    content="$(cat "${root}/references/usage.md")"
+    checkContains "사용량: 계산 전에 추천하지 않는 원칙" "기록으로 계산하기 전에 추천하지 않는다" "${content}"
+    checkContains "사용량: 하루 표본으로 판정하지 않음" "기간이 24시간이면 그것만으로 판정하지 않는다" "${content}"
+}
+
+#--------------------------------------------------------------------------
 # 실행
 #--------------------------------------------------------------------------
 testPolicyCheck
@@ -484,6 +509,7 @@ testDiscoverLatestMtime
 testPublicGuard
 testScopeBoundary
 testMergeInstall
+testUsageAndRoles
 
 echo ""
 echo "통과 ${passed} · 실패 ${failed}"

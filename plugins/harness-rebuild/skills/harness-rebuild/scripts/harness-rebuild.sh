@@ -23,6 +23,8 @@ source "${SCRIPT_DIR}/lib/reset.sh"
 source "${SCRIPT_DIR}/lib/inventory.sh"
 # shellcheck source=lib/skillcost.sh
 source "${SCRIPT_DIR}/lib/skillcost.sh"
+# shellcheck source=lib/tokenusage.sh
+source "${SCRIPT_DIR}/lib/tokenusage.sh"
 # shellcheck source=lib/analyze.sh
 source "${SCRIPT_DIR}/lib/analyze.sh"
 # shellcheck source=lib/apply.sh

@@ -452,7 +452,7 @@ buildRestoreCandidates() {
 }
 
 buildPlan() {
-    local plugin_class=$1 market_class=$2 settings_diff=$3 skills_class=$4 mcp_json=$5 restore_json=$6 skill_models=$7
+    local plugin_class=$1 market_class=$2 settings_diff=$3 skills_class=$4 mcp_json=$5 restore_json=$6 skill_models=$7 token_usage=$8
     local config_json="${AN_WORK}/config-meta.json"
     local desired_keep_json="${AN_WORK}/desired-keep.json"
     local keep_names_file="${AN_WORK}/keep-names.txt"
@@ -534,6 +534,7 @@ buildPlan() {
         --slurpfile marketplaces "${market_class}" \
         --slurpfile skills "${skills_class}" \
         --slurpfile skillModels "${skill_models}" \
+        --slurpfile tokenUsage "${token_usage}" \
         --slurpfile mcp "${mcp_json}" \
         --slurpfile restore "${restore_json}" \
         '{
@@ -557,6 +558,7 @@ buildPlan() {
             skills: $skills[0],
             skillCost: $skillModels[0].skillCost,
             skillUsage: $skillModels[0].skillUsage,
+            tokenUsage: $tokenUsage[0],
             mcp: $mcp[0],
             restoreCandidates: $restore[0]
         }' >"${AN_PLAN_PATH}"
@@ -737,6 +739,8 @@ writeAnalysisReport() {
         esac
         say ""
 
+        writeTokenUsageReport "${plan}"
+
         say "## 플러그인 단위 제안"
         say ""
         say "- 플러그인 제공 스킬은 개별 삭제 · 수정 대상으로 잡지 않고 플러그인 유지/제거 제안으로만 낸다. 안 씀 후보는 보고 · 제안만 하며 자동 삭제하지 않는다."
@@ -795,6 +799,7 @@ printAnalysisSummary() {
     say "  MCP: 원하는 $(jq '.mcp.desired | length' "${plan}") · 복원 $(jq '[.mcp.servers[] | select(.action == "restore")] | length' "${plan}") · 제거 $(jq '[.mcp.servers[] | select(.action == "remove")] | length' "${plan}")"
     say "  복원 후보: 스킬 $(jq '.restoreCandidates.skills | length' "${plan}") · 에이전트 $(jq '.restoreCandidates.agents | length' "${plan}") · 명령 $(jq '.restoreCandidates.commands | length' "${plan}") · 규칙 $(jq '.restoreCandidates.rules | length' "${plan}")"
     printSkillUseSummary "${plan}"
+    printTokenUsageSummary "${plan}"
     say "  보고서: ${report}"
     say "  계획: ${plan}"
 }
@@ -806,7 +811,7 @@ runAnalysis() {
     local live_plugins backup_plugins live_known backup_known
     local keep_names_file keep_paths_file drop_names_file drop_paths_file
     local keep_names_json keep_paths_json drop_names_json drop_paths_json
-    local enabled_plugins skill_entries usage_raw skill_models
+    local enabled_plugins skill_entries usage_raw skill_models token_usage
     local backup_installed_file=""
 
     AN_ARCHIVE="${archive_input}"
@@ -875,6 +880,10 @@ runAnalysis() {
     scanUsageRawJson "${enabled_plugins}" "${skill_entries}" "${usage_raw}"
     buildSkillModelsJson "${enabled_plugins}" "${skill_entries}" "${usage_raw}" "${skill_models}"
 
+    # 3c. 선택 토큰 사용량 점검
+    token_usage="${AN_WORK}/token-usage.json"
+    scanTokenUsageJson "${token_usage}"
+
     # 4. MCP
     collectMcpInventory "${AN_MCP_JSON}"
 
@@ -895,14 +904,14 @@ runAnalysis() {
     AN_PLAN_PATH="${plan_path}"
     AN_REPORT_PATH="${report_path}"
 
-    buildPlan "${plugin_class}" "${market_class}" "${settings_diff}" "${skills_class}" "${AN_MCP_JSON}" "${restore_json}" "${skill_models}"
+    buildPlan "${plugin_class}" "${market_class}" "${settings_diff}" "${skills_class}" "${AN_MCP_JSON}" "${restore_json}" "${skill_models}" "${token_usage}"
     writeAnalysisReport "${plan_path}" "${report_path}"
 }
 
 commandAnalyze() {
     parseCommonOptions "$@"
     rejectPositionals
-    [[ -z "${DRY_RUN}" && -z "${ASSUME_YES}" ]] || die "analyze 는 [--config FILE] [--json] [--archive FILE] [--usage] [--usage-days N] [--usage-max-files N] 만 받습니다"
+    [[ -z "${DRY_RUN}" && -z "${ASSUME_YES}" ]] || die "analyze 는 [--config FILE] [--json] [--archive FILE] [--usage] [--usage-days N] [--usage-max-files N] [--tokens] [--tokens-days N] 만 받습니다"
     requireJq
     requireTar
     loadConfig

@@ -13,6 +13,8 @@ AN_ARCHIVE=""
 USAGE_SCAN=""
 USAGE_DAYS_ARG=""
 USAGE_MAX_FILES_ARG=""
+TOKEN_SCAN=""
+TOKEN_DAYS_ARG=""
 CFG_USAGE_SCAN="0"
 CFG_USAGE_DAYS=30
 CFG_USAGE_MAX_FILES=0
@@ -53,11 +55,14 @@ harness-rebuild — 백업 · 최초 설치 상태 초기화 · 분석 · 필요
 
   harness-rebuild.sh analyze [--config FILE] [--json] [--archive FILE]
                              [--usage] [--usage-days N] [--usage-max-files N]
+                             [--tokens] [--tokens-days N]
       현재(또는 --archive 로 준 백업) 상태를 분석해 report.md · plan.json 을 상태 폴더에 쓰고 요약을 낸다.
       아무것도 바꾸지 않는다. --json 이면 plan.json 내용을 표준출력으로 낸다.
       --usage 는 최근 세션 기록에서 스킬 사용 횟수를 세어 안 씀 후보를 보고한다 (선택 · 기본 꺼짐).
       --usage-days N 은 기간(N일, 0=제한 없음, 기본 30), --usage-max-files N 은 파일 상한(0=제한 없음, 기본 0).
       세션 기록은 스킬 이름 · 호출 횟수 집계만 출력하고 대화 내용 · 경로는 출력하지 않는다.
+      --tokens 는 서브에이전트를 포함한 세션 기록의 토큰 사용량을 원인별 비중으로 나누고 세션 시작에 실리는 항목을 잰다 (선택 · 기본 꺼짐).
+      --tokens-days N 은 기간(N일, 0=제한 없음, 기본 7).
   harness-rebuild.sh backup [--config FILE]
       설정 · 설치 산출물 · 스킬 · MCP 를 archive 로 만든다 (폴더 700 · 파일 600).
   harness-rebuild.sh apply [--config FILE] [--dry-run] [--yes] [--archive FILE]
@@ -268,6 +273,14 @@ parseCommonOptions() {
             --usage-max-files)
                 [[ -n "${2:-}" && "${2}" =~ ^(0|[1-9][0-9]*)$ ]] || die "--usage-max-files 는 0 이상의 정수여야 합니다"
                 USAGE_MAX_FILES_ARG=$2
+                shift
+                ;;
+            --tokens)
+                TOKEN_SCAN=1
+                ;;
+            --tokens-days)
+                [[ -n "${2:-}" && "${2}" =~ ^[0-9]+$ ]] || die "--tokens-days 는 0 이상의 정수여야 합니다"
+                TOKEN_DAYS_ARG=$2
                 shift
                 ;;
             -h | --help)

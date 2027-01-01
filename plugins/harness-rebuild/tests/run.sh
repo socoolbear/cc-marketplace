@@ -273,6 +273,10 @@ case "${1:-} ${2:-}" in
             mv "${tmp}" "${known}"
         fi
         ;;
+    "-p /context")
+        [[ ! -f "${HOME}/../context-fail" ]] || exit 1
+        [[ ! -f "${HOME}/../context.md" ]] || cat "${HOME}/../context.md"
+        ;;
     *) ;;
 esac
 exit 0
@@ -1619,6 +1623,176 @@ testScopeBoundary() {
 }
 
 #--------------------------------------------------------------------------
+# 15. 선택 토큰 사용량 점검 --tokens
+#--------------------------------------------------------------------------
+isoBefore() {
+    local seconds=$1 epoch
+
+    epoch=$(( $(date +%s) - seconds ))
+    date -u -r "${epoch}" '+%Y-%m-%dT%H:%M:%S.000Z' 2>/dev/null || date -u -d "@${epoch}" '+%Y-%m-%dT%H:%M:%S.000Z'
+}
+
+# tokenLine <응답 id> <몇 초 전> <모델> <진입점> <작업 폴더> <입력> <캐시 읽기> <5분 쓰기> <1시간 쓰기> <출력>
+tokenLine() {
+    printf '{"type":"assistant","timestamp":"%s","entrypoint":"%s","cwd":"%s","message":{"id":"%s","model":"%s","content":[{"type":"text","text":"SECRET_CONVERSATION_TEXT"}],"usage":{"input_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d,"cache_creation":{"ephemeral_5m_input_tokens":%d,"ephemeral_1h_input_tokens":%d},"output_tokens":%d}}}\n' \
+        "$(isoBefore "$2")" "$4" "$5" "$1" "$3" "$6" "$7" "$(( $8 + $9 ))" "$8" "$9" "${10}"
+}
+
+setupTokenWorld() {
+    setupSkillCostWorld
+    local project="${HOME_DIR}/.claude/projects/demo-project"
+    local subagents="${project}/session-main/subagents"
+    local i
+
+    rm -f "${SANDBOX}/context.md" "${SANDBOX}/context-fail"
+    mkdir -p "${subagents}"
+    {
+        tokenLine r1 10800 model-a cli /work/alpha 0 0 0 40000 10
+        tokenLine r1 10799 model-a cli /work/alpha 0 0 0 40000 1000
+        tokenLine r2 10740 model-a cli /work/alpha 0 40000 0 1000 0
+        tokenLine r3 3000 model-a cli /work/alpha 0 0 0 41000 0
+        printf '%s\n' '{"type":"system","subtype":"compact_boundary"}' '{"type":"user","isCompactSummary":true,"message":{"content":"SECRET_CONVERSATION_TEXT"}}'
+        tokenLine r4 2900 model-a cli /work/alpha 0 0 0 20000 0
+        tokenLine r5 2800 model-b cli /work/alpha 0 0 0 35000 0
+        printf '%s\n' '{"type":"assistant","message":{"id":"broken","usage":{"input_tokens":9'
+        printf '%s\n' '{"type":"assistant","message":{"id":"no-time","usage":{"input_tokens":9}}}'
+    } >"${project}/session-main.jsonl"
+    {
+        tokenLine old1 864000 model-a cli /work/beta 0 0 0 50000 0
+        tokenLine old2 3600 model-a cli /work/beta 0 50000 0 0 0
+    } >"${project}/session-resumed.jsonl"
+    {
+        tokenLine r1 10799 model-a cli /work/beta 0 0 0 40000 1000
+        tokenLine fork1 2000 model-a cli /work/beta 0 40000 0 0 0
+    } >"${project}/session-forked.jsonl"
+    tokenLine sdk1 1000 model-a sdk-cli /work/beta 1000 0 0 0 200 >"${project}/session-sdk.jsonl"
+    {
+        tokenLine sub1 2000 model-a cli /work/beta 0 0 40000 0 0
+        tokenLine sub2 1400 model-a cli /work/beta 0 0 40000 0 0
+    } >"${subagents}/agent-001.jsonl"
+    writeFile "${subagents}/agent-001.meta.json" '{"agentType":"Explore","description":"SECRET_CONVERSATION_TEXT"}'
+    tokenLine stale 100 model-a cli /work/beta 0 0 0 90000 0 >"${project}/session-stale.jsonl"
+    touch -t 202001010000 "${project}/session-stale.jsonl"
+
+    # 파일이 많을 때의 병렬 읽기도 지나게 한다
+    for (( i = 1; i <= 16; i++ )); do
+        writeFile "${project}/session-empty-${i}.jsonl" '{"type":"user","message":{"content":"SECRET_CONVERSATION_TEXT"}}'
+    done
+}
+
+componentOf() {
+    jq -r --arg name "$1" '.tokenUsage.components[] | select(.component == $name) | "\(.requests)/\(.sharePercent)"' "${HOME_DIR}/.local/state/harness-rebuild/plan.json"
+}
+
+testTokenUsage() {
+    setupTokenWorld
+    local plan="${HOME_DIR}/.local/state/harness-rebuild/plan.json"
+    local report="${HOME_DIR}/.local/state/harness-rebuild/report.md"
+    local content
+
+    writeFile "${SANDBOX}/context.md" '## Context Usage
+
+### Estimated usage by category
+
+| Category | Tokens | Percentage |
+|----------|--------|------------|
+| System prompt | 3k | 0.8% |
+| MCP tools (deferred) | 272.7k | 68.2% |
+| Memory files | 3k | 0.8% |
+| Free space | 285.1k | 71.3% |
+
+### Memory Files
+
+| Type | Path | Tokens |
+|------|------|--------|
+| User | /work/home/.claude/rules/common.md | 1k |
+| Project | /work/alpha/CLAUDE.md | 2k |
+
+### Skills
+
+| Skill | Source | Tokens |
+|-------|--------|--------|
+| alpha:one | Plugin (alpha) | ~70 |
+| alpha:two | Plugin (alpha) | ~1.5k |'
+
+    OUT=$(runHR analyze --tokens 2>&1)
+    RC=$?
+    checkEq "tokens: 종료 코드 0" "0" "${RC}"
+    checkEq "tokens: 상태 ok · 기본 7일" "ok/7" "$(jq -r '.tokenUsage | "\(.status)/\(.windowDays)"' "${plan}")"
+    checkEq "tokens: plan 버전 유지 · 스킬 사용 기록은 켜지 않음" "1/disabled" "$(jq -r '"\(.version)/\(.skillUsage.status)"' "${plan}")"
+    checkEq "tokens: 오래된 파일은 읽지 않음" "21" "$(jq '.tokenUsage.scannedFiles' "${plan}")"
+    checkEq "tokens: 되풀이된 줄 · 옮겨 적힌 응답 · 기간 밖 응답은 세지 않음" "10/394000" "$(jq -r '.tokenUsage | "\(.requests)/\(.weightedTokens)"' "${plan}")"
+    checkEq "tokens: 깨진 줄은 건너뛰고 수만 남김" "2" "$(jq '.tokenUsage.brokenLines' "${plan}")"
+    checkEq "tokens: 메인 · 서브에이전트 · SDK 비중" "main=74.11,subagent=25.38,sdk=0.51" "$(jq -r '.tokenUsage.kinds | map("\(.kind)=\(.sharePercent)") | join(",")' "${plan}")"
+    checkEq "tokens: 서브에이전트 종류" "Explore/2/1" "$(jq -r '.tokenUsage.agents[] | "\(.agentType)/\(.requests)/\(.files)"' "${plan}")"
+    checkEq "tokens: 세션 첫 쓰기" "2/32.99" "$(componentOf firstWrite)"
+    checkEq "tokens: 새로 붙은 내용 쓰기" "1/0.51" "$(componentOf incrementalWrite)"
+    checkEq "tokens: 1시간 넘게 쉰 뒤 다시 쓰기" "1/20.81" "$(componentOf idleRewrite)"
+    checkEq "tokens: 요약 뒤 다시 쓰기" "1/10.15" "$(componentOf compactRewrite)"
+    checkEq "tokens: 모델을 바꾼 뒤 다시 쓰기" "1/17.77" "$(componentOf modelChangeRewrite)"
+    checkEq "tokens: 그 밖의 다시 쓰기" "1/12.69" "$(componentOf otherRewrite)"
+    checkEq "tokens: 캐시 읽기" "3/3.3" "$(componentOf cacheRead)"
+    checkEq "tokens: 마지막 줄의 출력으로 센다" "2/1.52" "$(componentOf output)"
+    checkEq "tokens: 요약 직전 · 직후 크기" "main/1/41000/20000" "$(jq -r '.tokenUsage.compactions[] | "\(.kind)/\(.count)/\(.medianBeforeTokens)/\(.medianAfterTokens)"' "${plan}")"
+    checkEq "tokens: 날짜별 비중의 합" "100" "$(jq '[.tokenUsage.days[].sharePercent] | add | round' "${plan}")"
+    checkEq "tokens: 매번 실리는 1,000토큰의 비중" "3.058" "$(jq '.tokenUsage.sharePerThousandStartTokens.all' "${plan}")"
+
+    checkEq "tokens: 시작 항목 — 지연 도구 · 빈 공간 제외" "3000,2000,1570,1000" "$(jq -r '.tokenUsage.startup.items | map(.tokens | tostring) | join(",")' "${plan}")"
+    checkEq "tokens: 사용자 파일은 모든 요청으로 어림" "3.06" "$(jq '.tokenUsage.startup.items[] | select(.name == "User: common.md") | .estimatedSharePercent' "${plan}")"
+    checkEq "tokens: 프로젝트 파일은 그 폴더의 요청만으로 어림" "4.11" "$(jq '.tokenUsage.startup.items[] | select(.name == "Project: CLAUDE.md") | .estimatedSharePercent' "${plan}")"
+    checkContains "tokens: 시작 비용은 세션 기록을 남기지 않고 잰다" "claude -p /context --no-session-persistence" "$(cat "${CALLS}")"
+
+    content="$(cat "${report}")"
+    checkContains "tokens: report 세션 종류 표" "| 서브에이전트 | 1 | 2 | 25.38% | 40000 |" "${content}"
+    checkContains "tokens: report 가중치의 한계" "모델 사이의 단가 차이와 구독 한도는 반영하지 않는다" "${content}"
+    checkContains "tokens: 요약 줄" "토큰 사용량: 요청 10회 · 메인 74.11%" "${OUT}"
+
+    content="${OUT}$(cat "${report}")$(jq -c '.tokenUsage' "${plan}")"
+    checkNotContains "tokens: 대화 내용 미출력" "SECRET_CONVERSATION_TEXT" "${content}"
+    checkNotContains "tokens: 세션 이름 미출력" "session-main" "${content}"
+    checkNotContains "tokens: 프로젝트 폴더 이름 미출력" "demo-project" "${content}"
+    checkNotContains "tokens: 작업 폴더 경로 미출력" "/work/" "${content}"
+
+    OUT=$(runHR analyze --tokens --tokens-days 0 2>&1)
+    checkEq "tokens: 기간 0 이면 모두 읽는다" "null/22/12" "$(jq -r '.tokenUsage | "\(.windowDays)/\(.scannedFiles)/\(.requests)"' "${plan}")"
+}
+
+testTokenUsageFallbacks() {
+    setupTokenWorld
+    local plan="${HOME_DIR}/.local/state/harness-rebuild/plan.json"
+    local command_name
+
+    : >"${SANDBOX}/context-fail"
+    OUT=$(runHR analyze --tokens 2>&1)
+    RC=$?
+    checkEq "tokens 실패: claude 가 실패해도 계속한다" "0/ok/unavailable" "${RC}/$(jq -r '.tokenUsage | "\(.status)/\(.startup.status)"' "${plan}")"
+    checkContains "tokens 실패: report 에 확인 불가" "항목별 크기: 확인 불가 (claude 종료 코드 1)" "$(cat "${HOME_DIR}/.local/state/harness-rebuild/report.md")"
+    rm -f "${SANDBOX}/context-fail"
+
+    OUT=$(runHR analyze --tokens 2>&1)
+    checkEq "tokens 실패: 모르는 출력도 확인 불가" "unavailable" "$(jq -r '.tokenUsage.startup.status' "${plan}")"
+
+    rm -rf "${HOME_DIR}/.claude/projects"
+    : >"${CALLS}"
+    OUT=$(runHR analyze --tokens 2>&1)
+    RC=$?
+    checkEq "tokens 기록 없음: 상태" "0/no-records" "${RC}/$(jq -r '.tokenUsage.status' "${plan}")"
+    checkContains "tokens 기록 없음: 안내" "토큰 사용량: 기간 안의 사용 기록 없음" "${OUT}"
+    checkNotContains "tokens 기록 없음: claude 를 부르지 않음" "/context" "$(cat "${CALLS}")"
+
+    OUT=$(runHR analyze --usage 2>&1)
+    checkEq "tokens 꺼짐: --usage 만으로는 켜지지 않음" "disabled" "$(jq -r '.tokenUsage.status' "${plan}")"
+    checkNotContains "tokens 꺼짐: claude 를 부르지 않음" "/context" "$(cat "${CALLS}")"
+
+    for command_name in apply backup rollback; do
+        OUT=$(runHR "${command_name}" --tokens 2>&1)
+        RC=$?
+        [[ "${RC}" -ne 0 ]]; check "tokens: ${command_name} 은 거절" "$?"
+        checkContains "tokens: ${command_name} 거절 문구" "--tokens 계열 선택지를 받지 않습니다" "${OUT}"
+    done
+}
+
+#--------------------------------------------------------------------------
 # 실행
 #--------------------------------------------------------------------------
 writeFakeCommands
@@ -1639,6 +1813,8 @@ testSkillUsageExtended
 testSkillFrontmatterAlias
 testUsageNoFileLimit
 testUsageDisabledSkipsPython
+testTokenUsage
+testTokenUsageFallbacks
 testWorkspaceWorktreeDedupe
 testWorkspaceWorktreeRepresentativeOutside
 testScopeBoundary

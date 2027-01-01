@@ -8,7 +8,7 @@
 
 | 진입점 | 하는 일 |
 |---|---|
-| `skills/harness-rebuild/scripts/harness-rebuild.sh analyze [--config FILE] [--json] [--archive FILE] [--usage] [--usage-days N] [--usage-max-files N]` | 현재 또는 백업 상태를 분석해 `report.md` · `plan.json` 을 상태 폴더에 쓴다. 변경 없음. 켜진 플러그인 · 사용자 · workspace 스킬의 description 크기와 트리거 상태를 점검하고, `--usage` 면 최근 세션 기록에서 안 씀 후보를 제안한다 |
+| `skills/harness-rebuild/scripts/harness-rebuild.sh analyze [--config FILE] [--json] [--archive FILE] [--usage] [--usage-days N] [--usage-max-files N] [--tokens] [--tokens-days N]` | 현재 또는 백업 상태를 분석해 `report.md` · `plan.json` 을 상태 폴더에 쓴다. 변경 없음. 켜진 플러그인 · 사용자 · workspace 스킬의 description 크기와 트리거 상태를 점검하고, `--usage` 면 최근 세션 기록에서 안 씀 후보를 제안하고, `--tokens` 면 토큰 사용량을 원인별 비중으로 나눈다 |
 | `skills/harness-rebuild/scripts/harness-rebuild.sh backup [--config FILE]` | 설정 · 설치 산출물 · 스킬 · MCP 를 archive 로 만든다 (폴더 700 · 파일 600) |
 | `skills/harness-rebuild/scripts/harness-rebuild.sh apply [--config FILE] [--dry-run] [--yes] [--archive FILE] [--usage] [--usage-days N] [--usage-max-files N]` | 백업 → 초기화 → 분석 → 반영 → 검증 → 보고서 · 되돌리기 안내. `--usage` 계열은 분석 보고에만 쓰고 기본은 꺼짐 |
 | `skills/harness-rebuild/scripts/harness-rebuild.sh rollback ARCHIVE [--config FILE] [--dry-run] [--yes]` | archive 에서 설정 · 스킬 · MCP · 설치기록을 되돌리고 sync 로 링크를 다시 만든다 |
@@ -22,6 +22,13 @@
 - description 없음 · 짧고 트리거 힌트가 없음 · 다른 스킬과 정규화 description 이 같은 경우를 표시한다. 스킬 문구는 자동으로 고치지 않으며 플러그인 소스나 해당 스킬 문서에서 고친다.
 - 플러그인이 제공하는 스킬은 개별 삭제 · 수정 대상으로 잡지 않고 플러그인 유지/제거 제안(규모 · 안 씀 여부 · 트리거 상태 요약)으로만 낸다.
 - `--usage` (또는 설정 `usage_scan`)는 `${CLAUDE_DIR}/projects/*/*.jsonl` 세션 기록 (서브에이전트 제외) 에서 Skill 도구 호출과 슬래시 명령을 세어 한 번도 쓰이지 않은 플러그인 · 스킬을 “안 씀 후보”로 보고한다. `skillUsage.invocations` · `invocationTotal` 은 Skill 도구 호출만, `slashInvocations` · `slashInvocationTotal` 은 슬래시 명령만 센다. 플러그인별 스킬 호출 · 슬래시(`plugin:name` / 이름만) · 세션 수 · 훅 · 명령을 `skillUsage.plugins[]` 에 남기고 스킬 이름은 디렉터리 이름과 frontmatter `name` 을 둘 다 인정한다. 훅 · 명령이 있는 플러그인은 플러그인 단위 미사용 후보로 단정하지 않지만, 호출 0 인 스킬은 스킬 단위 검토 후보(개별 삭제 아님)로 `unusedSkills` 에 남긴다. 파일 상한(`--usage-max-files`, 기본 `0` = 제한 없음)과 기간(`--usage-days`, 기본 30일, `0` 이면 제한 없음)을 두고, 읽기 실패 · 기록 없음은 조용히 넘기며 기록이 없으면 “사용 기록 없음”으로 구분해 모든 것을 안 씀으로 단정하지 않는다. 출력 · 보고서에는 스킬 이름과 호출 횟수 집계만 남기고 대화 내용 · 세션 경로는 쓰지 않는다. `--usage` 를 켤 때만 Python 3 스캐너를 부른다. 안 씀 후보는 보고 · 제안만 하고 자동 삭제하지 않으며, `apply` 기본값은 사용 기록을 스캔하지 않는다.
+
+## 토큰 사용량 점검
+
+- `analyze --tokens` 는 최근 7일 (`--tokens-days N`, `0` 이면 제한 없음) 의 세션 기록을 서브에이전트 기록까지 읽어 메인 / 서브에이전트 / SDK · 모델 · 대화 크기 · 날짜 · 원인 (캐시 읽기 · 새로 붙은 내용 쓰기 · 세션 첫 쓰기 · 요약 뒤 다시 쓰기 · 1시간 넘게 쉰 뒤 다시 쓰기 · 출력 등) 별 비중을 낸다. 한 응답이 여러 줄로 적혀도 한 번만 센다.
+- 세션 시작에 실리는 지시 · 메모리 파일 · 스킬 · 도구의 크기는 `claude -p "/context" --no-session-persistence` 로 재며 모델을 부르지 않는다. 재지 못하면 확인 불가로 적고 계속한다.
+- 비중은 API 단가 비율로 가중한 어림이다. 모델 사이의 단가 차이와 구독 한도는 반영하지 않는다. 대화 내용 · 세션 경로 · 프로젝트 경로는 내지 않는다.
+- 필드와 나누는 규칙은 [skills/harness-rebuild/references/analysis.md](skills/harness-rebuild/references/analysis.md) 의 10절, 숫자로 개선 후보를 고르는 방법은 `harness-improve` 플러그인에 있다.
 
 ## 안전 규칙
 
@@ -37,4 +44,4 @@
 bash tests/run.sh
 ```
 
-격리 HOME · 가짜 `claude` / `make` / `git` · 실패하는 가짜 `tar` 로 백업 · 초기화 · 분석 · dry-run · apply · rollback · 자기 복사본 실행 · 실패 처리 · 스킬 description 비용 · `--usage` 안 씀 후보를 시험합니다.
+격리 HOME · 가짜 `claude` / `make` / `git` · 실패하는 가짜 `tar` 로 백업 · 초기화 · 분석 · dry-run · apply · rollback · 자기 복사본 실행 · 실패 처리 · 스킬 description 비용 · `--usage` 안 씀 후보 · `--tokens` 토큰 사용량을 시험합니다.

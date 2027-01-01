@@ -543,6 +543,7 @@ commandApply() {
     parseCommonOptions "$@"
     rejectPositionals
     [[ -z "${JSON_OUTPUT}" ]] || die "apply 는 --json 을 지원하지 않습니다"
+    rejectTokenOptions apply
     requireJq
     requireTar
     loadConfig
